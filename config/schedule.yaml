@@ -48,7 +48,7 @@
 # --------------------------------------------------------------------------
 
 version: 1
-updated: '2026-10-15'
+updated: '2026-11-28'
 
 tasks:
   - key: rebuild_panels
@@ -110,6 +110,53 @@ tasks:
       另配 RestartOnFailure 3×30min + WakeToRun 兜底。下游 = daily_report
       （20:00 读 reports/alla_daily_defv/），缓冲 30 分钟。
 
+  - key: yqcore_live
+    name: 'YuriQuant YqcoreLive'
+    system: schtasks
+    status: active
+    time: '19:20'
+    schedule: daily
+    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
+    arguments: '-m scripts.live.solo_live --capital 100000'
+    working_dir: '${YQ_REPO:E:\YuriQuant}'
+    execution_limit: PT30M
+    # 🔴 2026-11-28 从 product_glob 换成 product_check：holdings_/meta_<ds> 的文件名
+    # 是**信号日**（持仓期内不变，月首换仓才开新期），按文件名日期判「覆盖最近
+    # 交易日」天天必误报；日更重估真正推进的水位是 meta 内容里的 mark_date。
+    product_check: yqcore_live_holdings
+    description: 'yqcore K8 纸面账户日更重估（只按最新收盘重估，不换仓）'
+    notes: >-
+      2026-11-28 新增。信号日缺省取 ``reports/yqcore/live/`` 里最新
+      ``holdings_<ds>.csv``，榜单按该日在 ``reports/alla_daily_solo*/`` 下找
+      ⇒ 日更出榜不会误触发换仓；换仓仍由月首信号日开立新一期。
+      依赖 18:30 出榜任务已把 ``daily_all_a`` 更新到最新交易日。
+
+  - key: yqcore_live_page
+    name: 'YuriQuant YqcoreLivePage'
+    system: schtasks
+    status: active
+    time: '19:25'
+    schedule: daily
+    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
+    arguments: '-m scripts.reporting.strategy_home --only live'
+    working_dir: '${YQ_REPO:E:\YuriQuant}'
+    execution_limit: PT30M
+    product_glob: 'reports/strategies/live.html'
+    description: '重建模拟持仓页（live.html + live_<策略>.html）'
+
+  - key: yqcore_picks_page
+    name: 'YuriQuant YqcorePicksPage'
+    system: schtasks
+    status: active
+    time: '19:30'
+    schedule: daily
+    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
+    arguments: '-m scripts.reporting.picks_board'
+    working_dir: '${YQ_REPO:E:\YuriQuant}'
+    execution_limit: PT30M
+    product_glob: 'reports/yqcore/picks.html'
+    description: '重建本期出榜页（扫描 reports/alla_daily_* 全部期数）'
+
   - key: altdata_daily
     name: 'YuriQuant AltDataDaily'
     system: schtasks
@@ -149,6 +196,61 @@ tasks:
       快照表 mtime（holder_control/inner_trade/mgmt_hold，每天全量重拉，ann_date 会
       长期不更新故不能用日期判）。⚠️ news 是不可回补的快照源（20 条/次，丢了拿不回来），
       缺口只能等下一次完整运行补上；cls 可按发布日回补（`--tables cls`）。
+
+  - key: sdk_events_daily
+    name: 'YuriQuant SdkEventsDaily'
+    system: schtasks
+    status: active
+    time: '17:45'
+    schedule: daily
+    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
+    arguments: >-
+      "${YQ_REPO:E:\YuriQuant}\scripts\ingest\update_sdk_events.py" --tables all
+      --log-file logs\sdk_events_daily_task_{date}.log
+    working_dir: '${YQ_REPO:E:\YuriQuant}'
+    execution_limit: PT2H
+    description: 'YuriQuant SDK 批量事件表日更（两融/龙虎榜/大宗/质押/预告/快报/限售解禁）'
+    notes: >-
+      2026-11-28 新增（止血）。这些表当年靠一次性脚本回填（脚本已删），从未有
+      登记生产者 ⇒ 2026-08/09 起静默停更两个月（两融 09-21/龙虎榜·大宗 09-22/
+      质押 09-23/预告 09-18/快报 08-21/解禁 09-24），f50 的 alt 族特征（margin_bal_chg_5d/
+      20d、notice_sue、lhb_net_buy、express_profit_yoy 等，y2026 每份清单 4-5 席）
+      吃陈旧值。过滤语义逐表实测：两融/龙虎榜/大宗=**交易日**、质押=**公告日**、
+      预告/快报=**报告期**（且窗口起点按公告日水位定——按报告期定会漏掉跨期
+      披露，实测踩坑）、**解禁=日程表语义**（缓存含排到 2035 的未来解禁，按水位
+      增量会永久空转 ⇒ 滚动窗口重拉 今天−120d ～ 今天+400d，重叠全行去重吸收；
+      同日并入，SDK InfoData.get_equity_restricted 接口本就存在只是未封装）。
+      增量与缓存全行去重合并；SDK 原始列大小写不敏感映射
+      （REPORTING_PERIOD→report_period 别名必须有）。⚠️ AmazingData 单账号并发
+      上限 1：17:45 与 update_data（出榜链 18:30 内嵌）、rebuild_panels（06:00）、
+      fetch_status_batched 错开；17:05 etf_daily 与 18:00 altdata_daily（akshare）
+      均无冲突。
+      首次补数（本日手动）已回填：两融 +161k、龙虎榜 +21.5k、大宗 +2.9k（顺带
+      清了缓存 6.8k 重复行）、质押 +2.2k、预告 +188（10 月公告的三季报预告）、
+      快报 +14；解禁同日滚动回填。数据补齐 ≠ 进信号：需等 rebuild_panels 全链
+      重建 + select/predict 刷新 pred 才生效。
+
+  - key: etf_daily
+    name: 'YuriQuant EtfDaily'
+    system: schtasks
+    status: active
+    time: '17:05'
+    schedule: daily
+    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
+    arguments: '-m scripts.ingest.update_etf --log-file logs\etf_daily_task_{date}.log'
+    working_dir: '${YQ_REPO:E:\YuriQuant}'
+    execution_limit: PT30M
+    product_check: etf_tables
+    description: 'ETF 生产池日更（50 只日线+复权因子+份额/IOPV；mom_crowd_f20 数据前提）'
+    notes: >-
+      2026-11-28 新增。此前 ETF 数据全靠手工（update_etf 无登记生产者），
+      daily_etf / fund_share 全靠有人想起来才跑——ETF 信号 mom_crowd_f20 的
+      拥挤度过滤与纸面账户重估都吃它。默认模式已扩为生产最小集：50 只池日线 +
+      后复权因子 + 份额/IOPV（_update_fund 2026-11-28 并入默认分支）；
+      `--all`（全市场研究池）与 `--fund-only` 仍是手工研究用途，不进调度。
+      ⚠️ SDK 独占会话错峰：17:05 在 17:45 sdk_events 前，与 18:30 出榜链内嵌
+      update_data、06:00 rebuild_panels 均错开。
+      判据 = product_check `etf_tables`（daily_etf 水位 + fund_share/iopv mtime）。
 
   - key: daily_report
     name: 'WorkBuddy 自动化：全A出榜日报邮件推送'

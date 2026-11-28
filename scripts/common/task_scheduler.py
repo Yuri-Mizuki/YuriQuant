@@ -650,6 +650,90 @@ def _check_altdata_tables(latest_day: int | None) -> tuple[list[str], list[str],
     return problems, notes, f"alt {ok}/{total} 表 @{target}"
 
 
+@_product_check("yqcore_live_holdings")
+def _check_yqcore_live(latest_day: int | None) -> tuple[list[str], list[str], str]:
+    """yqcore 纸面账户日更重估（``solo_live.py``）的水位判据：读 meta 的 ``mark_date``。
+
+    为什么不用 ``product_glob``：``holdings_/meta_<ds>`` 的文件名是**信号日**
+    （持仓期内不变，月首换仓才开新期），按文件名日期判「覆盖最近交易日」天天必
+    误报；日更重估真正推进的水位是 meta 内容里的 ``mark_date``（= 本次重估所用
+    最新收盘日，每次日更都会推进）。
+    """
+    import json
+
+    problems: list[str] = []
+    notes: list[str] = []
+    if latest_day is None:
+        return problems, ["yqcore_live: 取不到最近交易日，跳过重估水位核对"], "未核对"
+    d = ROOT / "reports" / "yqcore" / "live"
+    metas = sorted(d.glob("meta_*.json"))
+    if not metas:
+        problems.append("yqcore_live: reports/yqcore/live/ 里没有 meta_*.json"
+                        "（先跑 solo_live 开立一期账户）")
+        return problems, notes, "无产物"
+    latest = metas[-1]  # 文件名 meta_<YYYYMMDD>.json 定长，字典序 = 期数序
+    try:
+        mark = str(json.loads(latest.read_text(encoding="utf-8")).get("mark_date", ""))
+    except (OSError, ValueError) as e:
+        problems.append(f"yqcore_live: {latest.name} 读不了 —— "
+                        f"{type(e).__name__}: {e}")
+        return problems, notes, "判据异常"
+    mark_ds = mark.replace("-", "")
+    if not (mark_ds.isdigit() and len(mark_ds) == 8):
+        problems.append(f"yqcore_live: {latest.name} 缺有效 mark_date（got {mark!r}）")
+        return problems, notes, "判据异常"
+    if int(mark_ds) < latest_day:
+        problems.append(f"yqcore_live: 重估止于 {mark_ds} < 最近交易日 {latest_day}"
+                        "（19:20 任务没跑成？）")
+    return problems, notes, f"live mark @{mark_ds}"
+
+
+@_product_check("etf_tables")
+def _check_etf_tables(latest_day: int | None) -> tuple[list[str], list[str], str]:
+    """ETF 日更（``update_etf.py``，17:05）的水位判据。
+
+    ``daily_etf`` 走缓存 ``_meta.json`` 水位（read-through 增量拉取时会刷新）；
+    ``fund_share`` / ``fund_iopv`` 是直写合并表（无水位登记），按 mtime 判
+    「随最近交易日重拉过」——合并器有新行才落盘，非交易日 mtime 自然停在
+    上一交易日，与 target（最近交易日）一致，不误报。
+    """
+    import json
+
+    from config import Config
+
+    problems: list[str] = []
+    notes: list[str] = []
+    if latest_day is None:
+        return problems, ["etf: 取不到最近交易日，跳过水位核对"], "未核对"
+    root = Path(str(Config.cache()["root"]).replace("//", "/"))
+    target = str(latest_day)
+    ok = 0
+    try:
+        wm = str(json.loads((root / "_meta.json").read_text(encoding="utf-8"))
+                 .get("daily_etf", ""))
+    except (OSError, ValueError):
+        wm = ""
+    if wm < target:
+        problems.append(f"etf 表 daily_etf 水位 {wm} < 最近交易日 {target}"
+                        "（17:05 任务没跑成？）")
+    else:
+        ok += 1
+    for t in ("fund_share", "fund_iopv"):
+        p = root / f"{t}.parquet"
+        if not p.exists():
+            problems.append(f"etf 表 {t} 缺文件 {t}.parquet")
+            continue
+        mday = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y%m%d")
+        if mday < target:
+            problems.append(f"etf 表 {t} 未随最新交易日重拉（mtime {mday} < {target}）")
+        else:
+            ok += 1
+    if problems:
+        notes.append("ETF 缺口补法：`python -m scripts.ingest.update_etf`（默认模式"
+                     "含日线+复权+份额/IOPV）；份额/IOPV 重跑一次即重拉合并")
+    return problems, notes, f"etf {ok}/3 表 @{target}"
+
+
 def _norm_path(s: str | None) -> str:
     """路径归一化：斜杠统一 + 去首尾空白/尾分隔符 + 大小写折叠（Windows 不区分）。"""
     t = (s or "").strip().replace("/", "\\").casefold()

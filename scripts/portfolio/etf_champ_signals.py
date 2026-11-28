@@ -6,10 +6,14 @@ ETF 轮动生产信号板（monthly / balanced）
 （方案唯一真源：`reports/etf_contest5/README.md`）。2026-11-19 去比赛化：方案改英文
 功能名，池子恢复 50 只，删除原 `contest5`（合规补位档）。
 
-  - `monthly`「月频稳健」：**默认档**（月频 Top5 + 12-1 动量 + 拥挤度剔除 + 逆波动
+  - `monthly`「多资产轮动」：**默认档**（月频 Top3 + 12-1 动量 + 拥挤度剔除 + 逆波动
     （σ 下限 10%）+ 12% 波动目标 + 债金防御腿 + 去重 0.90 + buffer 15/40）。50 只池 T+1 open：
     月内五相位均值 10.65% / Sharpe 0.94 / MDD 15.97%，Calmar 0.67
     （k=1 单相位 13.08%/1.13/MDD 13.97%）；
+    ⚠️ 2026-11-28 用截至 2026-11-27 的数据重算、补「上市满 3 年」、持仓数改 Top3、
+    防御腿加黄金趋势过滤、持仓加「同主题≤1」：5 相位均值
+    **12.79% / Sharpe 1.12 / MDD 14.20%**；下面 10.65%/0.94/15.97%、
+    10.22%/0.91/22.23%、12.12%/1.04/15.22% 等旧读数保留仅作历史对照；
   - `balanced`「均衡轮动」：同选标、Top5 + **ERC 等风险贡献**，中间档。5 相位均值
     13.33% / 0.64 / MDD 29.89%、相位极差 5.06pp（由 HRP 改为 ERC，理由见 §14.11）；
   - （`combo` 两档合并已于 2026-11-19 判否：两腿调仓日不同步，见 §14.10）
@@ -20,7 +24,8 @@ ETF 轮动生产信号板（monthly / balanced）
 落成可直接照单执行的信号板：
 
   1. **目标持仓**：用同一套 `VectorBacktest` + 策略在最新数据上重跑到最近一个调仓日，
-     取该日权重；`DEF` 合成腿按 50/50 展开成 511010.SH（国债）+ 518880.SH（黄金）。
+     取该日权重；`DEF` 合成腿按信号日黄金趋势展开——金在 200 日线上 50/50 拆成
+     511010.SH（国债）+ 518880.SH（黄金），跌破则全给国债。
   2. **下单与容量**：`|目标权重 − 当前权重| × 资金` 为单只下单金额，按 60 日均成交额
      计参与率；> 5% 标红（方案 §三 P3 容量口径）。
   3. **执行时点检查**：20 日折溢价 > 1% 标红（S3 结论：只作执行时点辅助，
@@ -57,11 +62,14 @@ from scripts.portfolio.etf_contest_spec import (
 )
 from scripts.portfolio.etf_rotation_panels import (
     CHAMP_BASE,
+    DEF_TREND_MA,
     build_defense,
     build_extra_panels,
+    gold_trend_mask,
     level_from_returns,
+    month_rebalance_union,
 )
-from scripts.portfolio.etf_rotation_probe import (
+from scripts.portfolio.etf_rotation_engine import (
     BENCH,
     MIN_AMOUNT,
     WARMUP_BEGIN,
@@ -74,11 +82,24 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "reports" / "etf_champ"
 
 MONTHLY = {**CHAMP_BASE, "name": "monthly", "signal": "mom_crowd_f20", "defense": "mix",
-           "dedup_corr": 0.90,
+           "dedup_corr": 0.90, "top_k": 3,
+           # 2026-11-28：默认档 Top5 → **Top3**（用户拍板）。改进池（上市满 3 年）上
+           # 5 相位均值 10.22%→11.22%、SR 0.91→0.92、MDD 22.23%→21.83%、换手
+           # 25.8%→21.8%；5 相位年化全部更高，去重 0.85/0.95、目标波动 15%、
+           # 成本 ×2 下优势仍在。代价是单只权重上限 ~30%→45%、2023 年跑输 3~4pp。
+           # 证据见 `reports/etf_pool/README.md` §5。
            # A3（2026-10-27 邻域检验）：去重后每个调仓日的有效候选清单很短，
            # 两个缓冲区宽度都不 binding，规则退化为「已持有且仍在清单里就不卖」。
            # 月换手 39.8%→32.1%（−19%）、成本 1.01%→0.80%/年，Sharpe +0.019。
-           "enter_rank": 15, "exit_rank": 40}
+           # 2026-11-28：`build_panels` 按 `etf_meta.list_day` 补施加「上市满 3 年」
+           # （入池规则的另一半此前缺失）。同 50 只 5 相位均值 9.81%→10.22%、
+           # SR 0.86→0.91、MDD 22.23% 不变；全市场扩池/家族配额均更差，
+           # 见 `reports/etf_pool/README.md`。
+           # 2026-11-28：加**同主题上限 1 只**（`etf_meta.theme`，有色期货 vs 有色金属
+           # 这类同标的双持）。5 相位均值 12.12%→12.79%、SR 1.04→1.12、
+           # MDD 15.22%→14.20%；Top5 上收益持平、MDD −2.9pp。去重阈值 0.90 不动
+           # （降到 0.75/0.70 持仓不变、收益反降，非单调 ⇒ 噪声）。见 README §4。
+           "enter_rank": 15, "exit_rank": 40, "theme_cap": 1}
 # 集中轮动（原默认档「三锋」/ contest3）：🚨 **2026-11-19 退役**，不再进 PROFILES。
 # 退役依据：50 只池 5 相位均值 14.27%/SR 0.52/MDD 39.2%、最差相位 MDD 46.7%、Calmar 0.36；
 # 24.20% 的 k=1 是五个相位里唯一的正偏（其余 10.14%~13.31%）。参数见
@@ -135,13 +156,27 @@ _CSS = """
 """
 
 
-def expand_defense(tw: pd.Series) -> pd.Series:
+def defense_level(close: pd.DataFrame, trend_ma: int = DEF_TREND_MA) -> pd.Series:
+    """生产防御腿净值：黄金在均线上 → 债金 50/50，跌破 → 当期纯债；月末定格。"""
+    return build_defense(close, trend_ma=trend_ma,
+                         rebal_days=month_rebalance_union(close.index))["mix_trend"]
+
+
+def def_parts(close: pd.DataFrame, asof: pd.Timestamp,
+              trend_ma: int = DEF_TREND_MA) -> dict[str, float]:
+    """信号日的 DEF 拆分（与 ``defense_level`` 同一条规则，取 asof 当日判定）。"""
+    on = bool(gold_trend_mask(close, ma=trend_ma).loc[asof])
+    return {"511010.SH": 0.5 if on else 1.0, "518880.SH": 0.5 if on else 0.0}
+
+
+def expand_defense(tw: pd.Series,
+                   parts: dict[str, float] | None = None) -> pd.Series:
     """把合成防御腿 DEF 拆成两只真实 ETF，并去掉现金/零权重。"""
     out = tw.astype(float).copy()
     if "DEF" in out.index:
         v = float(out["DEF"])
         out = out.drop("DEF")
-        for c, share in DEF_PARTS.items():
+        for c, share in (parts or DEF_PARTS).items():
             out[c] = float(out.get(c, 0.0)) + share * v
     out = out[~out.index.isin(CASH_CODES)]
     return out[out > 1e-9].sort_values(ascending=False)
@@ -150,7 +185,7 @@ def expand_defense(tw: pd.Series) -> pd.Series:
 def sleeve_target(bundle, panels, close: pd.DataFrame, spec: dict,
                    sig_date: pd.Timestamp) -> tuple[pd.Series, pd.Timestamp]:
     """跑单腿策略，返回（展开防御腿后的目标权重, 调仓日）。"""
-    extra = (pd.DataFrame({"DEF": level_from_returns(build_defense(close)["mix"])})
+    extra = (pd.DataFrame({"DEF": level_from_returns(defense_level(close))})
              if spec.get("defense") else None)
     res = run_variant(bundle, panels, spec, None, None, extra_close=extra)
     asof = res["rebalance_dates"][-1]
@@ -159,8 +194,8 @@ def sleeve_target(bundle, panels, close: pd.DataFrame, spec: dict,
         # 还停留在上一周。这里直接用当日因子/掩码取权重，否则实盘指令会落后一周。
         fac = panels[spec["signal"]].where(panels["mask"]).loc[sig_date].dropna()
         tw = res["strategy"].get_weights_at(sig_date, fac)
-        return expand_defense(tw), sig_date
-    return expand_defense(res["weights"].loc[asof]), asof
+        return expand_defense(tw, def_parts(close, sig_date)), sig_date
+    return expand_defense(res["weights"].loc[asof], def_parts(close, asof)), asof
 
 
 def next_rebalance(idx: pd.DatetimeIndex, asof: pd.Timestamp,
@@ -230,14 +265,15 @@ def main(argv: list[str] | None = None) -> None:
         else:
             spec["max_weight"] = args.max_weight
     label = {"balanced": "均衡轮动（Top5/ERC，中间档）",
-             "monthly": "月频稳健（月度/波动目标 12%/债金防御，默认档）"}[args.profile]
+             "monthly": "多资产轮动（月度/波动目标 12%/债金防御，默认档）"}[args.profile]
 
     cache = DataCache(create_datasource())
     bundle = load_bundle(cache, WARMUP_BEGIN, None)
     uni, close, amount, _bench = bundle
     raw_close = (cache.read_daily("etf")["close"].unstack("code")
                  .reindex(index=close.index, columns=close.columns))
-    panels = build_extra_panels(close, build_panels(close, amount), raw_close)
+    panels = build_extra_panels(close, build_panels(close, amount, uni.load_list_day()),
+                                raw_close)
     excluded = [c.strip() for c in (args.exclude or "").split(",") if c.strip()]
     if excluded:
         # 只把 mask 置 False：run_variant 会把因子 where(mask)，等价于这些标的
@@ -327,6 +363,8 @@ def main(argv: list[str] | None = None) -> None:
     nxt = next_rebalance(close.index, sig_date, spec.get("freq", "M"))
     nxt_txt = str(nxt.date()) if nxt is not None else (
         "下周首个交易日" if spec.get("freq") == "W" else "下月首个交易日")
+    gold_on = (bool(gold_trend_mask(close, DEF_TREND_MA).loc[sig_date])
+               if spec.get("defense") else None)
     meta = {
         "profile": args.profile, "asof_rebalance": str(asof.date()),
         "signal_date": str(sig_date.date()),
@@ -335,6 +373,9 @@ def main(argv: list[str] | None = None) -> None:
         "min_amount": MIN_AMOUNT, "participation_limit": PARTICIPATION,
         "premium_warn": PREMIUM_WARN, "warnings": warn_n,
         "strategy": spec,
+        "defense_trend": ({"rule": f"gold>{DEF_TREND_MA}d MA ? 50/50 : bond-only",
+                           "ma": DEF_TREND_MA, "gold_on": gold_on,
+                           "split": "债金 50/50" if gold_on else "纯债"} if spec.get("defense") else None),
         "bench": BENCH,
         # 执行口径（2026-10-29 切换）：信号按信号日收盘数据算出，**次日开盘**成交。
         # 对外成绩一律按 open 口径引用（etf_contest_spec.EXEC_CALIBER[DEFAULT_EXEC_CALIBER]）。
@@ -355,7 +396,9 @@ def main(argv: list[str] | None = None) -> None:
     rule_txt = {
         "balanced": ("TopK=5；12-1 动量 + 绝对动量过滤；"
                      "120 日相关 ≥0.90 去重；ERC 等风险贡献（60 日协方差）；无波动目标"),
-        "monthly": "TopK=5；逆波动加权（σ 下限 10%）；12% 年化波动目标；防御腿 = 0.5·511010.SH + 0.5·518880.SH",
+        "monthly": ("TopK=3；同主题≤1 只（`etf_meta.theme`）；逆波动加权（σ 下限 10%）；"
+                    "12% 年化波动目标；防御腿 = 黄金在 200 日线上 0.5·511010 + 0.5·518880，"
+                    "跌破转纯债（月末判定）"),
     }[args.profile]
     evidence_txt = {
         "balanced": ("中间档依据 <code>reports/etf_contest5/README.md</code> §四、§14.11。"
@@ -363,9 +406,10 @@ def main(argv: list[str] | None = None) -> None:
                      "MDD 29.89%（最差相位 34.25%）</b>，相位极差 5.06pp；"
                      "k=1 单相位为 13.23%/0.64/MDD 25.54%。"
                      "权重规则 2026-11-19 由 HRP 改 ERC（最大单只 51.3%→34.7%、碎仓 5.9%→0）。"),
-        "monthly": ("<b>月内五相位均值 10.65% / Sharpe 0.94 / MDD 15.97%（Calmar 0.67）</b>；"
-                    "k=1（每月的第一个交易日）单相位为 13.08%/1.13/MDD 13.97%，"
-                    "k=1..5 极差 3.97pp。`target_vol` 2026-11-19 由 15% 降至 12%（§14.9.1），"
+        "monthly": ("<b>月内五相位均值 12.79% / Sharpe 1.12 / MDD 14.20%</b>"
+                    "（2026-11-28 采纳「防御腿黄金趋势过滤 + 持仓同主题≤1」后；"
+                    "此前分别为 12.12%/1.04/15.22% 与 11.22%/0.92/21.83%）。"
+                    "`target_vol` 2026-11-19 由 15% 降至 12%（§14.9.1），"
                     "同日逆波动加 σ 下限 10%（§14.12：最大单只 42.7%→31.1%）；勿线性外推。"),
     }[args.profile]
     body = f"""<div class="page">

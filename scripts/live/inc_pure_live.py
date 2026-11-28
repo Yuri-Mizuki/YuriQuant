@@ -98,6 +98,27 @@ def load_cal() -> pd.DatetimeIndex:
     return pd.DatetimeIndex(s).normalize().sort_values()
 
 
+def _extend_forward(cal: pd.DatetimeIndex, asof: pd.Timestamp,
+                    need: int) -> tuple[pd.DatetimeIndex, bool]:
+    """日历尾部不足时按「跳过周末」外推未来交易日。
+
+    交易所日历只覆盖到最近一个已交易日（数据源不提供未来日期，见
+    ``build_daily_email_body.next_trading_day``），而事件策略必须给出
+    「买入日 + 持有 ``HOLD`` 个交易日」的卖出日，天然需要未来日期。外推只决定
+    卖出日的**标签**，成交价一律在当日运行时用真实行情计算；法定节假日会让标签
+    偏早至多 1 个交易日，以交易所公告为准。
+    """
+    after = int((cal > asof).sum())
+    if after >= need:
+        return cal, False
+    d, extra = cal.max(), []
+    while after + len(extra) < need:
+        d = d + pd.Timedelta(days=1)
+        if d.weekday() < 5:                 # 周六=5 周日=6
+            extra.append(d)
+    return cal.append(pd.DatetimeIndex(extra)), True
+
+
 def load_market(since: pd.Timestamp) -> pd.DataFrame:
     """长表 (date, code) → open/close/amount，**只读 since 之后**。
 
@@ -197,10 +218,14 @@ def cmd_signal(args: argparse.Namespace) -> int:
     if asof not in cal:
         _die(f"{asof.date()} 不是交易日（日历里没有）")
 
+    # 尾部外推：卖出日需要「买入日 + HOLD 个交易日」，而日历只到最近已交易日
+    real_last = cal.max()
+    cal, extrapolated = _extend_forward(cal, asof, HOLD + 1)
+    if extrapolated:
+        print(f"[warn] 交易日历止于 {real_last.date()}，已按「跳过周末」外推未来交易日"
+              f"（仅用于卖出日标签；法定节假日以交易所公告为准）")
     i_asof = cal.get_indexer([asof])[0]
-    t1 = cal[i_asof + 1] if i_asof + 1 < len(cal) else None
-    if t1 is None:
-        _die("日历末尾没有下一交易日，无法给出成交日")
+    t1 = cal[i_asof + 1]
     i_t1 = i_asof + 1
 
     st = load_state(state_p)

@@ -477,10 +477,14 @@ def fetch_macro_calendar(date: str | int) -> pd.DataFrame:
     """
     ak = _ak()
     d = str(date).replace("-", "")
-    raw = ak.macro_info_ws(date=d)
+    # akshare 1.20.42 把 macro_info_ws 更名为 macro_calendar_ws（列名兼容，实测
+    # 1.20.65 返回 时间/地区/事件/重要性/今值/预期/前值/链接 与旧版一致）；
+    # ⚠️ 这是宏观日历 2026-10-07 起静默停更的根因——升 akshare 后调用名没跟上。
+    _macro_ws = getattr(ak, "macro_calendar_ws", None) or ak.macro_info_ws
+    raw = _macro_ws(date=d)
     if raw is None or raw.empty:
         return _empty(MC_COLS)
-    _require(raw, ["时间", "地区", "事件", "重要性"], f"macro_info_ws({d})")
+    _require(raw, ["时间", "地区", "事件", "重要性"], f"macro_calendar_ws({d})")
     out = pd.DataFrame({
         "event_time": raw["时间"],
         "region": raw.get("地区", pd.Series(index=raw.index, dtype="object")).astype("string"),

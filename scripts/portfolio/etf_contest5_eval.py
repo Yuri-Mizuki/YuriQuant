@@ -35,14 +35,13 @@ from backtest import calendar as CAL
 from backtest.engine import build_execution_split
 from data.cache import DataCache
 from data.datasource import create_datasource
-from scripts.portfolio.etf_champ_signals import PROFILES
+from scripts.portfolio.etf_champ_signals import PROFILES, defense_level
 from scripts.portfolio.etf_contest_spec import EXCLUDED_5, RETIRED_CORE
 from scripts.portfolio.etf_rotation_panels import (
-    build_defense,
     build_extra_panels,
     level_from_returns,
 )
-from scripts.portfolio.etf_rotation_probe import (
+from scripts.portfolio.etf_rotation_engine import (
     WARMUP_BEGIN,
     build_panels,
     load_bundle,
@@ -229,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
                          "池外代码全部 mask=False。🚨 仅用于池结构实验，非对外口径")
     args = ap.parse_args(argv)
     if args.legacy_no_pit:
-        import scripts.portfolio.etf_rotation_probe as _RP
+        import scripts.portfolio.etf_rotation_engine as _RP
         _RP._pit_shift = lambda df: df
         print("⚠️ --legacy-no-pit：权重层 PIT 修正已关闭，结果仅为历史对照", flush=True)
     names = list(VARIANTS) if not args.only else [s.strip() for s in args.only.split(",")]
@@ -242,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     ro = raw["open"].unstack("code").reindex(index=close.index, columns=close.columns)
     open_adj = (ro * (close / rc)).astype(np.float32)
 
-    panels = build_extra_panels(close, build_panels(close, amount), rc)
+    panels = build_extra_panels(close, build_panels(close, amount, uni.load_list_day()), rc)
     if args.contest_pool:
         for x in EXCLUDED_5:
             panels["mask"].loc[:, x] = False
@@ -260,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"   清单里 {len(unknown)} 只不在面板中，已忽略：{unknown[:5]}", flush=True)
     mfs = CAL.month_firsts(close.index)
     # 合成防御腿（仅 monthly 用）。DEF 是净值水平线，其「执行价」就是当日净值。
-    extra_def = (pd.DataFrame({"DEF": level_from_returns(build_defense(close)["mix"])})
+    extra_def = (pd.DataFrame({"DEF": level_from_returns(defense_level(close))})
                  if any(n in DEF_VARIANTS for n in names) else None)
     close_def = close.join(extra_def) if extra_def is not None else close
     open_def = open_adj.join(extra_def) if extra_def is not None else open_adj

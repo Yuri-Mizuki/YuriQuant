@@ -152,6 +152,16 @@ class DataSource(ABC):
         """每日最新证券信息。index=code, 列含 symbol/status/pre_close/
         high_limited/low_limited/price_tick。"""
 
+    def get_etf_meta(self) -> pd.DataFrame:
+        """全市场 ETF 元数据（池扩容 P0，2026-11-28）。
+
+        与 ``get_code_info("EXTRA_ETF")`` 的差别：额外保留 **``list_day``（上市日）**
+        与 ``name``（简称），用于按日 PIT 施加「上市满 N 年」筛选。仅返回当前
+        在册代码（已退市标的不在册 ⇒ 幸存者偏差，研究须显式声明）。
+        默认不可用，具体数据源覆盖。
+        """
+        raise NotImplementedError("该数据源未实现 get_etf_meta")
+
     # ---- 基金份额 / 净值 / IOPV（ETF 轮动线，2026-10-26）----
     def get_fund_share(self, code_list: Iterable[str]) -> pd.DataFrame:
         """ETF 份额变动（长表，(date=CHANGE_DATE, code) 索引）。
@@ -667,6 +677,26 @@ class AmazingDataSource(DataSource):
                 out[col] = pd.to_numeric(out[col], errors="coerce")
         return out[[c for c in empty_cols if c in out.columns]]
 
+    def get_etf_meta(self) -> pd.DataFrame:
+        """全市场 ETF 元数据：index=code，列 name/list_day/security_status/pre_close。
+
+        SDK 的 ``get_code_info`` 原始表里带 ``list_day``（上市日），但被上面的
+        归一化裁掉了——池筛选必须用上市日做 PIT「满 N 年」判定，所以单独保留。
+        """
+        raw = self._base.get_code_info(security_type="EXTRA_ETF")
+        cols = ["name", "list_day", "security_status", "pre_close"]
+        if raw is None or (hasattr(raw, "empty") and raw.empty):
+            return pd.DataFrame(columns=cols)
+        out = raw.rename(columns={"symbol": "name"}).copy()
+        out.index = out.index.astype(str)
+        out.index.name = "code"
+        if "list_day" in out.columns:
+            out["list_day"] = _to_datetime_safe(out["list_day"])
+        for col in ("pre_close",):
+            if col in out.columns:
+                out[col] = pd.to_numeric(out[col], errors="coerce")
+        return out[[c for c in cols if c in out.columns]].sort_index()
+
     # ---- 基金份额 / 净值 / IOPV（ETF 轮动线，2026-10-26）----
     def get_fund_share(self, code_list: Iterable[str]) -> pd.DataFrame:
         raw = self._info.get_fund_share(
@@ -1060,6 +1090,9 @@ class CSVDataSource(DataSource):
 
     def get_code_info(self, security_type: str = "EXTRA_STOCK_A") -> pd.DataFrame:
         return pd.DataFrame()
+
+    def get_etf_meta(self) -> pd.DataFrame:
+        return pd.DataFrame(columns=["name", "list_day", "security_status", "pre_close"])
 
     def get_history_stock_status(
         self,

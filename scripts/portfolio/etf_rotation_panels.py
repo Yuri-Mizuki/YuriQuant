@@ -2,7 +2,7 @@
 ETF 轮动扩展面板（生产组件）
 ============================
 
-`etf_rotation_probe.build_panels` 只给基础面板（mom12_1 等）；本模块补三块：
+`etf_rotation_engine.build_panels` 只给基础面板（mom12_1 等）；本模块补三块：
 
   1. **拥挤度**：份额 250 日滚动分位（PIT，按 ``ANN_DATE`` 生效）；
   2. **拥挤度软惩罚 / 反转双筛**：定版信号 ``mom12_1_crowdsoft_pre10`` 的两个分量；
@@ -12,7 +12,7 @@ ETF 轮动扩展面板（生产组件）
 所有面板均为 PIT：份额只知 ``ANN_DATE <= t``，折溢价当日可得。
 
 被 `scripts/portfolio/etf_champ_signals.py`（生产信号板）与
-`scripts/portfolio/etf_rotation_probe.py`（回测引擎）共用。
+`scripts/portfolio/etf_rotation_engine.py`（回测引擎）共用。
 历史变体清单与实验主循环已于 2026-10-29 随实验记录一并回收，结论见
 ``reports/etf_contest5/README.md`` §六。
 """
@@ -23,11 +23,16 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from backtest import calendar as CAL
 from config import Config
 
 CACHE_ROOT = Path(str(Config.cache()["root"]))
 
 BOND, GOLD = "511010.SH", "518880.SH"
+
+#: 防御腿「黄金趋势过滤」的均线长度（2026-11-28 采纳，见 reports/etf_pool/README.md §4）。
+#: 黄金在线上 → 债金 50/50；跌破 → 当期 DEF 全转国债。只在调仓日切换。
+DEF_TREND_MA = 200
 
 #: 长线档「monthly」的参数基底（其它字段由 ``etf_champ_signals.MONTHLY`` 覆盖）。
 #: 2026-11-19 → ``target_vol`` 0.15→0.12：50 只池五相位均值
@@ -47,12 +52,43 @@ def level_from_returns(ret: pd.Series) -> pd.Series:
     return (1.0 + ret.fillna(0.0)).cumprod() * 100.0
 
 
-def build_defense(close: pd.DataFrame) -> dict[str, pd.Series]:
-    """防御腿净值水平线：债 / 金 / 债金等权 / 偏股性(金 70%) / 偏防守(债 70%)。"""
+def month_rebalance_union(index, phases=range(5)) -> list:
+    """月频 5 个相位的调仓日并集（「只在调仓日更新」类规则的定格日）。"""
+    days: set = set()
+    for p in phases:
+        days |= set(CAL.rebalance_days(index, "M", phase=p))
+    return sorted(days)
+
+
+def gold_trend_mask(close: pd.DataFrame, ma: int = DEF_TREND_MA,
+                    rebal_days: list | None = None) -> pd.Series:
+    """黄金是否在 ``ma`` 日均线上（用 t−1 收盘判定，避免前视）。
+
+    ``rebal_days`` 非空时按「只在调仓日更新、其余日子沿用上一个调仓日的判定」
+    定格（月末版），与信号板「只在调仓时切换 DEF 组成」一致。
+    """
+    g = close[GOLD]
+    on = (g > g.rolling(ma).mean()).shift(1)
+    if rebal_days is not None:
+        on = on.reindex(pd.DatetimeIndex(rebal_days)).reindex(close.index, method="ffill")
+    return on.fillna(True).astype(bool)
+
+
+def build_defense(close: pd.DataFrame, trend_ma: int | None = None,
+                  rebal_days: list | None = None) -> dict[str, pd.Series]:
+    """防御腿净值水平线：债 / 金 / 债金等权 / 偏股性(金 70%) / 偏防守(债 70%)。
+
+    ``trend_ma`` 非空时再加一条 ``mix_trend``：黄金在均线上 50/50，跌破转纯债。
+    """
     ret = close.pct_change(fill_method=None)
     bond, gold = ret[BOND], ret[GOLD]
-    return {"bond": bond, "gold": gold, "mix": 0.5 * bond + 0.5 * gold,
-            "mix30": 0.3 * bond + 0.7 * gold, "mix70": 0.7 * bond + 0.3 * gold}
+    mix = 0.5 * bond + 0.5 * gold
+    out = {"bond": bond, "gold": gold, "mix": mix,
+           "mix30": 0.3 * bond + 0.7 * gold, "mix70": 0.7 * bond + 0.3 * gold}
+    if trend_ma is not None:
+        on = gold_trend_mask(close, ma=trend_ma, rebal_days=rebal_days)
+        out["mix_trend"] = mix.where(on, bond)
+    return out
 
 
 def build_share_pit(close: pd.DataFrame) -> pd.DataFrame:

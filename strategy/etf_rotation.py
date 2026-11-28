@@ -211,35 +211,6 @@ def _hrp_anticorr(cov: np.ndarray) -> np.ndarray:
 
 
 class EtfRotation(Strategy):
-    """动量轮动策略。
-
-    Args:
-        top_k: 持仓数量（动量最高的前 K 只）。
-        cash_filter: True 时，当入选的 top_k 动量均值 <= 0 则全现金（风向过滤）。
-        name: 策略名（自动生成，可覆盖）。
-    """
-
-    def __init__(self, top_k: int = 5, cash_filter: bool = True):
-        self.top_k = int(top_k)
-        self.cash_filter = bool(cash_filter)
-        self.name = f"etf_rotation_topk{self.top_k}{'_cf' if self.cash_filter else ''}"
-
-    def get_weights(self, factor_values: pd.Series) -> pd.Series:
-        vals = factor_values.dropna()
-        if vals.empty:
-            return pd.Series(dtype=float)
-
-        k = min(self.top_k, len(vals))
-        top = vals.sort_values().index[-k:]
-
-        # 风向过滤：强势资产也整体转负 -> 无赚钱效应，退回现金
-        if self.cash_filter and float(vals.loc[top].mean()) <= 0.0:
-            return pd.Series(dtype=float)
-
-        return pd.Series(1.0 / k, index=top)
-
-
-class EtfRotationAdvanced(Strategy):
     """ETF 轮动的可配置变体（P1 探针，2026-10-26）。
 
     在 ``EtfRotation`` 的等权 TopK 之上叠加四个常被引用的改进，全部为**纯多头**：
@@ -281,6 +252,10 @@ class EtfRotationAdvanced(Strategy):
         dedup_fill: bool = False,
         fill_to: int | None = None,
         fill_codes: list[str] | None = None,
+        theme_map: dict[str, str] | None = None,
+        theme_cap: int | None = None,
+        vol_by: str = "mean",
+        min_risk: float | None = None,
     ):
         self.top_k = int(top_k)
         self.absolute_filter = bool(absolute_filter)
@@ -298,6 +273,10 @@ class EtfRotationAdvanced(Strategy):
         self.cov_window = int(cov_window)
         self.max_weight = float(max_weight) if max_weight is not None else None
         self.dedup_corr = float(dedup_corr) if dedup_corr is not None else None
+        self.theme_map = theme_map
+        self.theme_cap = int(theme_cap) if theme_cap else None
+        self.vol_by = str(vol_by)
+        self.min_risk = float(min_risk) if min_risk is not None else None
         self.dedup_window = int(dedup_window)
         self.dedup_fill = bool(dedup_fill)
         self.fill_to = int(fill_to) if fill_to is not None else None
@@ -308,8 +287,10 @@ class EtfRotationAdvanced(Strategy):
             f"{'_abs' if self.absolute_filter else ''}"
             f"{'_iv' if self.weighting == 'inverse_vol' else ''}"
             f"{'_rd' if self.weighting == 'rank_decay' else ''}"
-            f"_{self.weighting}" if self.weighting in COV_WEIGHTINGS else ""
+            f"{'_' + self.weighting if self.weighting in COV_WEIGHTINGS else ''}"
             f"{'_vt' if self.target_vol else ''}"
+            f"{'_vp' if self.vol_by == 'port' else ''}"
+            f"{'_mr' + str(int(self.min_risk * 100)) if self.min_risk else ''}"
             f"{'_vf' + str(int(self.weight_vol_floor * 100)) if self.weight_vol_floor else ''}"
             f"{'_buf' if self.enter_rank else ''}"
             f"{'_mw' if self.max_weight else ''}"
@@ -344,6 +325,24 @@ class EtfRotationAdvanced(Strategy):
                 keep.append(c)
         return keep
 
+    def _theme_dedup(self, ranked: list[str]) -> list[str]:
+        """按「标的主题」限只数：同一主题最多留 ``theme_cap`` 只（排名高者优先）。
+
+        与 ``_dedup``（相关性阈值）互补：有色期货 vs 有色金属日相关只有 0.55~0.63，
+        阈值永远抓不到；主题口径直接按标的归并。``theme_map`` 缺失时不做任何事。
+        """
+        if not self.theme_cap or not self.theme_map:
+            return ranked
+        keep: list[str] = []
+        seen: dict[str, int] = {}
+        for c in ranked:
+            t = self.theme_map.get(c, c)
+            if seen.get(t, 0) >= self.theme_cap:
+                continue
+            seen[t] = seen.get(t, 0) + 1
+            keep.append(c)
+        return keep
+
     def _select(self, vals: pd.Series, date: pd.Timestamp | None = None) -> list[str]:
         if self.absolute_filter:
             vals = vals[vals > self.abs_threshold]
@@ -351,11 +350,13 @@ class EtfRotationAdvanced(Strategy):
             return []
         ranked = vals.sort_values(ascending=False)
         raw = list(ranked.index)
-        ranked = self._dedup(raw, date)
+        theme_ok = self._theme_dedup(raw)
+        ranked = self._dedup(theme_ok, date)
+        ranked = self._theme_dedup(ranked)
         if self.dedup_fill and len(ranked) < self.top_k:
             # 硬性持仓只数约束（如比赛要求 ≥5 只）：去重后不足时，用原排名补回，
-            # 宁可持同质双胞胎也不降低只数。
-            ranked = ranked + [c for c in raw if c not in ranked]
+            # 宁可持同质双胞胎也不降低只数。**主题上限优先**：补回也不越主题上限。
+            ranked = ranked + [c for c in theme_ok if c not in ranked]
         rank = {c: i for i, c in enumerate(ranked)}
         if not self.enter_rank:
             return list(ranked[: self.top_k])
@@ -487,7 +488,24 @@ class EtfRotationAdvanced(Strategy):
         if vol is not None and self.target_vol is not None:
             v = vol.replace(0.0, float("nan")).dropna()
             if len(v):
-                scale = min(1.0, self.target_vol / float(v.mean()))
+                base = float(v.mean())
+                if (self.vol_by == "port" and self.ret_panel is not None
+                        and date is not None and len(v) >= 2):
+                    # 分母改用**逆波动加权后的组合波动**（含相关），否则等于假设
+                    # 入选标的相关为 1，把分散化重复计一遍、过度降险（2026-11-28）。
+                    win = (self.ret_panel.loc[:date].tail(self.cov_window)
+                           .reindex(columns=list(v.index)))
+                    if len(win) >= max(20, self.cov_window // 2):
+                        cov = win.cov() * 252
+                        ww = w.reindex(v.index).astype(float).fillna(0.0)
+                        pv = float(np.sqrt(ww.to_numpy() @ cov.to_numpy() @ ww.to_numpy()))
+                        if np.isfinite(pv) and pv > 0:
+                            base = pv
+                scale = min(1.0, self.target_vol / base)
+                if self.min_risk is not None:
+                    # 风险腿下限（等价于防御腿上限）：低相关时允许实际波动高于
+                    # 目标，换来仓位别被债金吞掉（2026-11-28 讨论）。
+                    scale = max(scale, self.min_risk)
                 w = w * scale
                 # 引擎在施加可交易掩码后会把多头腿**重新归一化到 1**，
                 # 因此「留现金」必须显式落在一个 0 收益的现金资产上。

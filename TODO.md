@@ -10,7 +10,7 @@
   （生产 = 产品线，1e5 + 整手）。三档均含周频 overlay ⇒ 2026-11-26 起登记读数即为生产读数，
   无 overlay 对照留在 `baselines.yaml` 各档 `metrics.base_no_overlay`。
   ⚠️ 口径仍不齐：breadth/k15 的生产数是 uniform（1e6 无整手），k8 是 native（1e5 + 整手）⇒
-  不可相减。`reports/yq_core/report_native.json` 已按 overlay 重跑（`--overlay topping-guard`），
+  不可相减。`reports/yqcore/report_native.json` 已按 overlay 重跑（`--overlay topping-guard`），
   策略站点四页与登记表同步到该读数。
 - ETF 两档：`monthly` 默认、`balanced` 备选，`core` 已退役；对外一律引 5 相位均值
   （`reports/etf_contest5/README.md`）。
@@ -83,6 +83,25 @@
     insider/block_disc 的 10% 分位剔除信号面板，ΔIR 最高 **+0.042**（门槛 0.1），
     且正向方向与回归符号相反、TopK 命中 <1 只 ⇒ 噪声；符号一致方向全部跑输 base。
     ⇒ 不做，信号保持不动。→ `reports/info_gap/basket_filter.csv`
+- **⑰ 数据层止血（2026-11-28 完成）**：无生产者的 SDK 六表（两融/龙虎榜/大宗/质押/
+  预告/快报）自 08-09 起静默停更两个月（f50 y2026 每清单 4-5 席 alt 因子 + inc_pure
+  边角吃陈旧值）——已回补 19 万行；新生产者 `scripts/ingest/update_sdk_events.py`
+  登记 17:45（过滤语义逐表实测：交易日/公告日/**报告期**，窗口起点按公告日水位）；
+  `rebuild_panels`/`altdata_daily` 迁移后未重装的两条任务已装回；宏观日历停更根因 =
+  akshare 1.20.42 更名 `macro_calendar_ws` 未跟（已修，回补 10-08→11-27）；状态表补到
+  11-27。doctor 6 项 → 4 项（2 项 = 新任务未运行属预期；余 `yqcore_live` holdings
+  停 11-02 待查）。⚠️ 数据补齐 ≠ 进信号：需 rebuild_panels 全链重建 + select/predict
+  刷新 pred 才生效。→ `config/schedule.yaml::sdk_events_daily`
+- **⑯ 东吴「端到端基本面因子」迁移（2026-11-28 判负）**：快报/预告数值字段级覆盖（fe_，
+  FY 水平口径）+ 现金流量表明细（cf_，行内比率）20 因子 force 入模 f50 臂（席位 50→70，
+  同窗 2018~2026-11-20）——**残差检验独立信息显著**（对基线臂正交化后 h20 +1.37%、
+  t 12.9、7/9 年为正，与报告定性结论一致），但 ΔIC 微负（h10 −0.0024）、组合 M 频超额
+  中位 **−1.99pp**、G1/G2 双 FAIL ⇒ 不采纳；fe_ep_fresh/fe_sp_fresh 具自然入池竞争力。
+  ⚠️ 附带数据发现：income/cash_flow 缓存 2018 起合并累计行（st=1）大面积缺失
+  （年报期 ~300 行/年、2018-2020 仅 ~20% 公司），存量 B 族 TTM 混有母公司/单季行
+  —— 回填合并行是后续 TTM 口径重试的前提。⚠️ 基线 pred 指纹在当前代码态不可复算
+  （11-25 跑时有临时 MAX_FEATURES 切换逻辑），臂级数字保留标签口径不确定度。
+  → `reports/f50-fundfresh-cf/README.md`
 - **④ 模型层唯一未启动线索：反转 / 低位类欠拟合**：`alpha191_046` / `alpha360_LOW7` 在生产
   `panels_neu` 上 resfac t 7.7 / 8.1；做法 = 残差空间加两族或 gbdt 加单调约束，
   对照 `v1w-ortho882` 走 `caliber`。
@@ -112,7 +131,7 @@
 - **华泰 AI3128 全频段**：同一资源墙，墙后复评。
 - **生产级执行**：实盘下单对接、实时行情驱动（当前日频盘后信号，滑点未经真实成交验证）。
 - **文本挖掘合规化**：同花顺 / 巨潮爬虫依赖，生产化需商业源或明确「研究性补充」定位。
-- **在线 dashboard**：报告均为静态 HTML，缺增量刷新 / 定时生成（`reports/yq_core/dashboard.html`、
+- **在线 dashboard**：报告均为静态 HTML，缺增量刷新 / 定时生成（`reports/yqcore/dashboard.html`、
   `reports/factor_board/`、`reports/strategies/`）。
 - **监控链收敛**：`monitor_performance` 复活前提 = 全A 库 evals 补齐 + runner 行情源参数化。
 - **`all_a_2018_2026` 纳入正式因子库监控**（目前轻量 registry，非阻塞）。

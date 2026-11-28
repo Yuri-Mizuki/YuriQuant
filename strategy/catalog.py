@@ -1,6 +1,8 @@
-"""策略目录（全仓唯一的策略登记表）
+"""策略目录（产品名/入口/报告目录的唯一登记处）
 
-**只登记「有哪些策略、入口在哪」，不登记实现。** 参数真源仍在各自模块：
+**只登记「有哪些策略、入口在哪」，不登记实现，也不装配参数** —— 那两件事在别处：
+实现装配见 ``strategy/registry.py``（股票线三档的信号 key + 策略类 + 参数组装），
+参数真源仍在各自模块：
 
 - ETF：``scripts/portfolio/etf_contest_spec.py``（``PROFILES`` / ``RETIRED_CORE``）
 - 股票线：``strategy/registry.py``（``TIERS``）+ ``config/baselines.yaml``
@@ -37,24 +39,20 @@ class StrategyEntry:
 
 CATALOG: dict[str, StrategyEntry] = {
     "etf_monthly": StrategyEntry(
-        key="etf_monthly", label="ETF 月频稳健", kind="etf", order=10, card=True,
+        key="etf_monthly", label="ETF 多资产轮动", kind="etf", order=10, card=True,
         profile="monthly",
         runner="python -m scripts.portfolio.etf_champ_signals --profile monthly",
         report_dir="reports/etf_champ",
         href="strategies/etf_monthly.html", page="etf_monthly.html",
     ),
-    "etf_balanced": StrategyEntry(
-        key="etf_balanced", label="ETF 均衡轮动", kind="etf", order=20, card=True,
-        profile="balanced",
-        runner="python -m scripts.portfolio.etf_champ_signals --profile balanced",
-        report_dir="reports/etf_contest5",
-        href="strategies/etf_balanced.html", page="etf_balanced.html",
-    ),
+    # 🚨 2026-11-28：``etf_balanced``（周频 ERC）从看板退役 —— 周频在 5 相位与
+    # 成本口径下均不如月频（见 reports/etf_pool/README.md），页面与卡片一并下线；
+    # 参数保留在 ``etf_champ_signals.PROFILES['balanced']`` 供历史复现。
     "yqcore-focus-k8": StrategyEntry(
         key="yqcore-focus-k8", label="股票多因子 · K8", kind="alpha", order=30,
         card=True,
         runner="python -m scripts.live.yqcore --preset dingban",
-        report_dir="reports/yq_core",
+        report_dir="reports/yqcore",
         href="strategies/yqcore-focus-k8.html",
         page="yqcore-focus-k8.html",
     ),
@@ -62,7 +60,7 @@ CATALOG: dict[str, StrategyEntry] = {
         key="yqcore-focus-k15", label="股票多因子 · K15", kind="alpha", order=31,
         card=True,
         runner="python -m scripts.live.yqcore --preset dingban",
-        report_dir="reports/yq_core",
+        report_dir="reports/yqcore",
         href="strategies/yqcore-focus-k15.html",
         page="yqcore-focus-k15.html",
     ),
@@ -70,7 +68,7 @@ CATALOG: dict[str, StrategyEntry] = {
         key="yqcore-breadth", label="股票多因子 · 广度档", kind="alpha", order=32,
         card=True,
         runner="python -m scripts.live.yqcore --preset dingban",
-        report_dir="reports/yq_core",
+        report_dir="reports/yqcore",
         href="strategies/yqcore-breadth.html",
         page="yqcore-breadth.html",
     ),

@@ -54,7 +54,7 @@ EXCLUDED_5 = ["512690.SH", "511090.SH", "511380.SH", "159985.SZ", "159981.SZ"]
 #: 任何地方要"池有多大"一律引 ``POOL_SIZE``，**不得再手写数字**。历史文档里的
 #: 「46 只」是拿本地行情表列数（51）直接减 5 得到的漂移：行情表多一个孤儿代码
 #: **512580 环保 ETF（日均额 0.15 亿）**，它早在 41→50 扩容时已剔出候选池，只是
-#: 缓存没清。``EtfUniverse.load_close`` 按 ``ETF_CANDIDATES`` 过滤，孤儿进不了面板。
+#: 缓存没清。``ETFUniverse.load_close`` 按 ``ETF_CANDIDATES`` 过滤，孤儿进不了面板。
 #:
 #: 比赛期口径为 45 只（减去 ``EXCLUDED_5``），成绩 30.63%/1.16 是那一档的对外数字；
 #: 50 只口径 24.23%/0.89（NW-t 1.85，配对不显著，差异集中在 2023-02/03 两期各 +24.7pp）。
@@ -87,6 +87,11 @@ FINAL: dict = {
 #: **参数保留**：历史回测复现、判否清单与若干探针仍以它为基准，不得删改。
 RETIRED_CORE: dict = {**FINAL, "name": "core"}
 
+#: 🚨 看板退役档（2026-11-28）：balanced（周频 ERC）从 catalog/前端退役——
+#: 周频在 5 相位与成本口径下均不如月频（reports/etf_pool/README.md）。参数仍留
+#: PROFILES['balanced'] 供历史复现；复挂看板时从这里移除即可。
+RETIRED_PROFILES: frozenset = frozenset({"balanced"})
+
 # 执行口径（2026-10-29 切换，见 reports/etf_contest5/README.md §九）：
 # 「收盘成交」33.58%/Sharpe 1.28 是**理论上界**，要求盘中 14:55 出信号 + 收盘集合竞价；
 # 现状流程（18:30 批量出信号 → 次日开盘下单）可达值为 30.63%/1.16，差 2.95pp/年
@@ -94,7 +99,7 @@ RETIRED_CORE: dict = {**FINAL, "name": "core"}
 # 分解：信号晚一天 −12.93pp、开盘比尾盘好 +5.52pp ⇒ 开盘已是三者最优买点，
 # "高开等尾盘"等条件规则全部更差（§七 #14）。**对外一律用 T+1 open**。
 # 要复现须三件套：因子 shift(1) + 调仓日传 E=T+1 +
-# build_execution_split(fill, close, 信号日T)（见 etf_rotation_probe.run_variant
+# build_execution_split(fill, close, 信号日T)（见 etf_rotation_engine.run_variant
 # 的 execution_split/execution_shift 参数）。
 #: 执行日历：周频 = 每周首个交易日。收盘后批量出信号；**次日开盘下单成交**。
 #: 🚨 2026-10-29 起此为**对外唯一口径**（`DEFAULT_EXEC_CALIBER = "open"`），定版不再变动。
