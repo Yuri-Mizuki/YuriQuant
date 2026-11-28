@@ -12,12 +12,16 @@
 
 ## 一、目录地图（按功能分区）
 
-### 1.1 生产运行（每日/每日计划任务在用，勿动勿改名）
+### 1.1 生产运行（每日/每日计划任务在用）
+
+> 🔧 改名规则（2026-11-28 起）：生产目录**不随手改名**，但确需更名（拼法统一等治理）
+> 时可以改——必须一次批完成：目录 mv + 全部代码/登记表引用同步 + 本表登记。
+> 已执行：`yq_core → yqcore`（2026-11-28，拼法统一到 yqcore 连写）。
 
 | 目录 | 内容 | 产出脚本 |
 |---|---|---|
 | `alla_daily_defv/` | 全A每日选股排名、候选、解释（**现行**，Windows 计划任务 `YuriQuant AllaDailyRank --preset dingban`，2026-10-08 起） | `scripts/pipelines/alla_daily_rank.py` |
-| `alla_daily_solo/` | `yqcore-solo` 的**手工出榜**产物（`--preset legacy --horizons 1,5,10,20 --horizon-weights 2,1,1,2 --out-tag _solo`）；不在计划任务里，按需跑 | `scripts/pipelines/alla_daily_rank.py` + `scripts/evaluation/solo_live.py` |
+| `alla_daily_solo/` | `yqcore-solo` 的**手工出榜**产物（`--preset legacy --horizons 1,5,10,20 --horizon-weights 2,1,1,2 --out-tag _solo`）；不在计划任务里，按需跑 | `scripts/pipelines/alla_daily_rank.py` + `scripts/live/solo_live.py` |
 | `alla_daily/` | ⚠️ legacy 口径产物（旧 h1+h5 ortho），停于 2026-09-22；仅历史追溯 | `scripts/pipelines/alla_daily_rank.py --preset legacy` |
 | `alla_rolling/` | 全A滚动实验**主数据枢纽**（zscore 臂）：`_base/` 喂因子构建器、`pred/` 喂归因、`selection/` 喂生产日排名，8+ 组件读取 | `scripts/pipelines/rolling_grid_alla.py`（默认臂）+ `rolling_grid_report.py` + `jq_style_report.py` |
 | `alla_rolling_ortho/` | 正交化口径臂——**全A管线默认**（TODO_ARCHIVE 册Ⅰ 附录：全正交 +1.6pp/年 > 不正交），ens_h1h5 集成年化 +13.3% | `scripts/pipelines/rolling_grid_alla.py --preproc ortho` |
@@ -27,6 +31,7 @@
 | `models/` | 模型注册台账（旧监控链读取；现役链不依赖） | 脚本已删，2026-11-19（台账只读） |
 | `textmining/` | 文本因子管线（**活跃开发中**，结构见其自带 README） | `scripts/textmining/*` |
 | `alla_rolling_ortho920fundind/` | 定版 `dingban_fundind` 的滚动产物；`selection/` 供每日出榜（`--preset dingban`）读取，**勿动** | `scripts/pipelines/rolling_grid_alla.py --preproc ortho_fundind` |
+| `alla_rolling_ab_f50/` | f50 特征预算 A/B 臂——**出榜 panel 模式 pred 真源**（`caliber.SIGNALS` 四周期 gbdt + `--preset dingban` 面板模式读取，2026-11-25 起），**勿动** | `scripts/pipelines/rolling_grid_alla.py` |
 
 ### 结论速查：每个目录一行（判定见末列）
 
@@ -44,6 +49,7 @@
 | `etf_contest5` | ETF 轮动**唯一文档真源**：生产 `monthly` + `balanced`（ERC），`core` 已退役 | 采纳 |
 | `etf_champ` | 长线 `monthly`（原「磐石」）信号板运行产物（口径见 `etf_contest5` §五、§十四） | 采纳 |
 | `etf_coverage` | 行业轮动→ETF 可投性时点化覆盖率表（ρ 初筛 + TE 判据） | 工具保留 |
+| `f50-fundfresh-cf` | 东吴端到端基本面报告迁移：快报/预告字段级覆盖(fe_) + 现金流明细(cf_) 特征对 f50 臂的增量 | 判负 | 2026-11-28 |
 | `factor_dashboard` | 聚宽式全A因子看板（ICIR/NW-t/月度 IC 现场算），全A库无分层业绩 | 工具保留 |
 | `factor_board` | 因子看板 v2：真回测补分层组合业绩，13 逻辑族展示口径，**不构成改进结论** | 工具保留 |
 | `factor_dict_probe` | 飞书因子字典 5 候选：4 个实为同一低波因子，只留 `fd_tcc` + `fd_ent30` | 归档 |
@@ -115,7 +121,7 @@
 | `style_exposure` | 定版持仓的 Barra 风格体检：广度=低波+价值，k8=微盘低波价值（非高 β） | 工具保留 |
 | `text_factor_probe` | `txt_*` IR 0.008~0.105；融合增益被安慰剂证伪 | 判负 |
 | `textmining` | 文本因子管线产物目录的分层布局（非实验结论） | 工具保留 |
-| `yq_core` | YQ 核心产品线（solo/focus 合并为「集中档」两版本） | 采纳（产品线） |
+| `yqcore` | YQ 核心产品线（solo/focus 合并为「集中档」两版本） | 采纳（产品线） |
 | `timing_probe` | 择时族入口：日收益自相关 +0.048、月度方向 0/7，可实现上界≈满仓 | 判负 |
 | `timing_daily_train` | 日频训练 + 月频执行补测判负 | 判负（该格子收口） |
 | `timing_lit_review` | 择时 / 大盘预测外部文献核查，共识与实测一致 | 工具保留 |
@@ -181,6 +187,76 @@
 | `alla_rolling_jqs_base`, `alla_rolling_jqs_amt` | 同上两臂的 M 频单轨快照 | 判负（随父实验） |
 | `alla_rolling_macrof`, `alla_rolling_newsf` | altf P1 宏观/新闻族臂（`_base` 已清，pred 保留） | 工具保留 |
 | `alla_rolling_macrof_base`, `alla_rolling_macrof_h20`, `alla_rolling_newsf_h20` | altf P1 旁路特征臂：ΔIC −0.0007 / −0.0005，判负 | 判负 |
+| `alla_rolling_ortho920tl` | 批次1 v1 主跑（标签治本臂），出数即遇基本面面板网格污染，由 v2 臂取代 | 归档 |
+| `alla_rolling_ortho920v2` | 批次1 v2 完整口径定版臂（h1020⊕s0.5 17.87%/0.781），后被 fundind 臂演进取代 | 归档 |
+| `alla_rolling_ortho920nolabels` | 无标签治本对照臂（`--tradable-labels` 关） | 归档 |
+| `alla_rolling_ortho920tl_lblgauss` `alla_rolling_ortho920tl_lblco` `alla_rolling_ortho920tl_lblir` `alla_rolling_ortho920fundind_lblco` | 标签工程四臂：gauss 零增量、co/ir 负增量弃用、隔夜标签臂判负（双基座互证）——标签线彻底收口 | 判负 |
+| `alla_rolling_ortho920e4` `alla_rolling_ortho920e4force` | E4 交互双路径（池竞争 + 强制注入）+0.14pp 噪声级 | 判负 |
+| `alla_rolling_ortho920mf` `alla_rolling_ortho920fundind_mf` `mf_fundind_check` | mf 市场特征线收口（批次12②→14）：+1.44pp 系去 fundind 混杂，干净单臂 +0.49pp 不达 ≥+1pp | 判负 |
+| `alla_rolling_ortho920fundind2` `alla_rolling_ortho920fundind3` `alla_rolling_ortho920fundind4` `alla_rolling_ortho920fundind5` | fundind 定版臂重建轮次产物（现行生产读 `alla_rolling_ortho920fundind`） | 归档 |
+| `alla_rolling_ortho920fundind_h40` | h40 预测臂（h40 判否证据见 `horizon_h40`） | 归档 |
+| `alla_rolling_g_base` `alla_rolling_g_base2` | fd/im 字典因子对照的同态基线臂（扩容前后两版） | 归档 |
+| `alla_rolling_im15` | im 精选15 强注臂：G1 信息过（ΔIC +0.0091）/ G2 经济不过（Δ年化 −2.7pp）——快信息与月频调仓错配 | 判负 |
+| `alla_rolling_fdnat` | fd 字典因子扩池自然竞争双 FAIL（ΔIC +0.0001 / Δ年化 +0.13pp），与 im15 合成「字典因子进月频模型」双路径判负闭环 | 判负 |
+| `alla_rolling_ab_f80` | f80 特征预算对照臂（f50 定版胜出） | 归档 |
+| `alla_rolling_ab_f50fe` | f50 + fe_（快报/预告字段覆盖）特征臂，随 `f50-fundfresh-cf` 判负 | 判负（随父实验） |
+| `alla_rolling_gbdt` | gbdt 臂 IC 统计对照快照（仅 ic_stats.csv） | 归档 |
+| `buffer_arm_920` `buffer_arm_920v2` `buffer_arm_920v2_defv` `buffer_arm_920fundind_defv` `buffer_arm_920fundind3_defv` `buffer_arm_920fundind4_defv` | buffer 臂 defv 信号扫描产物（每臂一轮）；buffer 终版 15/40 已定版，现役锚点在 `cheap_lever_scan` / `k8_buffer_scan` | 归档 |
+| `fundamental_blend_920` `fundamental_blend_920v2` `fundamental_blend_920v2_T3` `fundamental_blend_920v2_T6` `fundamental_blend_920v2_T12` `fundamental_blend_920_hd` `fundamental_blend_920fundind` `fundamental_blend_920fundind2_altnews` `fundamental_blend_920fundind3` `fundamental_blend_920fundind4` `fundamental_blend_920fundind5` `fundamental_blend_920fundind_full` | 慢信号各臂重跑与 T 窗/变体扫描：无一胜过标准慢信号（T=24、fundamental 族滚动 ICIR 线性） | 归档 |
+| `horizon_mix_920` | E1'' horizon 定版：h1020 四周期秩平均 +3.31pp **采纳为定版成分** | 采纳 |
+| `horizon_mix_920v2` `horizon_mix_920fundind` `horizon_mix_920fundind3` `horizon_mix_920fundind4` `horizon_mix_920fundind5` | 各臂 horizon 复跑（h1020 结论同源） | 归档 |
+| `horizon_verdict_920` | h20⊕s0.5 生产壳五门实测：不可分辨（日相关 0.9974）未过门槛。常识：生产壳里 IC 与年化反向单调，horizon 是换手旋钮不是信息源 | 判负 |
+| `horizon_h40` | h40 新周期腿三层否证：IC 增量纯属 40 日收益平滑算术、预测相似度 0.9498、信号层 ΔIC −0.0023 | 判负 |
+| `stack_blend_920` `stack_blend_920v2` | E3'' stacking blend 复核：学权对定版无增量 | 归档 |
+| `blend_verdict_920` | λ 密集网格 11 档 + 七道门 + 费率敏感性：九档候选无一过门，λ 维持 0.5 | 归档 |
+| `blend_weight_920` | 快慢融合 λ 补扫九档：λ≤0.4 是平台、0.5 起单调衰减；0.5 是换手选择非最优点 | 工具保留 |
+| `views_arm_920` | 观点注入三臂零增量（BL 跑输等权、特征复制臂结构性零作用）；bp 观点本身正确，败在注入机制 | 判负 |
+| `views_arm_920_smoke` | 观点注入冒烟臂 | 判负（随父实验） |
+| `cvar_arm_920` | CVaR QP 组合臂：Sharpe +0.026 但换手 3.7× 且年化更低，buffer(15/40) 帕累托占优 | 判负 |
+| `batch_920_consolidated` | 920 治理批次 1–14 收尾对照表（该系列全部裁决的集中证据，TODO_ARCHIVE 多处指向） | 工具保留 |
+| `rebuild_impact_920` | 面板重建对定版信号差量分析；定案 λ/h1020/buffer 一律不动、报数窗口定 2019 起（`v2-dingban`） | 归档 |
+| `panel_leak_audit` | 全库面板前视体检：把「哪几块面板还在用未来数据」变成清单 + 重建前后同判据对照 | 工具保留 |
+| `frontier_audit_920_reval` | A1/A2 增量方向 920 复验三臂全败（负向 overlay / 二阶融合 / h60 第二策略），A1/A2 线关闭 | 判负 |
+| `ai97_pbo` | 华泰 AI97 RL 挖掘：PBO 0.704 + 100k 步真实样本外失效 | 判负 |
+| `alphapool_ppo` | alphapool PPO 三臂：臂间差异 < seed 噪声，RL 挖掘线收口 | 判负 |
+| `em_rating_probe` | 分析师评级：18.4% 触及 / +0.006pp——没有决策可改 | 判负 |
+| `event_driven_probe` | 事件驱动 L1：`inc_pure` 董监高主动增持过全部四条判据，进 `strategy/event_driven.py` | 采纳 |
+| `event_opt_probe` | inc_pure 优化 6 臂 + 5 新事件族：5 无效 1 噪声，且非独立腿 | 判负 |
+| `event_reach_probe` | 事件族触及度 + 上帝视角天花板：7 族全判负，没有一族能从 K15 挣出立项的钱 | 判负 |
+| `event_chain_probe` | L3 事件链：8/10 子集 Δ 为负；「先减持后增持=波段」「暴跌后增持=护盘」彻底否定——alpha 来自「董监高自购」动作本身 | 判负 |
+| `event_industry_probe` | L4 行业密度：行业口径保留率 10.8%，数学必然稀释，双安慰剂不过 | 判负 |
+| `exec_fill_probe` | inc_pure 执行检验：能买进（建仓日封板 0.00%）但必须开盘集合竞价，VWAP/收盘成交损失 4.3~5.3pp/年 | 采纳（执行口径并入 playbook） |
+| `exec_fill_probe_h10` | inc_pure 持有期 H=10 变体执行检验（结论随 `exec_fill_probe`） | 归档 |
+| `inc_pure_playbook` | inc_pure 实盘落地清单 + 出单器（四条事件条件 + T+1 开盘建仓 20 日持有） | 采纳 |
+| `inc_pure_live` | 出单器运行产物（`scripts/live/inc_pure_live.py`） | 工具保留 |
+| `etf_pool` | 全市场 PIT 池 vs 手写 50 只：不更好（−1.1pp）；只采纳「上市满 3 年」筛选 + Top5→Top3（2026-11-28） | 采纳（规则并入生产） |
+| `topping_risk` | 追顶风险四手段测试（2026-11-26）：唯「过热降仓」有效且便宜——Sharpe +0.056 / 21/21 相位改善、MDD −7.0pp ⇒ 周频 topping-guard overlay 已生产化 | 采纳（已改配置） |
+| `sws_timing_probe` | 纯择时第一篇：申万行业轮动门槛探针判负 | 判负 |
+| `rev_shell_probe` | rev_shell@000001 稳健性六门全过（+2.66pp / NW-t 1.74），壳抽取共享件 `scripts/timing/shell.py`；纯择时线采纳候选腿 | 工具保留 |
+| `revshell_stitch_probe` | rev_shell 与生产 breadth 缝合判负 | 判负 |
+| `multisrc_timing_probe` | 纯择时第三篇：多源日频判负（@10bp −1.60pp）；rev_shell 强于全部多源腿 | 判负 |
+| `hf_minagg_probe` | 纯择时第二篇：华福分钟聚合判负（L1 复现成立） | 判负 |
+| `frontier_timing_probe` | 前沿源甄别：L1 过门、us_ret1 曾为最强腿，后被 vr 取代（第七篇兑现判负） | 归档 |
+| `intraday_source` | 日内数据源可交易性复核：成本墙（调仓频率选频规则三连败之一） | 判负 |
+| `info_gap` | 信息差增量扫描：不做，信号保持不动 | 判负 |
+| `top10_sharpe` | 「中国因子十强」复现 + 增量检验：t10_* 入库独立数据集；近重复残差 IC ≈0，金额族容量未验 | 工具保留 |
+| `yelaoshi_first_board_2026-10-25` | 叶老师首板复现判负（产物已删剩结论文档） | 判负 |
+| `raft_weight` | 「检索相似片段决定训练样本/窗口」判负，此线勿再提 | 判负 |
+| `tabfm_rolling` | 表格基础模型 rolling 三池对照：ICL 不跨大截面，gbdt IC 4.4 倍反超 | 判负 |
+| `mf10_t_scan` | mf10 T∈{3,6,9,12,24} 扫描不显著 | 判负 |
+| `portfolio_phase2` `portfolio_phase2_full` `portfolio_phase2_full_parts` | 组合优化 Phase 2 全量臂：无稳健超额（RL/QP 线收口） | 判负 |
+| `focus_signal_compare` | focus 信号对比探针（脚本已删 2026-11-28，结论归 `focus_upgrade`） | 归档 |
+| `alla_daily_solo_f50` | solo f50 口径出榜历史产物（2026-11-02 停） | 归档 |
+| `signal_ic_compare` | f50/f80/old caliber IC 对照快照 | 归档 |
+| `style_attribution` | 定版持仓风格归因产物（`scripts/portfolio/style_attribution.py`） | 工具保留 |
+| `library_metadata_backfill` | 因子库 family 100% / formula 90.3% 回填记录 | 归档 |
+| `new_source_scan` | 新数据源复核：本地数据已榨干 | 判负 |
+| `vol_target_920` | 目标波动 overlay 在定版底座复验判负 | 判负 |
+| `vol_target_920_const` | 目标波动 overlay 的恒定敞口对照臂 | 归档 |
+| `gflownet_ckpt` | GFlowNet 因子挖掘的模型权重存档（12 个 `.pt`） | 工具保留 |
+| `_rebuild_logs` | 前视修复后重建的全程日志 + `HANDOFF.md`（根部散落 log 已归位于此，2026-11-28） | 归档 |
+| `buffer_sweep_p2`、`buffer_sweep_p2_v2` | 缓冲带二阶段网格扫描（每格一目录） | 归档 |
+| `e2e_backtest` | HS300 时代 e2e 产物（结论见 §三.17，数字带 ~3% 年化口径偏移） | 工具保留 |
 
 ### 1.3 文档与散件
 
@@ -231,6 +307,35 @@
 2. **临时件带 `_` 前缀且只放 `_tmp/`**，当天清；落根目录的 `_` 文件视为待清理。
 3. **移动前先查引用** —— `grep -rn "<文件名>" --include=*.py --include=*.md .`；
    有命中就保持原位或同步改代码并跑测试。`reports/` 整体 gitignored，删除不可经 git 恢复。
+
+### 1.7 缩写与内部代号对照表（2026-11-28 建立，single source）
+
+新名字必须能在此表查到；造新代号时**同批登记本表**。
+
+| 代号 | 含义 | 定义/登记处 |
+|---|---|---|
+| `alla` / `all_a` | 全A 股票域。`alla` = **实验线/脚本前缀**（alla_daily_rank、rolling_grid_alla），`all_a` = **数据集名**（all_a_2018_2026）——两层语义，两套拼法并存是约定不是漂移 | `scripts/common/alla_common.py` |
+| `dingban` | 定版口径（出榜 preset key，拼音）：快信号 h1020 ⊕ 慢信号 s0.5 + buffer(15/40) | `scripts/pipelines/alla_daily_rank.py` `PRESETS` |
+| `defv` | **dingban 的产物侧别名**（out_tag）⇒ 目录 `alla_daily_defv/`、信号文件 `defv__h*.parquet`、variant 名 | 同上 `PRESETS['dingban']['out_tag']`；`scripts/evaluation/signal_ensemble.py` |
+| `h1020` | 快信号 = h1/h5/h10/h20 四 horizon 秩平均（ens_h1020） | `scripts/evaluation/signal_ensemble.py` + `caliber.py` |
+| `s0.5` | 慢信号融合权重 λ=0.5（0.5·rank(h1020) + 0.5·rank(slow)） | 同上 `slow_blend` |
+| `slow` / 慢信号 | 基本面族中性化面板合成的低频信号（`fundamental_blend::build_slow_panel`） | `scripts/evaluation/fundamental_blend.py` |
+| `f50` / `f80` | 特征预算 50/80 席（入模因子数）；f50 为现行定版 | `scripts/evaluation/caliber.py` + `config/baselines.yaml` |
+| `ab_f50` / `ab_f80` | A/B 对照臂（ab = A/B 对照）：f50/f80 特征预算的滚动 pred 产物族 | `caliber.SIGNALS` + `reports/alla_rolling_ab_f50/` |
+| `920` / `882` | 因子库口径代号：920 = 现行定版库（对照旧 882 ortho 口径）；见到的 `*_920` 脚本/目录由此来 | `caliber.py` + `TODO_ARCHIVE` 册Ⅰ |
+| `panels` / `panels_neu` / `panels_neu_fundind` | 因子库三层面板：原始 → 中性化（neu = neutralized）→ 基本面族只剥行业覆盖层（fundind = fundamental-industry）。顺序敏感：重建必须 _base→panels→neu→fundind | `scripts/builders/build_alla_factor_neutralized*.py` + `rebuild_panel_library.py` |
+| `yqcore` | YQ 核心股票产品线（唯一拼法，2026-11-28 起连写；产物目录 `reports/yqcore/`） | `strategy/registry.py`（装配）+ `strategy/catalog.py`（展示） |
+| `k8` / `k15` | 股票线集中档位：TopK 持仓数 8/15（k8 另加每申万一级 ≤1 只） | `strategy/registry.py` `TIERS` |
+| `breadth` | 广度档：Top-Frac 全宽（约 Top15% 带 buffer），与 k8/k15 同属三档 | 同上 |
+| `buffer(15/40)` | 缓冲带参数：建仓分位 0.15 / 保留分位 0.40（`BufferedTopFracLongOnly`） | `strategy/cross_section.py` |
+| `etf_monthly` / `balanced` | ETF 轮动两档：月频 Top3（生产）/ 周频 ERC（2026-11-28 从看板退役，参数保留） | `scripts/portfolio/etf_contest_spec.py`（参数真源）+ `RETIRED_PROFILES` |
+| `mom_crowd_f20` | ETF 生产信号：20 日动量 ∧ 份额拥挤分位 ≤0.80 掩码 | `scripts/portfolio/etf_rotation_panels.py` |
+| `inc_pure` | 董监高**增持**纯事件线（H=20） | `strategy/event_driven.py` |
+| `topping(-guard)` | 过热降仓 overlay（周频 R2 规则） | `scripts/portfolio/topping_overlay.py` + `baselines.yaml overlays` |
+| `pit` | point-in-time（时点正确性）；因子名尾缀 `_pit` = 按披露日取当期值 | `data/point_in_time.py` |
+| `sdk` | 商业数据源 SDK（银河 AmazingData） | `data/datasource.py` + 根 README |
+| `solo` | 单策略纸面账户链（yqcore-K8 的榜单走 `alla_daily_solo*` 出榜、`solo_live` 重估） | `scripts/live/solo_live.py` |
+| 数据根表分类 | read-through（消费即增量，「停更」=无人在读）/ 直写事件表（须显式生产者）/ 日程表（滚动窗口）三类；**全量表→生产者总表登记在 `data/cache.py` 文件头** | `data/cache.py` + `config/schedule.yaml` |
 
 ## 二、主线实验谱系（读报告前先看这个）
 
@@ -292,18 +397,10 @@ model层 / ML合成，其余已删、可重跑复现——结论见 §三.13~17�
 
 全量对账发现索引里有 90 个目录条目指向 `reports/` 下**已不存在**的目录（2026-11-18 起的多轮
 瘦身只删产物、没回头改索引）。这些条目的结论多数已在 `TODO_ARCHIVE.md` 或清理记录里留档，
-索引行已删；**只有本表这 7 条，结论原先只存在于 README 那一行**，迁到这里存档。
-未被本表收录的其余失效目录，判定与结论见 `docs/archive/清理记录_2026-11-25.md` 各期条目。
-
-| 目录 | 结论 | 原判定 |
-|---|---|---|
-| `blend_weight_920` | 快慢融合 λ 补扫九档：λ≤0.4 是平台、0.5 起单调衰减；0.5 是换手选择非最优点 | 工具保留 |
-| `new_source_scan` | 新数据源复核：本地数据已榨干 | 判负 |
-| `vol_target_920` | 目标波动 overlay 在定版底座复验判负 | 判负 |
-| `vol_target_920_const` | 目标波动 overlay 的恒定敞口对照臂 | 归档 |
-| `gflownet_ckpt` | GFlowNet 因子挖掘的模型权重存档（12 个 `.pt`） | 工具保留 |
-| `_rebuild_logs` | 前视修复后重建的全程日志 + `HANDOFF.md` | 归档 |
-| `buffer_sweep_p2`、`buffer_sweep_p2_v2` | 缓冲带二阶段网格扫描（每格一目录） | 归档 |
+索引行已删。当时误挂进本小节的 7 个**现存**目录（`blend_weight_920`、`new_source_scan`、
+`vol_target_920(_const)`、`gflownet_ckpt`、`_rebuild_logs`、`buffer_sweep_p2(_v2)`、
+`e2e_backtest`）已于 2026-11-28 归位 §结论速查——它们在盘、有判定，不算已清理。
+未被收录的其余失效目录，判定与结论见 `docs/archive/清理记录_2026-11-25.md` 各期条目。
 
 ---
 

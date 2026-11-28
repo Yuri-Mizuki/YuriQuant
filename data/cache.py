@@ -7,7 +7,7 @@
 2. 透明访问：上层调用与 DataSource 接口一致。
 3. 离线研究：本地有数据时无需连接数据源。
 
-存储布局（cache_root 默认 e:/data/parquet/，扁平存放，每表一个 parquet）
+存储布局（cache_root = <YQ_DATA_ROOT>/parquet/，扁平存放，每表一个 parquet）
 ------------------------------------------------------------------------
 行情类（长表增量更新，MultiIndex (time, code)，_meta.json 记水位）
     daily_{pool}.parquet             # 日K线（按池分文件，如 daily_hs300.parquet）(date, code)
@@ -38,6 +38,45 @@
     例：quote_min15、fin_income、ref_index_constituent_000300SH、
         ref_industry_level1（参数后缀统一放末尾，与类型一致）。
     完整映射表与规范见 README「数据层缓存」章节。
+
+表 → 生产者（2026-11-28 全量对账；改生产者先对这里）
+------------------------------------------------------------------------
+read-through 表（消费者带最新 end_date 读取时自动增量——「停更」= 无人在读，
+不是断链；doctor 只对有每日消费者的表核水位）：
+    daily_all_a / history_stock_status / 财务三表 / 股东族（dividend /
+    share_holder / holder_num）/ 行业分类 / equity_structure / adj_factor /
+    backward_factor / calendar
+        ← scripts/ingest/update_data.py（18:30 由 alla_daily_rank 内嵌
+        run_data_update 自动跑，无独立计划任务）
+    daily_etf（50 池）+ fund_share / fund_iopv
+        ← scripts/ingest/update_etf.py（17:05 计划任务 etf_daily）
+    daily_etf_all / etf_meta
+        ← update_etf --all（全市场研究池，手工用途不进调度）
+直写事件表（不 read-through，必须有显式生产者；2026-08/09 曾静默停更两个月）：
+    margin_detail / long_hu_bang / block_trading / equity_pledge_freeze /
+    profit_notice / profit_express / equity_restricted
+        ← scripts/ingest/update_sdk_events.py（17:45 计划任务 sdk_events_daily；
+        解禁表为日程表语义=滚动窗口重拉，其余按各自日期列水位增量）
+altdata 七表（alt_*）：
+    ← scripts/pipelines/fetch_altdata_daily.py（18:00 计划任务 altdata_daily，
+    akshare 独立解释器语义）
+因子面板（panels / panels_neu / panels_neu_fundind，在因子库数据集目录下）：
+    ← scripts/builders/*（06:00 rebuild_panels 守卫式月度重建）
+已回收（全部经 scripts.data_tools.recycle 入 Windows 回收站，可恢复）：
+    数据表（2026-11-29）：daily_hs300 / daily_zz1000 / min5_hs300 /
+    index_daily_000001_SH / index_valuation_000906 / index_valuation_pb_000906
+    —— hs300/择时退役线与旧估值；tests 用 tmp_path 自建副本不读盘上真表；
+    textmining 读自己的 archive_zz1000/ 副本；需要时回填脚本/read-through 可再生。
+    数据表（2026-11-28）：daily_etf.bak2018 / index_constituent_000852 /
+    index_daily_000906 / fund_nav（零消费者）/ _fetch_progress_alla_2015.json /
+    _status_refetch/
+    脚本（2026-11-29）：timing 线 12 篇已判探针 + shell.py（仅被探针引用）+
+    evaluation/cheap_lever_revalidate_920（线已终判关闭）+ oneoff/ 整目录
+    （房规：用完删）。保留 timing/valuation_position_rule.py（个人纪律件，
+    index_valuation_000300 与 bond_yield 的生产者）。
+仍在盘的退役关联小数据：index_daily_000012_SH / bond_yield /
+    index_valuation_000300（个人纪律件数据）；399317_SZ 等市场特征指数为
+    opt-in read-through（--market-features / jq_style_report），再读自动回填。
 """
 from __future__ import annotations
 

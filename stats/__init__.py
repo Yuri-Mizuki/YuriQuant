@@ -18,9 +18,9 @@ monitoring/scripts）直接消费——核心包不得再反向 import research 
                            —— 逐日 IC 序列与 IC 摘要（含 NW t）的唯一入口
 - ``stats.monitor``      : IC 漂移监控统计（rolling_ic / monitor_ic_series / monitor_report）
 
-兼容转出口（保持旧 import 路径可用，真源在本包）：
-- ``research.robust_stats`` / ``research.factor_analysis``（IC 族 re-export）
-- ``optimize.monitor``
+历史兼容转出口 research/robust_stats.py 与 optimize/monitor.py 已于
+2026-11-28 删除（调用方直连本包）；research.factor_analysis 的 IC 族
+re-export 保留。
 """
 from __future__ import annotations
 
