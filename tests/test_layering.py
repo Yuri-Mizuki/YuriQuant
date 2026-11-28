@@ -158,18 +158,12 @@ def test_compat_shims_point_to_stats():
     import stats.robust_stats
 
     from research import factor_analysis as fa
-    from research import robust_stats as rs
-    from optimize import monitor as om
 
     assert fa.calc_ic_series is stats.ic.calc_ic_series
     assert fa.calc_ir is stats.ic.calc_ir
     assert fa.calc_ic_decay is stats.ic.calc_ic_decay
     assert fa.quantile_backtest is stats.ic.quantile_backtest
     assert fa.factor_autocorr is stats.ic.factor_autocorr
-    assert rs.nw_tstat is stats.robust_stats.nw_tstat
-    assert rs.ols_newey_west is stats.robust_stats.ols_newey_west
-    assert om.monitor_report is stats.monitor.monitor_report
-    assert om.rolling_ic is stats.monitor.rolling_ic
 
 
 # strategy/ 必须保持"基础件"地位：回测引擎直接依赖它

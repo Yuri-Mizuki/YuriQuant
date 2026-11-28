@@ -1,4 +1,8 @@
-"""定版策略族注册表 —— `yqcore`（YQ 核心）。
+"""定版策略族注册表（装配层）—— `yqcore`（YQ 核心）。
+
+与 ``strategy/catalog.py`` 的分工：本表管**装配**（信号 key + 策略类 + 参数组装成
+可执行策略），catalog 管**展示**（产品名/入口命令/报告目录，供 strategy_home 首页）；
+两边的档位 key（``yqcore-breadth/-k15/-k8``）靠字符串约定保持一致，改动时同步。
 
 为什么需要这个文件
 ------------------
@@ -321,7 +325,7 @@ TIERS: dict[str, TierSpec] = {
             "所以本档的资金区间是 **5 万~600 万**（p10 容量为界），不是靠收益定的 ——"
             "收益上本档在各资金档都最高（100 万 36.31%、500 万 36.36%），"
             "再往上换档换的是「装得下」，不是「赚更多」。"
-            "证据 reports/focus_micro/README.md、reports/yq_core/README.md。"
+            "证据 reports/focus_micro/README.md、reports/yqcore/README.md。"
         ),
     ),
 }

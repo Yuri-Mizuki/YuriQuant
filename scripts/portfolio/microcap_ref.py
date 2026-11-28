@@ -45,7 +45,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.evaluation import caliber as cal  # noqa: E402
-from strategy.examples import TopFracLongOnly  # noqa: E402
+from strategy.cross_section import TopFracLongOnly  # noqa: E402
 from strategy.registry import get_tier  # noqa: E402
 
 END = 20260907

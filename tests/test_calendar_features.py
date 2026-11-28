@@ -1,6 +1,6 @@
-"""model.macro_features 测试 —— 宏观日历市场状态特征（altf P1 落地）。
+"""model.calendar_features 测试 —— 宏观日历市场状态特征（altf P1 落地）。
 
-重点锁四件事（与 test_market_features 同纪律）：
+重点锁四件事（与 test_index_features 同纪律）：
 1. **防前视**：扰动 t 日之后的序列值 → t 日特征逐位不变（expanding 回看）；
 2. **同日同值不被误标准化**：不做截面 zscore（FeatureStore 通道会全 NaN）
    ——广播面板行内唯一值 = 1 锁定；
@@ -14,11 +14,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from model.macro_features import (
+from model.calendar_features import (
     MACRO_FEAT_VERSION,
     build_macro_state_features,
 )
-from model.market_features import Z_MIN_PERIODS
+from model.index_features import Z_MIN_PERIODS
 
 
 def _biz_days(n: int) -> pd.DatetimeIndex:

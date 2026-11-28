@@ -5,7 +5,7 @@
 IC 衰减、分层单调性。复用现有研究能力：
 
 - research.factor_analysis：calc_ic_series / calc_ir / calc_ic_decay / quantile_backtest
-- research.robust_stats：Newey-West t（防自相关伪显著，与因子库判定口径一致）
+- stats.robust_stats：Newey-West t（防自相关伪显著，与因子库判定口径一致）
 
 口径约定：``returns_panel`` 为**未来一期收益**（与全项目 IC 口径一致）。
 组合级评价（净值/回撤/基准对比）请走 backtest（``backtest.engine``；``e2e_backtest`` /

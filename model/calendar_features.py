@@ -6,13 +6,13 @@
 它们正确的用法不是横截面因子，而是**市场状态特征** —— 把当前宏观环境告诉
 GBDT，让它条件化选股（"普涨/普跌 vs 结构分化"下该选什么）。
 
-与 :mod:`model.market_features`（指数点位派生）**并列**：
+与 :mod:`model.index_features`（指数点位派生）**并列**：
   - 指数点位 = 价格/交易维度的市场状态；
   - 宏观 surprise = 经济数据维度的市场状态。
 两者注入同一旁路（``--market-features`` / ``--macro-features`` /
 ``rolling_grid_alla.stage_predict`` 的 ``mkt_feats``），互不覆盖。
 
-⚠️ 与 market_features 同型的三条纪律（勿省）：
+⚠️ 与 index_features 同型的三条纪律（勿省）：
   1. **不得进截面 zscore 通道**（同日同值 → std=0 → 整列 NaN）；
   2. **防前视**：只依赖 t 日及以前（expanding 天然回看；宏观 surprise
      本身已按公布时刻 + 15:00 收盘闸门对齐，见 ``build_alla_altfactors``）；
@@ -25,9 +25,9 @@ import logging
 import numpy as np
 import pandas as pd
 
-from model.market_features import Z_MIN_PERIODS, expanding_z
+from model.index_features import Z_MIN_PERIODS, expanding_z
 
-log = logging.getLogger("model.macro_features")
+log = logging.getLogger("model.calendar_features")
 
 __all__ = [
     "build_macro_state_features",

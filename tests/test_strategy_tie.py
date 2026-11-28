@@ -18,7 +18,7 @@ import pandas as pd
 import pytest
 
 from strategy.constraints import build_signal_weights
-from strategy.examples import (
+from strategy.cross_section import (
     BufferedTopFracLongOnly,
     TopFracLongOnly,
     TopKLongOnly,
@@ -129,7 +129,7 @@ def test_buffered_is_deterministic_on_ties():
 # 4) 静态守卫：不得再对原始因子值用不稳定的 sort_values()
 # ===========================================================================
 def test_no_unstable_sort_on_raw_values():
-    src = (Path(__file__).resolve().parents[1] / "strategy" / "examples.py"
+    src = (Path(__file__).resolve().parents[1] / "strategy" / "cross_section.py"
            ).read_text(encoding="utf-8")
     assert "vals.sort_values()" not in src, (
         "top-k 选取不得再对原始因子值调用 sort_values()（quicksort 不稳定）；"

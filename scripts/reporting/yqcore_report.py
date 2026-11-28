@@ -29,11 +29,11 @@
 
 用法::
 
-    python -m scripts.evaluation.yq_core_report                    # 三档 native（产品线口径）
-    python -m scripts.evaluation.yq_core_report --view uniform     # 跨档可比（历史口径）
-    python -m scripts.evaluation.yq_core_report --view stress      # 统一 10 万极限压力
-    python -m scripts.evaluation.yq_core_report --tiers yqcore-focus-k8
-    python -m scripts.evaluation.yq_core_report --overlay topping-guard   # 生产读数（含组合层 overlay）
+    python -m scripts.reporting.yqcore_report                    # 三档 native（产品线口径）
+    python -m scripts.reporting.yqcore_report --view uniform     # 跨档可比（历史口径）
+    python -m scripts.reporting.yqcore_report --view stress      # 统一 10 万极限压力
+    python -m scripts.reporting.yqcore_report --tiers yqcore-focus-k8
+    python -m scripts.reporting.yqcore_report --overlay topping-guard   # 生产读数（含组合层 overlay）
 """
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ END_ALIGN = 20260907
 PROFILE = "production"
 LOT = 100
 
-#: 每档的**推荐资金**（产品线分界依据见 ``reports/yq_core/README.md`` §2.1）
+#: 每档的**推荐资金**（产品线分界依据见 ``reports/yqcore/README.md`` §2.1）
 #: 取该档「整手几乎不 binding 且持仓宽度撑得住」的最小资金。
 NATIVE_CAPITAL = {
     "yqcore-focus-k8": 1.0e5,
@@ -270,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="native=各自推荐资金+整手（产品线口径）"
                          " | uniform=统一1e6无整手 | stress=统一10万整手"
                          " | grid=资金×档位网格 | capacity=各档容量上限")
-    ap.add_argument("--out", default="reports/yq_core")
+    ap.add_argument("--out", default="reports/yqcore")
     ap.add_argument("--tag", default="", help="产物后缀（避免覆盖主报告）")
     ap.add_argument("--overlay", default="",
                     help="套组合层 overlay 后报数（参数在 config/baselines.yaml 的"
@@ -342,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
         "price_panel": "close_raw.ffill().shift(1)" if use_lot else None,
         "end_align": END_ALIGN,
         "overlay": args.overlay or None,
-        "generated_by": "scripts/evaluation/yq_core_report.py",
+        "generated_by": "scripts/reporting/yqcore_report.py",
         "tiers": {r["tier"]: r for r in recs},
     }
     p = outdir / f"report{suffix}.json"

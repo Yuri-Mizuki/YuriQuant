@@ -29,7 +29,7 @@ from backtest import calendar as CAL
 from backtest.costs import default_costs
 from backtest.engine import VectorBacktest, build_execution_split
 from data.tradability import apply_execution_mask
-from strategy.examples import TopFracLongOnly
+from strategy.cross_section import TopFracLongOnly
 
 
 def month_firsts(days: pd.DatetimeIndex) -> pd.DatetimeIndex:

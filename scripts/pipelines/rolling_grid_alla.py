@@ -182,7 +182,7 @@ LABEL_METHOD: str = "return"
 # 出处：国金19 研读笔记 §1.1 —— 研报三大信息注入中**只有指数点位带来稳定增益**
 # （时间/风格无稳定增益）；§四 补短板清单第 1 条「把三大宽基指数收益率/点位
 # 作为市场状态特征注入 GBDT 面板——对'普涨/普跌 vs 结构分化'行情区分有直接依据」。
-# 实现：model/market_features.py（ret/均线位置/波动/52周位置 × expanding z，
+# 实现：model/index_features.py（ret/均线位置/波动/52周位置 × expanding z，
 # 全部只用 t 日及以前指数收盘，防前视有因果锁测试）。
 # 注入路径（stage_predict）：旁路并入特征集——**不过 select 漏斗**（逐股 IC
 # 对日级广播特征无定义）、**不进 FeatureStore 截面 zscore**（同日同值过截面
@@ -198,8 +198,8 @@ MARKET_FEATURES_ON: bool = False
 # 宏观日历市场状态特征（2026-10-10 接入，altf P1 落地）：alt_macro_* 广播面板。
 # 出处：reports/altf_p1 —— alt_macro 7 因子是**市场级广播**（行 nunique ∈ {0,1}）
 # ⇒ 逐股截面 IC 无定义；正确定位是与指数点位**并列的另一维度市场状态**
-# （价格/交易维度 vs 经济数据维度）。实现 model/macro_features.py（市场级序列
-# → expanding z → 广播）。注入路径与 market_features 完全同（旁路并入 mkt_feats，
+# （价格/交易维度 vs 经济数据维度）。实现 model/calendar_features.py（市场级序列
+# → expanding z → 广播）。注入路径与 index_features 完全同（旁路并入 mkt_feats，
 # 不过 select / 不做截面 zscore / 不进 existence_mask）。默认关闭 = 零回归。
 # CLI: --macro-features（须配 --out-tag 防覆盖主实验产物）
 # ---------------------------------------------------------------------------
@@ -827,7 +827,7 @@ def stage_predict(quick: bool = False, only_horizons: list[int] | None = None):
     mkt_feats: dict[str, pd.DataFrame] = {}
     if MARKET_FEATURES_ON:
         from data.cache_helpers import load_index_close_level
-        from model.market_features import build_market_state_features
+        from model.index_features import build_market_state_features
         closes: dict[str, pd.Series] = {}
         for tag in MARKET_FEATURE_INDICES:
             s = load_index_close_level(tag)
@@ -844,7 +844,7 @@ def stage_predict(quick: bool = False, only_horizons: list[int] | None = None):
                         "（pred 指纹已含开关，不会静默混口径）")
     if MACRO_FEATURES_ON:
         from config import Config
-        from model.macro_features import MACRO_STATE_PANELS, build_macro_state_features
+        from model.calendar_features import MACRO_STATE_PANELS, build_macro_state_features
         lib_root = Path(str(Config.get()["factor_library"]["root"]))
         macro_panels: dict[str, pd.DataFrame] = {}
         for nm in MACRO_STATE_PANELS:
@@ -1116,11 +1116,11 @@ def _predict_fp(years: list[int]) -> str:
         "roll": [N_FOLDS, N_FOLDS_LONG, MIN_TRAIN],
         "years": list(years),
         # 市场状态特征臂：开关 + 指数清单 + 特征集版本（改特征定义时
-        # model/market_features.MARKET_FEAT_VERSION 须 +1，此处自动失配重训）
-        "market_features": (MARKET_FEATURES_ON, list(MARKET_FEATURE_INDICES),
+        # model/index_features.MARKET_FEAT_VERSION 须 +1，此处自动失配重训）
+        "index_features": (MARKET_FEATURES_ON, list(MARKET_FEATURE_INDICES),
                             _market_feat_version()),
         # 宏观市场状态特征臂（altf P1）：开关 + 特征集版本
-        "macro_features": (MACRO_FEATURES_ON, _macro_feat_version()),
+        "calendar_features": (MACRO_FEATURES_ON, _macro_feat_version()),
         # 快讯情绪特征臂（altf P1）：开关 + 面板清单 + 版本
         "news_features": (NEWS_FEATURES_ON, list(NEWS_FEATURE_PANELS),
                           NEWS_FEAT_VERSION),
@@ -1131,18 +1131,18 @@ def _predict_fp(years: list[int]) -> str:
 
 
 def _market_feat_version() -> int:
-    """market_features 特征集版本（懒 import；模块缺失时视为 0）。"""
+    """index_features 特征集版本（懒 import；模块缺失时视为 0）。"""
     try:
-        from model.market_features import MARKET_FEAT_VERSION
+        from model.index_features import MARKET_FEAT_VERSION
         return int(MARKET_FEAT_VERSION)
     except ImportError:
         return 0
 
 
 def _macro_feat_version() -> int:
-    """macro_features 特征集版本（懒 import；模块缺失时视为 0）。"""
+    """calendar_features 特征集版本（懒 import；模块缺失时视为 0）。"""
     try:
-        from model.macro_features import MACRO_FEAT_VERSION
+        from model.calendar_features import MACRO_FEAT_VERSION
         return int(MACRO_FEAT_VERSION)
     except ImportError:
         return 0
@@ -1672,22 +1672,22 @@ def main():
         SC_MODEL = args.sc_model
         log.info("+++ smallcap 信号模型 -> %s（产物加 __%s 后缀）",
                  SC_MODEL, SC_MODEL)
-    if args.market_features:
+    if args.index_features:
         if not args.out_tag:
             ap.error("--market-features 须配 --out-tag：否则 pred 产物与主实验"
                      "同目录同名，exists-skip 不会重跑（静默混口径；指纹 "
                      "sidecar 只保护后续运行，首次就会直接覆盖）")
         MARKET_FEATURES_ON = True
-        from model.market_features import FEATURES_PER_INDEX
+        from model.index_features import FEATURES_PER_INDEX
         log.info("+++ 市场状态特征臂（国金19）：指数 %s -> %d 面板广播特征旁路"
                  "并入", MARKET_FEATURE_INDICES,
                  len(MARKET_FEATURE_INDICES) * len(FEATURES_PER_INDEX))
-    if args.macro_features:
+    if args.calendar_features:
         if not args.out_tag:
             ap.error("--macro-features 须配 --out-tag：否则 pred 产物与主实验"
                      "同目录同名（静默混口径；指纹 sidecar 只保护后续运行）")
         MACRO_FEATURES_ON = True
-        from model.macro_features import MACRO_STATE_PANELS
+        from model.calendar_features import MACRO_STATE_PANELS
         log.info("+++ 宏观市场状态特征臂（altf P1）：%d 面板 -> expanding z "
                  "广播旁路并入", len(MACRO_STATE_PANELS))
     if args.news_features:

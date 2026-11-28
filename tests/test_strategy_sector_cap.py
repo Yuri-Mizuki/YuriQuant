@@ -6,7 +6,7 @@
 import pandas as pd
 import pytest
 
-from strategy.examples import SectorCappedTopKLongOnly, TopKLongOnly
+from strategy.cross_section import SectorCappedTopKLongOnly, TopKLongOnly
 
 D = pd.Timestamp("2026-09-04")
 

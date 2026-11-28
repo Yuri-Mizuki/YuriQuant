@@ -487,7 +487,7 @@ def merge_outputs(ds_dir: Path, family: str, *,
             原行为一一对应）。
         source: 本批来源标注，形如 ``alpha101:builders:all_a_2018_2026``。2026-09-12
             起应显式传入——空来源会让这批因子在
-            ``scripts/ingest/extend_factor_library.py`` 的因子集路由
+            ``scripts/factors/extend_factor_library.py`` 的因子集路由
             （``source.split(":")[0]``）里被静默跳过。**前缀必须是因子集名**
             （gp/model/alpha101…），不能写成通用的 ``builders``：路由是按
             前缀判定的，统一前缀会让 gp/model 因子重算被跳过。

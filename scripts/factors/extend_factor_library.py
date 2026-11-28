@@ -15,9 +15,9 @@
   ``walk_forward_model`` 生成新预测段）。
 
 用法：
-    python -m scripts.ingest.extend_factor_library --offline                  # 刷新到最新
-    python -m scripts.ingest.extend_factor_library --offline --sets gp        # 只刷 GP
-    python -m scripts.ingest.extend_factor_library --offline --verify-only    # 只校验不入库
+    python -m scripts.factors.extend_factor_library --offline                  # 刷新到最新
+    python -m scripts.factors.extend_factor_library --offline --sets gp        # 只刷 GP
+    python -m scripts.factors.extend_factor_library --offline --verify-only    # 只校验不入库
 """
 
 from __future__ import annotations

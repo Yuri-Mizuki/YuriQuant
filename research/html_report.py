@@ -192,7 +192,7 @@ SITE_TABS = (
     ("home", "策略首页", "strategies/index.html"),
     ("live", "模拟持仓", "strategies/live.html"),
     ("board", "因子看板", "factor_board/index.html"),
-    ("picks", "本期出榜", "yq_core/picks.html"),
+    ("picks", "本期出榜", "yqcore/picks.html"),
 )
 
 

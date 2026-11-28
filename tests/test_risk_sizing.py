@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from scripts.evaluation.solo_live import lot_sizing, solo_weights
+from scripts.live.solo_live import lot_sizing, solo_weights
 
 
 def _ranking(n: int = 30, n_sector: int = 12) -> pd.DataFrame:

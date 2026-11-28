@@ -1,4 +1,4 @@
-"""model.market_features 测试 —— 指数点位市场状态特征（国金19 转译）。
+"""model.index_features 测试 —— 指数点位市场状态特征（国金19 转译）。
 
 重点锁四件事：
 1. **防前视**：扰动 t 日之后的指数值 → t 日特征逐位不变（因果锁）；
@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from model.market_features import (
+from model.index_features import (
     FEATURES_PER_INDEX,
     MARKET_FEAT_VERSION,
     Z_MIN_PERIODS,

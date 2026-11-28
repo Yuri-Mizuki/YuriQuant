@@ -21,14 +21,14 @@ import numpy as np
 import pandas as pd
 
 from backtest import calendar as CAL
-from backtest.costs import EtfCosts
+from backtest.costs import ETFCosts
 from backtest.engine import VectorBacktest
 from config import Config
-from data.etf_universe import EtfUniverse
+from data.etf_universe import ETFUniverse, classify_theme
 from stats import PERIODS_PER_YEAR
 from strategy.base import Strategy
-from strategy.etf_rotation import EtfRotationAdvanced
-from strategy.multi_signal import compose_signals
+from strategy.etf_rotation import EtfRotation
+from strategy.etf_multi_signal import compose_signals
 
 BENCH = Config.benchmarks()["etf"]          # 沪深300
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,7 +51,7 @@ def _pit_shift(df: pd.DataFrame) -> pd.DataFrame:
 
 def load_bundle(cache, begin: int = WARMUP_BEGIN, end: int | None = None):
     """构建全样本面板束（含暖机），后续按窗口切片复用。"""
-    uni = EtfUniverse(cache)
+    uni = ETFUniverse(cache)
     close = uni.load_close(adjust=True)
     hi = pd.Timestamp(str(end)) if end else close.index.max()
     close = close.loc[(close.index >= pd.Timestamp(str(begin))) & (close.index <= hi)]
@@ -67,15 +67,31 @@ def load_bundle(cache, begin: int = WARMUP_BEGIN, end: int | None = None):
     return uni, close, amount, bench
 
 
-def build_panels(close: pd.DataFrame, amount: pd.DataFrame) -> dict:
-    """由收盘价/成交额构建因子、波动率、流动性掩码面板。"""
+def build_panels(close: pd.DataFrame, amount: pd.DataFrame,
+                 list_day: pd.Series | None = None,
+                 min_years: float = 3.0) -> dict:
+    """由收盘价/成交额构建因子、波动率、流动性掩码面板。
+
+    ``list_day`` 给定时额外施加「上市满 ``min_years`` 年」的 PIT 约束（2026-11-28）：
+    生产池的入池规则本来就是「上市满 3 年 + 60 日均额 ≥ 3000 万」，此前回测只施加
+    了流动性一半，历史上纳入了上市不足 3 年的标的。5 相位对比见
+    ``reports/etf_pool/``（同 50 只：年化 9.81%→10.22%，SR 0.86→0.91，MDD 不变）。
+    """
     ret = close.pct_change(fill_method=None)
     composite, _, _ = compose_signals(close)
+    mask = amount.rolling(60, min_periods=40).mean() >= MIN_AMOUNT
+    if list_day is not None:
+        ld = pd.to_datetime(list_day).reindex(close.columns)
+        mature = ld + pd.DateOffset(years=int(min_years))
+        age_ok = pd.DataFrame(
+            close.index.to_numpy()[:, None] >= mature.to_numpy()[None, :],
+            index=close.index, columns=close.columns)
+        mask = mask & age_ok
     return {
         "composite": composite,
         "mom12_1": close.shift(21) / close.shift(252) - 1.0,
         "vol": ret.rolling(20).std() * np.sqrt(PERIODS_PER_YEAR),
-        "mask": amount.rolling(60, min_periods=40).mean() >= MIN_AMOUNT,
+        "mask": mask,
     }
 
 
@@ -101,7 +117,7 @@ class ExitOverlay(Strategy):
     再入场规则）。引擎会把多头腿归一化到 1，所以必须显式写 CASH 才能真留现金。
     """
 
-    def __init__(self, base: EtfRotationAdvanced, weekly: set,
+    def __init__(self, base: EtfRotation, weekly: set,
                  exits: dict[pd.Timestamp, set[str]]):
         self.base = base
         self.weekly = set(weekly)
@@ -139,7 +155,7 @@ class ExposureOverlay(Strategy):
     用途：波动率缩放 / regime 降仓——**不是**逐只止损，不改变选标。
     """
 
-    def __init__(self, base: EtfRotationAdvanced, factors: pd.Series,
+    def __init__(self, base: EtfRotation, factors: pd.Series,
                  cash_code: str = "CASH"):
         self.base = base
         self.factors = factors
@@ -336,7 +352,7 @@ def run_variant(bundle, panels: dict, spec: dict, w0: int | None = None,
     合成资产的因子/波动率为 NaN（不会被选中），掩码恒为 True。
 
     ``strategy_cls`` 可替换策略类（仅探针用，如「随机单押」安慰剂）；
-    默认 ``EtfRotationAdvanced``，其余参数照常透传。
+    默认 ``EtfRotation``，其余参数照常透传。
 
     ``execution_split`` 为引擎的**次日执行价模式**（``build_execution_split`` 产物）：
     传入后调仓日 T 的权重在 T+1 的 fill 价成交，默认为 ``None`` = 现行收盘价成交
@@ -422,7 +438,21 @@ def run_variant(bundle, panels: dict, spec: dict, w0: int | None = None,
     # 移动会直接改写收益标签。探针与量级见 `scripts/portfolio/etf_leak_probe.py`。
     ret_for_strategy = _pit_shift(returns) if execution_shift else returns
     vol_for_strategy = _pit_shift(vol) if execution_shift else vol
-    strategy = (strategy_cls or EtfRotationAdvanced)(
+    # 持仓层面「同主题上限」（2026-11-28）：主题从全市场元数据取；只有 spec 显式
+    # 打开 ``theme_cap`` 才算，默认 None ⇒ 行为与旧版完全一致。
+    theme_map = None
+    if spec.get("theme_cap"):
+        uni = bundle[0]
+        if uni is not None:
+            try:
+                theme_map = {str(k): str(v) for k, v in uni.meta["theme"].items()}
+            except (AttributeError, KeyError):
+                theme_map = {str(c): classify_theme(uni.label(c))
+                             for c in vol.columns}
+        # uni=None（历史探针 etf_pool_probe 曾这样传，2026-11-28 已删；守卫保留）：全市场池无宇宙元数据，
+        # 主题未知 ⇒ 不设 theme_map（_theme_dedup 对缺失不做任何事），不能进
+        # fallback——那会对 None 再抛 AttributeError。
+    strategy = (strategy_cls or EtfRotation)(
         top_k=spec.get("top_k", 5),
         absolute_filter=spec.get("absolute", False),
         abs_threshold=spec.get("abs_threshold", 0.0),
@@ -441,6 +471,10 @@ def run_variant(bundle, panels: dict, spec: dict, w0: int | None = None,
         dedup_fill=spec.get("dedup_fill", False),
         fill_to=spec.get("fill_to"),
         fill_codes=spec.get("fill_codes"),
+        theme_map=theme_map,
+        theme_cap=spec.get("theme_cap"),
+        vol_by=spec.get("vol_by") or "mean",
+        min_risk=spec.get("min_risk"),
     )
     cx = float(spec.get("cost_x", 1.0))
     commission_bp = float(spec.get("commission_bp", 5.0))
@@ -493,7 +527,7 @@ def run_variant(bundle, panels: dict, spec: dict, w0: int | None = None,
         strategy = BreakerOverlay(strategy, st_exec, base_days, close, cash_code=cash)
     bt = VectorBacktest(strategy=strategy, rebalance_freq=spec.get("freq", "M"),
                         initial_capital=1_000_000.0,
-                        costs=EtfCosts(commission_rate=commission_bp * 1e-4 * cx,
+                        costs=ETFCosts(commission_rate=commission_bp * 1e-4 * cx,
                                        commission_min=0.1 * cx,
                                        slippage_bp=slippage_bp * cx))
     # 掩码与信号必须同源同日：``execution_shift`` 下 ``factor`` 已 shift 到执行日 E

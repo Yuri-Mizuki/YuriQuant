@@ -29,7 +29,7 @@ from backtest.costs import default_costs
 from backtest.engine import VectorBacktest, build_execution_split
 from data.tradability import apply_execution_mask
 from stats.ic import calc_ic_series
-from strategy.examples import TopFracLongOnly
+from strategy.cross_section import TopFracLongOnly
 
 
 def load(pred_dir: Path, name: str) -> pd.DataFrame:

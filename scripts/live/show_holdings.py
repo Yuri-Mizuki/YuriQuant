@@ -33,7 +33,7 @@ import pandas as pd
 from config import Config
 
 ROOT = Path(__file__).resolve().parents[2]
-LIVE_DIR = ROOT / "reports" / "yq_core" / "live"
+LIVE_DIR = ROOT / "reports" / "yqcore" / "live"
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +190,7 @@ def main() -> None:
     ap.add_argument("--date", default=None, metavar="YYYYMMDD",
                     help="查指定期次（信号日）；缺省 = 最新一期")
     ap.add_argument("--all", action="store_true", help="列出全部期次一览")
-    ap.add_argument("--live-dir", default=None, help="持仓目录（缺省 reports/yq_core/live）")
+    ap.add_argument("--live-dir", default=None, help="持仓目录（缺省 reports/yqcore/live）")
     args = ap.parse_args()
 
     live_dir = Path(args.live_dir) if args.live_dir else None

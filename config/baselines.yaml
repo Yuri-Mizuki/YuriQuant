@@ -39,7 +39,7 @@
 # 9. **重建面板后必须先重构造信号，再报数**（2026-11-08 新增）：`caliber.SIGNALS` 读的是
 #    **落盘的** predict 面板，定版信号里慢信号那一半来自 `panels_neu` —— 面板重算后
 #    信号面板不会自己变，caliber 会静默读到旧数据态。重建流程固定为：
-#    `buffer_arm_920 --variant defv --save-sig <SIGNALS.path> --sig-only` → `caliber`。
+#    `signal_ensemble --variant defv --save-sig <SIGNALS.path> --sig-only` → `caliber`。
 #    🔑 信号落盘时**不要 shift**：T+1 由 `run_once` 内部 `shift(1)` 实现，落盘前 shift
 #    等于 T+2 成交（比生产慢一天，且数字看起来仍然"合理"）。
 #    🔑 窗口对照**不能靠截断日收益**：buffer 策略的首月持仓取决于"从哪天冷启动"，
@@ -181,7 +181,7 @@ baselines:
       execution: "open（T+1 开盘）"
       capital: 1.0e6
       mask: "信号预掩码 sig.shift(1).where(mask)"
-      source_script: "scripts/evaluation/buffer_arm_920.py"
+      source_script: "scripts/evaluation/signal_ensemble.py"
     data_state:
       registered: "income 财报数据补齐（4383 只）**之前**的 v2 数据态"
       current_equivalent: "同配置在当前数据态重跑 ≈ 17.0–17.2%（v3/v4 双证）"
@@ -192,7 +192,7 @@ baselines:
       verification_status: >
         ⚠️ 2026-10-14 复核：17.0–17.2% 目前**只是文档记载**（v3/v4 双证），本机**未用
         caliber 实测** —— 920 线的回测面板从未落到本机
-        （`reports/alla_rolling_ortho920fundind/pred/` 与 `buffer_arm_920.py` 默认的
+        （`reports/alla_rolling_ortho920fundind/pred/` 与 `signal_ensemble.py` 默认的
         `reports/alla_rolling_ortho920tl/` **均不存在**，只有 y2026 的 selection）。
         🔴 原料侧：本轮发现 `Config.cache().root`（当时 = D:）上
         **balance_sheet / cash_flow / dividend 三表缺失、income 仅 1,600 只**
@@ -217,7 +217,7 @@ baselines:
     regen_cmd: >
       ① D:/python/Python312/python.exe scripts/pipelines/rolling_grid_alla.py
          --preproc ortho_fundind --out-tag ortho920tl --stage select   # 再 --stage predict
-      ② D:/python/Python312/python.exe -m scripts.evaluation.buffer_arm_920
+      ② D:/python/Python312/python.exe -m scripts.evaluation.signal_ensemble
          --pred-dir reports/alla_rolling_ortho920tl --variant defv --entry 0.15 --exit 0.40
       ⚠️ 2026-10-14 更正：信号由 ② **现场构造**（_rank_average([gbdt__h1,h5,h10,h20])
          ⊕ 0.5·rank(slow)）。它 **不是** rolling_grid_alla --stage ensemble 的产物
@@ -323,7 +323,7 @@ baselines:
     reproducible_local: false   # 2026-11-12 核实：登记路径本机已不存在（见 retired_reason）
     regen_cmd: >
       ① 重构造定版信号（慢信号随 panels_neu 变 ⇒ **重建后必跑**，否则 caliber 读到旧信号）：
-         D:/miniconda3/envs/yuriquant/python.exe -m scripts.evaluation.buffer_arm_920
+         D:/miniconda3/envs/yuriquant/python.exe -m scripts.evaluation.signal_ensemble
          --pred-dir reports/alla_rolling_ortho920fundind --variant defv
          --save-sig reports/frontier_audit_920_reval/defv_sig__h1.parquet --sig-only
       ② 报数：
@@ -703,7 +703,7 @@ baselines:
       cost: "往返 27bp 时变（佣金万1双边2bp + 印花税万5单向5bp + 滑点10bp双边20bp）"
       execution: "open（T+1 开盘）"
       capital: 1.0e6
-      source_script: "scripts/evaluation/yq_core_report.py"
+      source_script: "scripts/reporting/yqcore_report.py"
     data_state:
       registered: "2026-11-25 面板全链重建后重跑 select(36 份)+predict(4 horizon)+signal"
       detail: >
@@ -802,12 +802,12 @@ baselines:
         adv_p10: 14000000.0
         capacity_median: 3323000000.0
         capacity_p10: 944000000.0
-        source: "python -m scripts.evaluation.yq_core_report --view capacity --tag rev2"
+        source: "python -m scripts.reporting.yqcore_report --view capacity --tag rev2"
     fingerprint: 125b876c59cd
     reproducible_local: true
     regen_cmd: >
       ① 重构造定版信号（重建面板后必跑）：
-         D:/miniconda3/envs/yuriquant/python.exe -m scripts.evaluation.buffer_arm_920
+         D:/miniconda3/envs/yuriquant/python.exe -m scripts.evaluation.signal_ensemble
          --pred-dir reports/alla_rolling_ab_f50 --variant defv
          --save-sig reports/alla_rolling_ab_f50/pred/defv__h1.parquet --sig-only
       ② 报数：
@@ -815,7 +815,7 @@ baselines:
          --signal dingban_f50 --window prod --profile production --buffer 0.15:0.40
          --end 20261120 --overlay topping-guard
          --json reports/signal_ic_compare/caliber_f50_overlay.json
-    source: "caliber --check --overlay topping-guard（production 1e6 无整手）；产品线见 reports/yq_core/report_native.json（native，含 overlay）"
+    source: "caliber --check --overlay topping-guard（production 1e6 无整手）；产品线见 reports/yqcore/report_native.json（native，含 overlay）"
     verified_local: true
     notes: >
       🔑 **本档是判「改进 vs 基线」的默认对象**（族内 `default: true`）：
@@ -890,7 +890,7 @@ baselines:
       cost: "往返 27bp 时变（佣金万1双边2bp + 印花税万5单向5bp + 滑点10bp双边20bp）"
       execution: "open（T+1 开盘）"
       capital: 1.0e6
-      source_script: "scripts/evaluation/yq_core_report.py"
+      source_script: "scripts/reporting/yqcore_report.py"
     data_state:
       registered: "ab_f50 四周期 pred（feature budget 50），止 2026-11-20；报数截 2026-09-07"
       caveats: >
@@ -992,7 +992,7 @@ baselines:
         adv_p10: 9790000.0
         capacity_median: 38800000.0
         capacity_p10: 14800000.0
-        source: "python -m scripts.evaluation.yq_core_report --view capacity"
+        source: "python -m scripts.reporting.yqcore_report --view capacity"
     diagnostics:                  # 非 caliber 产出（探针），只作机制证据，不进判改进基线
       source: "reports/focus_upgrade/grid.csv（构造脚本已删，2026-11-19；结论保留）"
       metric: "K=6..30 共 11~12 格年化均值（同窗口同执行层，仅信号不同）"
@@ -1008,9 +1008,9 @@ baselines:
     fingerprint: 79bdbbcc8fb9
     reproducible_local: true
     regen_cmd: >
-      D:/miniconda3/envs/yuriquant/python.exe -m scripts.evaluation.yq_core_report
+      D:/miniconda3/envs/yuriquant/python.exe -m scripts.reporting.yqcore_report
       --view uniform --tiers yqcore-focus-k15 --overlay topping-guard
-    source: "yq_core_report --view uniform --overlay topping-guard（1e6 无整手）；产品线口径见 report_native.json（native，含 overlay）"
+    source: "yqcore_report --view uniform --overlay topping-guard（1e6 无整手）；产品线口径见 report_native.json（native，含 overlay）"
     verified_local: true
     history:
       - revision: 1
@@ -1248,16 +1248,16 @@ baselines:
         adv_p10: 9989362.0
         capacity_median: 16106640.0
         capacity_p10: 6136533.0
-        source: "python -m scripts.evaluation.yq_core_report --view capacity"
+        source: "python -m scripts.reporting.yqcore_report --view capacity"
     fingerprint: 79bdbbcc8fb9
     reproducible_local: true
     regen_cmd: >
       ① 消融/安慰剂/滚动重估（本档全部判定依据）：
          （脚本已删，2026-11-19；产物见 reports/focus_micro/）
       ② 产品线口径（10 万 + 整手，report_native.json 里本档那一行；含 overlay）：
-         /d/miniconda3/envs/yuriquant/python.exe -m scripts.evaluation.yq_core_report
+         /d/miniconda3/envs/yuriquant/python.exe -m scripts.reporting.yqcore_report
          --view native --tiers yqcore-focus-k8 --overlay topping-guard
-    source: "reports/focus_micro/grid.csv + reports/yq_core/report_native.json"
+    source: "reports/focus_micro/grid.csv + reports/yqcore/report_native.json"
     verified_local: true
     notes: >
       focus 档 + **行业去重**（每个申万一级只留最强的一只）。2026-11-10 实测（**同参数对照**

@@ -8,7 +8,7 @@ import pytest
 
 from backtest.costs import TransactionCosts
 from backtest.engine import VectorBacktest, build_execution_split
-from strategy.examples import TopFracLongOnly
+from strategy.cross_section import TopFracLongOnly
 
 ZERO_COSTS = TransactionCosts(commission_rate=0.0, stamp_duty=0.0, slippage_bp=0.0, commission_min=0.0)  # 含最低佣金一并置零
 

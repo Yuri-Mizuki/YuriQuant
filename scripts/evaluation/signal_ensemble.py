@@ -6,8 +6,8 @@ naive 24.50%/66.1%）。信号构造与执行口径逐行对齐 ``horizon_mix.py
 （ens_h1h5h10h20 秩平均、T+1 open 可执行、mask 预掩码）。
 
 用法:
-    python -m scripts.evaluation.buffer_arm_920 --pred-dir reports/alla_rolling_ortho920tl \
-        --out reports/buffer_arm_920
+    python -m scripts.evaluation.signal_ensemble --pred-dir reports/alla_rolling_ortho920tl \
+        --out reports/signal_ensemble
 """
 from __future__ import annotations
 
@@ -26,13 +26,13 @@ from data.atomic_io import write_parquet_atomic  # noqa: E402
 from backtest import calendar as CAL  # noqa: E402
 from scripts.common.cli_common import setup_logging  # noqa: E402
 
-log = setup_logging("buffer_arm_920")
+log = setup_logging("signal_ensemble")
 
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pred-dir", default="reports/alla_rolling_ortho920tl")
-    ap.add_argument("--out", default="reports/buffer_arm_920")
+    ap.add_argument("--out", default="reports/signal_ensemble")
     ap.add_argument("--entry", type=float, default=0.20)
     ap.add_argument("--exit", dest="exit_frac", type=float, default=0.30)
     ap.add_argument("--execution", default="open", choices=["close", "open", "vwap"])
@@ -54,7 +54,7 @@ def main(argv: list[str] | None = None) -> None:
     from data.tradability import apply_execution_mask
     from scripts.common import alla_common as AC
     from scripts.evaluation.horizon_mix import load
-    from strategy.examples import BufferedTopFracLongOnly, TopFracLongOnly
+    from strategy.cross_section import BufferedTopFracLongOnly, TopFracLongOnly
 
     pred_dir, dest = Path(args.pred_dir), Path(args.out)
     dest.mkdir(parents=True, exist_ok=True)

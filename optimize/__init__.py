@@ -25,7 +25,7 @@ optimize —— 03 优化层「组合优化 / 风险 / 监控」。
   （由冲击模型推导 turnover_penalty / quadratic_cost 并扫描定标，P0-2）。
 - α 衰减感知：``aim.aim_weights`` / ``optimize_weights_aim``
   （Gârleanu-Pedersen 简版：持续性缩放 + 偏调整，P0-3）。
-- 持续监控：``monitor.monitor_report``（转发 :mod:`stats.monitor`）。
+- 持续监控：``monitor_report``（真源 :mod:`stats.monitor`，2026-11-28 删兼容转出口 optimize/monitor.py）。
 
 进阶能力（均已就绪）：风格中性化（``style_exposures``）、行业偏离
 （``industry_deviation``）、多空（``allow_short`` + ``short_limit``/``gross_limit``）、
@@ -48,8 +48,8 @@ import importlib
 
 #: 公开 API 名 → 所在子模块（首次访问时加载并缓存到 globals）
 _LAZY_API: dict[str, str] = {
-    "monitor_report": "optimize.monitor",
-    "rolling_ic": "optimize.monitor",
+    "monitor_report": "stats.monitor",
+    "rolling_ic": "stats.monitor",
     "PrecomputedWeightsStrategy": "optimize.multi_period",
     "optimize_weights": "optimize.portfolio",
     "risk_attribution": "optimize.risk",
@@ -70,7 +70,7 @@ _LAZY_API: dict[str, str] = {
 }
 
 #: 子模块本身也惰性加载（`optimize.solver` 这类属性访问不报 AttributeError）
-_LAZY_SUBMODULES = ("monitor", "multi_period", "portfolio", "risk", "solver",
+_LAZY_SUBMODULES = ("multi_period", "portfolio", "risk", "solver",
                     "cost_penalty", "aim")
 
 __all__ = [

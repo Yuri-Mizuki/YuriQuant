@@ -6,7 +6,7 @@
 模型），已下沉为 `strategy.constraints`。本模块锁死三件事：
 
 1. 面板级算子的基本性质（行和 / 非负 / 上下限 / 换手上限）；
-2. 与 `strategy.examples` 截面级策略类的关系——`equal_topk` 的 tie-break 是
+2. 与 `strategy.cross_section` 截面级策略类的关系——`equal_topk` 的 tie-break 是
    **按列序确定性**的（characterization，刻意与 `TopKLongOnly` 的
    `sort_values()` 不同）；
 3. `optimize.portfolio.optimize_weights` 是**薄门面**：行为必须逐位等于
@@ -94,7 +94,7 @@ def test_equal_topk_requires_positive_k():
 # ===========================================================================
 def test_equal_topk_matches_topk_longonly_without_ties():
     """无 tie 时与 ``TopKLongOnly(k, "equal")`` 逐位一致——差异只在 tie 边界。"""
-    from strategy.examples import TopKLongOnly
+    from strategy.cross_section import TopKLongOnly
 
     p = _panel(seed=9)                      # 连续随机值，无重复
     a = build_signal_weights(p, "equal_topk", k=5)
@@ -105,7 +105,7 @@ def test_equal_topk_matches_topk_longonly_without_ties():
 def test_equal_topk_tie_break_is_deterministic_by_column_order():
     """**characterization**：tie 时按**列序**取前 k（确定性、可复现）。
 
-    2026-09-11 起 ``strategy.examples`` 的 top-k 已统一到与本模块**同一** tie
+    2026-09-11 起 ``strategy.cross_section`` 的 top-k 已统一到与本模块**同一** tie
     语义（``rank(ascending=False, method="first")``，并列时列序靠前者优先），
     ``TopKLongOnly`` / ``TopFracLongOnly`` / ``TopKLongShort`` 不再用不稳定的
     ``sort_values()``。这里钉住本模块自身的行为；策略类的确定性覆盖见

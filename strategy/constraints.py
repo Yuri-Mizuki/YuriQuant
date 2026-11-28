@@ -6,16 +6,16 @@
 这里装的是"**不需要风险模型**的权重生产算子"——信号构建与工程约束投影，
 全部为面板级（date×code）纯函数，**零三方依赖**（只要 numpy/pandas）。
 
-与 :mod:`strategy.base` / :mod:`strategy.examples` 的关系：
+与 :mod:`strategy.base` / :mod:`strategy.cross_section` 的关系：
 
-- ``strategy.examples``：**截面级**策略类，实现 ``Strategy`` 契约
+- ``strategy.cross_section``：**截面级**策略类，实现 ``Strategy`` 契约
   （``get_weights(Series) -> Series``），由回测引擎在调仓日逐日调用。
 - ``strategy.constraints``（本模块）：**面板级**算子，一次性处理整块面板，
   供 ``optimize.portfolio.optimize_weights`` 这类批量入口编排使用。
 
 两处不是简单重复，粒度与 tie 语义都不同：
 
-- ``equal_topk`` 与 :class:`strategy.examples.TopKLongOnly` **目标相同、tie-break
+- ``equal_topk`` 与 :class:`strategy.cross_section.TopKLongOnly` **目标相同、tie-break
   不同**——本模块用 ``rank(method="first", ascending=False)``（按**列序确定性**），
   后者用 ``sort_values()``（quicksort，**不稳定**）。实测真实因子库约 **4.4% 的
   截面**在 top-k 边界存在 tie（离散型因子接近 100%），两者在这些截面会选出
@@ -59,7 +59,7 @@ def build_signal_weights(
             - ``"factor_weighted"``: 截面 rank 百分比加权（0..1 归一），
               全池生效（strategy 策略类中无对应物，见模块 docstring）。
             - ``"equal_topk"``: 每截面取 top-k 等权 ``1/k``（k 必填）。
-              与 :class:`strategy.examples.TopKLongOnly` 目标相同，但 tie-break
+              与 :class:`strategy.cross_section.TopKLongOnly` 目标相同，但 tie-break
               用 ``rank(method="first", ascending=False)``（按**列序**确定性），
               而后者用 ``sort_values()``（quicksort，不稳定）。真实因子库约
               **4.4% 的截面**在 top-k 边界存在 tie（离散型因子接近 100%），

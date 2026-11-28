@@ -22,7 +22,7 @@ from research.html_report import (
     generate_html_report,
     render_sortable_table,
 )
-from strategy.examples import TopKLongShort
+from strategy.cross_section import TopKLongShort
 
 
 def _mock_results():

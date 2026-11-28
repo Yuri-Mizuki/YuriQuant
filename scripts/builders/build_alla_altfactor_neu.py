@@ -22,7 +22,7 @@ altf 会产出**坏面板**（2026-10-10 定位）：
 ## 本 builder 的处理（按面板形态 data-driven 分派，不硬编码名单）
 
 1. 纯广播（行 nunique≤1）⇒ 截面中性化**无定义**，改做**时序 expanding z**
-   （min_periods=60，防前视；与 ``model/market_features.py`` 同型），保留为市场
+   （min_periods=60，防前视；与 ``model/index_features.py`` 同型），保留为市场
    状态列。截面常数 ⇒ 树模型不会用它（零信息但不是噪声），满足存在性门槛。
 2. 零膨胀（行内 0 占比中位 >0.5）⇒ **跳过 MAD**（``winsorize=None``），其余
    （行业+市值中性化 → zscore）照常。

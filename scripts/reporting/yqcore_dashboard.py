@@ -68,7 +68,7 @@ from backtest.metrics import (
 from strategy.registry import DISPLAY_ORDER
 
 ROOT = Path(__file__).resolve().parents[2]
-PROD_DIR = ROOT / "reports" / "yq_core"
+PROD_DIR = ROOT / "reports" / "yqcore"
 LIVE_DIR = PROD_DIR / "live"
 BASE_DIR = ROOT / "reports" / "alla_rolling" / "_base"
 ECHARTS_JS = ROOT / "reports" / "docs" / "design" / "_shared" / "js" / "echarts.min.js"
@@ -93,7 +93,7 @@ def _cache_root() -> Path:
 
 
 def load_backtest(prod_dir: Path, tier: str) -> dict:
-    """读 ``yq_core_report`` 的四件产物（指标 / 净值 / 回撤 / 分年）。"""
+    """读 ``yqcore_report`` 的四件产物（指标 / 净值 / 回撤 / 分年）。"""
     rep = json.loads((prod_dir / "report_native.json").read_text(encoding="utf-8"))
     if tier not in rep["tiers"]:
         raise SystemExit(f"{prod_dir}/report_native.json 里没有档位 {tier}；"
@@ -578,7 +578,7 @@ def build_live_payload(prod_dir: Path = PROD_DIR, live_dir: Path = LIVE_DIR,
     }
 
     contrib = sorted(
-        [{"code": x["code"], "pnl": x["pnl"] or 0.0,
+        [{"code": x["code"], "name": x.get("name") or "", "pnl": x["pnl"] or 0.0,
           "ret": x["ret"] if x["ret"] is not None else 0.0} for x in rows],
         key=lambda d: d["pnl"], reverse=True)
 
@@ -654,12 +654,15 @@ def _hold_table(rows: list[dict], total_mv: float | None = None,
     out = []
     for r in rows:
         w = (r["mv"] / total_mv) if (total_mv and r.get("mv") is not None) else None
-        name_cell = f"<td>{r['name']}</td>" if has_name else ""
+        # 标的列以名称为主、代码降为小字；名称缺失时回退代码（本地库不编造名称）。
+        if has_name and r.get("name"):
+            label = f"{r['name']}<span class='z'>{r['code']}</span>"
+        else:
+            label = f"<span class='mono'>{r['code']}</span>"
         out.append(
             "<tr>"
             f"<td class='num'>{r['rank'] if r['rank'] is not None else '—'}</td>"
-            f"<td class='mono'>{r['code']}</td>"
-            f"{name_cell}"
+            f"<td>{label}</td>"
             f"<td>{r['industry'] or '—'}</td>"
             f"<td class='num'>{r['shares']:,}</td>"
             f"<td class='num'>{r['cost_px']:.2f}</td>"
@@ -709,26 +712,10 @@ def render_live_body(p: dict, with_nav: bool = True, with_cross: bool = True) ->
 
     # 名称列在本地库为空（code_info.parquet 无名称字段）→ 整列为空时直接不渲染该列
     has_name = any(r.get("name") for r in p["hold"]["rows"])
-    name_th = "<th>名称</th>" if has_name else ""
 
     chk = p["check"]
-    chk_day = chk.get("date") or "快照日"
-    chk_txt = ("✅ 自检通过" if chk["ok"] else "⚠️ <b>自检未通过</b>") + \
-        f"：按股数×{chk_day} 收盘重算 {_fmt_pct(chk['computed'], 3, True)} vs " \
-        f"落盘 meta {_fmt_pct(chk['claimed'], 3, True)}"
     latest_s = p["hold"]["latest_date"]
-    snap_s = p["hold"].get("snap_date") or "—"
-    stale_txt = "（与 CSV 快照同日）"
-    if snap_s != latest_s:
-        stale_txt = (f"（CSV 里的 <code>last_close</code> 是 <b>{snap_s}</b> "
-                     "快照，已过期不用）")
 
-    kl = p["kline"]
-    adj_lag_txt = ""
-    if kl.get("adj_last") and kl.get("px_last") and kl["adj_last"] < kl["px_last"]:
-        adj_lag_txt = (f"<br>⚠️ 复权面板（<code>_base</code>）末日 <b>{kl['adj_last']}</b> "
-                       f"早于行情末日 <b>{kl['px_last']}</b>：其后价格沿用最后可用复权因子，"
-                       f"该段若发生除权会失真（需重建 <code>reports/alla_rolling/_base</code>）。")
     flip = p["hold"]["n_flipped"]
     flip_txt = (f"⚠️ 信号日实时状态核验：榜单内 <b>{flip}</b> 条 tradable 记录已过期，"
                 f"已按实时状态重判（名单以此份为准，不等于持仓调整数）。") if flip else ""
@@ -753,15 +740,15 @@ def render_live_body(p: dict, with_nav: bool = True, with_cross: bool = True) ->
 
 <div class="subbar">
   <span class="title">{p['tier']} · 模拟交易</span>
-  <span class="badge">production 口径</span>
+  <span class="badge">production</span>
   <span class="badge ok">整手 100</span>
-  <span class="badge {'ok' if chk_ok else 'warn'}">{'自检通过' if chk_ok else '自检未通过'}</span>
+  {'' if chk_ok else '<span class="badge warn">重算不一致</span>'}
   <span class="badge gray">T+1 开盘</span>
   <span class="badge gray">信号日 {p['hold']['signal_date']} · 持仓 {n_days} 日</span>
   <div class="acts">
     {cross_btn}
     <button class="btn"
-      onclick="document.getElementById('caliber').scrollIntoView()">口径说明</button>
+      onclick="document.getElementById('caliber').scrollIntoView()">口径</button>
     <button class="btn pri" onclick="window.print()">导出 PDF</button>
   </div>
 </div>
@@ -790,15 +777,12 @@ def render_live_body(p: dict, with_nav: bool = True, with_cross: bool = True) ->
     </div>
     <div class="tbl-wrap">
       <table class="tbl" id="holdTable"><thead><tr>
-      <th class="num">排名</th><th>代码</th>{name_th}<th>行业</th><th class="num">数量</th>
+      <th class="num">排名</th><th>标的</th><th>行业</th><th class="num">数量</th>
       <th class="num">成本价</th><th class="num">现价</th><th class="num">期间收益</th>
       <th class="num">市值</th><th class="num">浮动盈亏</th><th class="num">仓位占比</th>
       </tr></thead><tbody>{_hold_table(p['hold']['rows'], t['mv'], has_name)}</tbody></table>
     </div>
-    <div class="note" style="padding:10px 14px 12px">{chk_txt} · 现价按
-      <b>{latest_s}</b> 收盘重算{stale_txt}。<br>
-      名称列在本地库为空（<code>code_info.parquet</code> 无名称字段、榜单 name 列同样空），
-      整列为空时直接省略，不编造。{flip_txt}</div>
+    <div class="note" style="padding:10px 14px 12px">现价按 <b>{latest_s}</b> 收盘重算。{flip_txt}</div>
   </div>
 
   <div class="sec">持仓期内表现 · {p['hold']['exec_date']} → {p['hold']['latest_date']}</div>
@@ -812,10 +796,7 @@ def render_live_body(p: dict, with_nav: bool = True, with_cross: bool = True) ->
     </div>
     <div class="card-bd">
       <div id="periodChart" class="chart-s"></div>
-      <div class="note">曲线按<b>持仓股数 × 当日收盘</b>重估，起点 = 成交日开盘（与基准同起点）；
-        基准 = 全A等权（首日开盘买至收盘，其后日收益截面等权），由
-        <code>daily_all_a.parquet</code> 现场计算，不复用 <code>_base/bench_eqw.parquet</code>
-        （月频调仓基准，与持仓期起点不同）。共 {n_days} 个交易日。</div>
+      <div class="note">曲线按持仓股数 × 收盘重估；基准 = 全A等权。共 {n_days} 个交易日。</div>
     </div>
     <div class="card-hd" style="border-top:1px solid #eef1f5"><h2>逐只盈亏贡献</h2></div>
     <div class="card-bd"><div id="contribChart" class="chart-s"></div></div>
@@ -830,30 +811,19 @@ def render_live_body(p: dict, with_nav: bool = True, with_cross: bool = True) ->
       <div class="chips" id="stockChips"></div>
       <div id="klChart" class="chart-xl"></div>
       <div class="note" id="klNote"></div>
-      <div class="note"><b>复权</b>：前复权锚定最新可用复权日（该日价 = 真实报价，历史按
-        <code>close_adj/close_raw</code> 比例回溯），成本线换算到同一条轴上；成交量单位＝股。
-        {adj_lag_txt}</div>
     </div>
   </div>
 
   <div class="card" id="caliber">
-    <div class="card-hd"><h2>口径说明</h2></div>
+    <div class="card-hd"><h2>口径</h2></div>
     <div class="card-bd">
       <div class="minikpi" style="border:0;background:transparent;padding:0">
         <span>信号<b>{p['signal']}</b></span>
-        <span>指纹<b>{p['fingerprint']}</b></span>
         <span>回测窗口<b>{p['window']}</b></span>
         <span>成本<b>{p['cost_note']}</b></span>
-        <span>成交<b>{p['trade_note']}</b></span>
       </div>
-      <div class="note" style="margin-top:10px">
-        数据源：<code>{p['sources']['live']}</code> · <code>daily_all_a.parquet</code>（OHLCV）·
-        <code>_base/close_adj.parquet</code>（复权）<br>
-        本页只回答「现在拿着什么、这一期到现在怎么样」；历史七年的收益/风险见
-        {bt_ref}，两页口径不同，<b>不可相减</b>。<br>
-        生成命令：<code>python -m scripts.reporting.yqcore_dashboard</code> ·
-        本页只读、零后端、可离线打开。
-      </div>
+      <div class="note" style="margin-top:10px">数据源：<code>{p['sources']['live']}</code> ·
+        历史回测见 {bt_ref}。</div>
     </div>
   </div>
 </div>
@@ -979,7 +949,7 @@ def render_backtest_body(p: dict, with_nav: bool = True, with_cross: bool = True
 <div class="subbar">
   <span class="title">{p['tier']} · 历史回测</span>
   <span class="badge ok">回测完成</span>
-  <span class="badge">production 口径 · 27bp 时变</span>
+  <span class="badge">production · 27bp</span>
   <span class="badge gray">T+1 开盘 · 整手 100</span>
   <span class="badge gray">{p['window']} · {p['n_days']} 日 · 资金 ¥{_num(p['capital'])}</span>
   <div class="acts">
@@ -996,7 +966,7 @@ def render_backtest_body(p: dict, with_nav: bool = True, with_cross: bool = True
     <a href="#month">月度收益</a>
     <a href="#dd">回撤分析</a>
     <a href="#trade">三档对照</a>
-    <a href="#caliber">口径说明</a>
+    <a href="#caliber">口径</a>
   </aside>
   <div class="bt-main">
 
@@ -1008,9 +978,7 @@ def render_backtest_body(p: dict, with_nav: bool = True, with_cross: bool = True
       </div>
       <div class="mgrid">{grid}</div>
       <div class="note" style="padding:0 14px 12px">回测末日 <b>{c['end']}</b>
-        （信号面板末日，<b>不是今天</b>）。收益与回撤均为<b>净</b>值（扣 {p['cost_note']}）。
-        Sharpe 同时给几何与算术：几何用于对外报数，算术用于 <code>t = SR·√T</code>。
-      </div>
+        （信号面板末交易日）· 收益与回撤为扣费后净值。</div>
     </div>
 
     <div class="card" id="curve">
@@ -1027,15 +995,7 @@ def render_backtest_body(p: dict, with_nav: bool = True, with_cross: bool = True
           <span style="color:#a0a7b6">轴：累计收益率 %</span>
         </div>
         <div id="btChart" class="chart-bt"></div>
-        <div class="note">超额 = 策略净值 ÷ 基准净值 − 1 =
-          <code>(P − B) / (1 + B)</code>，P、B 为策略/基准的累计收益率。
-          <b>分母 (1+B) 不能省</b>：基准七年 +184.65% 时，直接相减
-          <code>903.05 − 184.65 = 718pp</code> 要再除以 2.8465 才是 +252.37%；
-          只有基准≈0（现金）时「相减」才与超额近似相等。
-          下两栏柱条按日收益着色：<b class="pos">正红</b> / <b class="neg">负绿</b>。
-          本页<b>累计 / 年化 / 月度 / 年度超额</b>一律用此比值口径；
-          <b>日均超额、跟踪误差、信息比率</b>用算术差 <code>r<sub>p</sub>−r<sub>b</sub></code>
-          （IR 的标准定义），两者数值不同是口径差异，不可互相校验。</div>
+        <div class="note">超额 = 策略净值 ÷ 基准净值 − 1。</div>
       </div>
     </div>
 
@@ -1082,30 +1042,19 @@ def render_backtest_body(p: dict, with_nav: bool = True, with_cross: bool = True
         <tbody>{stat_body}</tbody></table>
       </div>
       <div class="note" style="padding:8px 14px 12px">
-        三档<b>资金不同</b>（10 万 / 50 万 / 200 万），曲线与指标<b>不可跨档相减</b>；
-        对照只用于看执行层（整手取整、可买股数）的影响。</div>
+        三档资金不同（10 万 / 50 万 / 200 万），不可跨档相减。</div>
     </div>
 
     <div class="card" id="caliber">
-      <div class="card-hd"><h2>口径说明</h2></div>
+      <div class="card-hd"><h2>口径</h2></div>
       <div class="card-bd">
         <div class="minikpi" style="border:0;background:transparent;padding:0">
           <span>信号<b>{p['signal']}</b></span>
-          <span>指纹<b>{p['fingerprint']}</b></span>
           <span>窗口<b>{p['window']}</b></span>
           <span>成本<b>{p['cost_note']}</b></span>
-          <span>成交<b>{p['trade_note']}</b></span>
         </div>
-        <div class="note" style="margin-top:10px">
-          数据源：<code>{p['sources']['backtest']}</code> · <code>{p['sources']['nav']}</code> ·
-          <code>{p['sources']['bench']}</code><br>
-          α/β 用日频 CAPM（Newey-West HAC，自动滞后），α 按 ×252 线性年化；单因子，
-          <b>未</b>控制市值/波动暴露，因此 α 偏乐观。超额、胜率、盈亏比、超额回撤均由
-          净值与基准现场计算，不落盘缓存。<br>
-          本页只回答「这套历史挣了多少」；当前持仓与本期表现见
-          {live_ref}。两页时间轴不同（回测末日 {c['end']} vs 持仓估值日），
-          <b>不可相减</b>。
-        </div>
+        <div class="note" style="margin-top:10px">数据源：<code>{p['sources']['backtest']}</code> ·
+          当前持仓见 {live_ref}。</div>
       </div>
     </div>
 
@@ -1203,6 +1152,7 @@ table.tbl.compact{width:auto;min-width:460px}
 .row2{display:grid;grid-template-columns:1.45fr 1fr;gap:12px}
 @media(max-width:1100px){.row2{grid-template-columns:1fr}}
 .mono{font-family:Consolas,monospace}
+.z{color:#9aa2b2;font-size:11px;margin-left:6px;font-family:Consolas,monospace}
 code{font-family:Consolas,monospace;font-size:11.5px;color:#5b6478;background:#f5f6f8;
      padding:1px 4px;border-radius:2px}
 .chart-h{height:400px}.chart-m{height:280px}.chart-s{height:230px}.chart-xl{height:470px}
@@ -1288,10 +1238,10 @@ mk('contribChart', {
   animation: false, grid: {left: 100, right: 64, top: 10, bottom: 30},
   tooltip: {trigger: 'axis', axisPointer: {type: 'shadow'},
     formatter: ps => { const c = contribRev[ps[0].dataIndex];
-      return `${c.code}<br>盈亏 ${c.pnl >= 0 ? '+' : ''}${c.pnl.toFixed(0)} 元<br>` +
+      return `${c.name ? c.name + ' · ' : ''}${c.code}<br>盈亏 ${c.pnl >= 0 ? '+' : ''}${c.pnl.toFixed(0)} 元<br>` +
              `个股收益 ${(c.ret*100).toFixed(2)}%`; }},
   xAxis: {type: 'value', axisLabel: {fontSize: 11}, splitLine: {lineStyle: {color: '#f0f1f3'}}},
-  yAxis: {type: 'category', data: contribRev.map(c => c.code), axisLabel: {fontSize: 11}},
+  yAxis: {type: 'category', data: contribRev.map(c => c.name || c.code), axisLabel: {fontSize: 11}},
   series: [{type: 'bar', barMaxWidth: 18,
     data: contribRev.map(c => ({
       value: c.pnl, itemStyle: {color: c.pnl >= 0 ? pos : neg},
@@ -1386,7 +1336,8 @@ if (!KL.codes.length) {
 
     const r = H.rows.find(x => x.code === code) || {};
     document.getElementById('klNote').innerHTML =
-      `<b>${code}</b> · ${r.industry || '—'} · 榜内排名 ${r.rank == null ? '—' : r.rank} · ` +
+      `<b>${r.name ? r.name + ' · ' : ''}${code}</b> · ${r.industry || '—'} · 榜内排名 ` +
+      `${r.rank == null ? '—' : r.rank} · ` +
       `股数 ${(r.shares || 0).toLocaleString()} · 成本 ${r.cost_px} → 现价 ` +
       `${r.last_px == null ? '—' : r.last_px} · 期间收益 ` +
       `<b style="color:${(r.ret || 0) >= 0 ? pos : neg}">${pctS(r.ret)}</b> · ` +
@@ -1397,7 +1348,8 @@ if (!KL.codes.length) {
   const sc = document.getElementById('stockChips');
   KL.codes.forEach((c, i) => {
     const b = document.createElement('div');
-    b.className = 'chip' + (i === 0 ? ' active' : ''); b.textContent = c;
+    const nm = (H.rows.find(x => x.code === c) || {}).name;
+    b.className = 'chip' + (i === 0 ? ' active' : ''); b.textContent = nm || c;
     b.onclick = () => { curCode = c;
       sc.querySelectorAll('.chip').forEach(x => x.classList.remove('active'));
       b.classList.add('active'); drawK(curCode, WINS[curWin][1]); };
@@ -1658,7 +1610,7 @@ def main() -> None:
     ap.add_argument("--live-dir", default=None)
     ap.add_argument("--base-dir", default=None,
                     help="基准 parquet 目录（缺省 reports/alla_rolling/_base）")
-    ap.add_argument("--out-dir", default=None, help="输出目录（缺省 reports/yq_core）")
+    ap.add_argument("--out-dir", default=None, help="输出目录（缺省 reports/yqcore）")
     ap.add_argument("--open", action="store_true", help="生成后用默认浏览器打开")
     ap.add_argument("--only", default="both", choices=["both", "backtest", "live"])
     args = ap.parse_args()

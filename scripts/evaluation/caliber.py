@@ -166,18 +166,18 @@ SIGNALS: dict[str, dict] = {
     # 生产定版信号（fundind 快信号 h1020 ⊕ 慢信号 s0.5）。
     # 🚨 2026-10-14 更正：该信号**不是** ``stage_ensemble`` 的产物 —— 该阶段只写
     # ``ens_rgr`` / ``ens_h1h5`` / ``ens_all``（源码 ``rolling_grid_alla.py:1588-1596``），
-    # **没有** ``ens_h1020``。它由 ``scripts/evaluation/buffer_arm_920.py
+    # **没有** ``ens_h1020``。它由 ``scripts/evaluation/signal_ensemble.py
     # --variant defv`` **现场构造**：``_rank_average([gbdt__h1, h5, h10, h20])``
     # ⊕ ``0.5·rank(slow)``（slow 来自 ``fundamental_blend.build_slow_panel``）。
     # ✅ 2026-10-21（批次 12/13）：pred 四件套已随 920 产物同步到本机，defv 面板
-    # 已构造落盘（同 buffer_arm_920 defv 逐口径，72 因子慢信号当前数据态），
+    # 已构造落盘（同 signal_ensemble defv 逐口径，72 因子慢信号当前数据态），
     # 登记转 ``reproducible=True``；数字属 income 补齐后数据态（≠ 登记表 18.07
     # 旧数据态，见 baselines.yaml data_state）。
     "dingban_fundind": {
         "path": "reports/frontier_audit_920_reval/defv_sig__h1.parquet",
         "desc": "920 fundind · h1/5/10/20 秩平均 ⊕ 慢信号 s0.5（**生产定版**）",
         "reproducible": True,
-        "construct": "scripts/evaluation/buffer_arm_920.py --variant defv",
+        "construct": "scripts/evaluation/signal_ensemble.py --variant defv",
         "regen_inputs": ("reports/alla_rolling_ortho920fundind/pred/"
                          "gbdt__h{1,5,10,20}.parquet"),
     },
@@ -191,7 +191,7 @@ SIGNALS: dict[str, dict] = {
         "path": "reports/alla_rolling_ortho920fundind/pred/defv__h1.parquet",
         "desc": "920 fundind defv（**本机重建代理**，非登记指纹）",
         "reproducible": True,
-        "construct": "scripts/evaluation/buffer_arm_920.py --variant defv --sig-only",
+        "construct": "scripts/evaluation/signal_ensemble.py --variant defv --sig-only",
         "regen_inputs": ("reports/alla_rolling_ortho920fundind/pred/"
                          "gbdt__h{1,5,10,20}.parquet"),
     },
@@ -202,7 +202,7 @@ SIGNALS: dict[str, dict] = {
         "path": "reports/alla_rolling_ab_f50/pred/defv__h1.parquet",
         "desc": "ab_f50 · h1/5/10/20 秩平均 ⊕ 慢信号 s0.5（**当前定版**）",
         "reproducible": True,
-        "construct": ("scripts/evaluation/buffer_arm_920.py --variant defv --sig-only "
+        "construct": ("scripts/evaluation/signal_ensemble.py --variant defv --sig-only "
                       "--pred-dir reports/alla_rolling_ab_f50"),
         "regen_inputs": ("reports/alla_rolling_ab_f50/pred/"
                          "gbdt__h{1,5,10,20}.parquet"),
@@ -256,7 +256,7 @@ class Profile:
 
     2026-10-14 新增。此前 caliber 只硬编码了「研究压力口径」
     （impact / close / 1e8），而生产定版 ``v1-dingban`` 的口径是
-    「固定 10bp / T+1 open / 1e6」（源：``scripts/evaluation/buffer_arm_920.py``）
+    「固定 10bp / T+1 open / 1e6」（源：``scripts/evaluation/signal_ensemble.py``）
     —— **三项都不同**，导致两条基线的绝对数字被跨口径并列（实测差 0.75pp）。
     现在口径组合显式化，`describe()` 会把 profile 打进横幅，随结论一起引用。
     """
@@ -270,7 +270,7 @@ class Profile:
 PROFILES: dict[str, Profile] = {
     "production": Profile(
         name="production", cost="production", execution="open", capital=1e6,
-        note="生产定版口径（buffer_arm_920.py：27bp 时变成本 + T+1 open + 1e6 + 掩码前置）。"
+        note="生产定版口径（signal_ensemble.py：27bp 时变成本 + T+1 open + 1e6 + 掩码前置）。"
              "与登记表 `status: production` 条目同源，绝对数字可直接比。"
              "掩码口径：``ctx.mask``（``mask[T]`` = T 与 T+1 都可交易），信号"
              "``panel.where(mask).shift(1)`` —— 执行日 E 判 state[T] 与 state[E]。"
@@ -541,7 +541,7 @@ def cost_profile(kind: str = "impact", *, eta: float | None = None,
 
     Args:
         kind: ``"production"`` = **生产定版口径**，直接转调
-              :func:`backtest.costs.default_costs`（与 ``buffer_arm_920.py`` /
+              :func:`backtest.costs.default_costs`（与 ``signal_ensemble.py`` /
               ``rolling_grid_alla`` 逐字同源，零漂移）；
               ``"impact"`` = 逐股平方根律冲击（**研究压力口径**，`fair` profile 用）；
               ``"flat"`` = 固定 ``slippage_bp``（项目历史假设，零回归对照）。
@@ -608,7 +608,7 @@ def next_day_rebalance(idx: pd.DatetimeIndex, freq: str = "M",
     """T+1 成交口径的**执行日**集合：每个调仓信号日（:func:`rebalance_dates`）的
     **次一交易日**。
 
-    与 ``scripts/evaluation/buffer_arm_920.py`` 及 ``rolling_grid_alla`` 的
+    与 ``scripts/evaluation/signal_ensemble.py`` 及 ``rolling_grid_alla`` 的
     ``execution != "close"`` 分支逐字一致（信号 T 收盘产生、T+1 开盘执行）。
 
     2026-10-19 口径修复：本集合只用于 ``run(rebalance_days=...)``；
@@ -634,7 +634,7 @@ def run_once(bt: VectorBacktest, ctx: CaliberContext, execution: str,
     ``close``：T 收盘成交，用**同日掩码**（``ctx.mask_same_day``）。
     ``open`` / ``vwap``：**生产 T+1 口径** —— ``apply_execution_mask``（掩码前置）、
     执行日 = 信号日次一交易日、经 ``build_execution_split`` 结算。与
-    ``buffer_arm_920.py`` 的三行调用逐字对齐。
+    ``signal_ensemble.py`` 的三行调用逐字对齐。
 
     2026-10-19 修复（审计 P0-1）：``build_execution_split`` 收**信号日 T**
     （:func:`rebalance_dates`），``run`` 收**执行日 E=T+1**

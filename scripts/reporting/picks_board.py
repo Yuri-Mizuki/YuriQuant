@@ -2,7 +2,7 @@
 
 页面结构
 --------
-``reports/yq_core/picks.html`` 单页，信号日下拉切换，全部期内嵌：
+``reports/yqcore/picks.html`` 单页，信号日下拉切换，全部期内嵌：
   指标条（信号日 / 链路 / 候选池 / Top10% / 实持 / 行业数）
   本期选股 Top 20（排名 · 代码 · 行业 · 分数 · SHAP 前三驱动）
   行业热度（申万一级 31 类，按均分取前 15）
@@ -13,7 +13,7 @@
 ------
 ``reports/alla_daily_defv/``（定版链）与 ``reports/alla_daily_solo/``（实盘链）的
 ``picks_ / explain_top_ / industry_rank_ / feature_importance_`` 四件套；同一信号日两链
-都有时取**定版**。实持数取自 ``reports/yq_core/live/holdings_<信号日>.csv``（仅最新期有）。
+都有时取**定版**。实持数取自 ``reports/yqcore/live/holdings_<信号日>.csv``（仅最新期有）。
 
 口径
 ----
@@ -38,10 +38,11 @@ import pandas as pd
 from scripts.reporting.yqcore_dashboard import render_html, topbar
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFV = ROOT / "reports" / "alla_daily_defv"
-SOLO = ROOT / "reports" / "alla_daily_solo"
-LIVE = ROOT / "reports" / "yq_core" / "live"
-OUT = ROOT / "reports" / "yq_core" / "picks.html"
+#: 出榜产物按 ``--out-tag`` 落 ``reports/alla_daily_<tag>``（f50 后为 ``_solo_f50``），
+#: 不再只有 defv/solo 两个固定目录 ⇒ 发现阶段扫全部 ``alla_daily_*``。
+DAILY_GLOB = "alla_daily_*"
+LIVE = ROOT / "reports" / "yqcore" / "live"
+OUT = ROOT / "reports" / "yqcore" / "picks.html"
 
 POOL_TOP = 60          # 候选池表最多展示
 IND_TOP = 15           # 行业图最多展示
@@ -69,13 +70,17 @@ def _csv(path: Path) -> pd.DataFrame | None:
 def _discover() -> list[tuple[str, str, Path]]:
     """[(信号日, 链路, 目录)]，按日期倒序；同日期定版优先。"""
     got: dict[str, tuple[str, Path]] = {}
-    for src, d in (("defv", DEFV), ("solo", SOLO)):
+    for d in sorted((ROOT / "reports").glob(DAILY_GLOB)):
         if not d.is_dir():
             continue
+        src = "defv" if "defv" in d.name else "solo"
         for f in sorted(d.glob("picks_*.csv")):
             date = f.stem.split("_")[-1]
-            if date.isdigit() and len(date) == 8:
-                got.setdefault(date, (src, d))
+            if not (date.isdigit() and len(date) == 8):
+                continue
+            old = got.get(date)
+            if old is None or (src == "defv" and old[0] != "defv"):
+                got[date] = (src, d)
     return [(k, v[0], v[1]) for k, v in sorted(got.items(), reverse=True)]
 
 
@@ -94,6 +99,8 @@ def _cfg(d: Path, date: str) -> dict:
         "blend": _num(r.get("slow_blend"), 2),
         "model": None if pd.isna(r.get("model")) else str(r.get("model")),
         "hz": None if pd.isna(hz) else str(hz),
+        "n_scored": _num(r.get("n_scored"), 0),
+        "n_top": _num(r.get("n_top_frac"), 0),
     }
 
 
@@ -103,6 +110,11 @@ def _holdings(date: str) -> dict:
     if d is None or not len(d) or "code" not in d:
         return {}
     return {str(r["code"]): _num(r.get("weight_actual"), 4) for _, r in d.iterrows()}
+
+
+def _s(v) -> str:
+    """CSV 里的空值可能是 None/NaN；名称统一成去空白字符串。"""
+    return "" if v is None or pd.isna(v) else str(v).strip()
 
 
 def _explain(d: Path, date: str) -> list[dict]:
@@ -118,7 +130,7 @@ def _explain(d: Path, date: str) -> list[dict]:
                 continue
             drv.append([str(nm), _num(r.get(f"drv{i}_z"), 2), _num(r.get(f"drv{i}_contrib"), 4)])
         out.append({
-            "c": str(r["code"]), "r": int(r["rank"]), "s": _num(r.get("score"), 4),
+            "c": str(r["code"]), "nm": "", "r": int(r["rank"]), "s": _num(r.get("score"), 4),
             "i2": None if pd.isna(r.get("industry_l2")) else str(r.get("industry_l2")),
             "i1": None if pd.isna(r.get("industry_l1")) else str(r.get("industry_l1")),
             "d": drv,
@@ -164,7 +176,8 @@ def _pool(d: Path, date: str) -> list[dict]:
     out = []
     for _, r in x.head(POOL_TOP).iterrows():
         out.append({
-            "c": str(r["code"]), "r": int(r["rank"]), "s": _num(r.get("score"), 4),
+            "c": str(r["code"]), "nm": _s(r.get("name")), "r": int(r["rank"]),
+            "s": _num(r.get("score"), 4),
             "p": _num(r.get("pct_rank"), 4),
             "i2": None if pd.isna(r.get("industry_l2")) else str(r.get("industry_l2")),
             "i1": None if pd.isna(r.get("industry_l1")) else str(r.get("industry_l1")),
@@ -178,13 +191,25 @@ def _period(date: str, src: str, d: Path) -> dict | None:
     if picks is None or not len(picks):
         return None
     ex = _explain(d, date)
-    if not ex:                      # 没有解释文件就不成页（早期期数可能缺）
-        return None
+    shap = bool(ex)
+    nmap = {str(r["code"]): _s(r.get("name")) for _, r in picks.iterrows()}
+    if not shap:
+        # panel 模式不重训模型 ⇒ 没有当日 SHAP；仍按综合分出 Top20，只是没有驱动列。
+        ex = [{"c": str(r["code"]), "nm": nmap.get(str(r["code"]), ""),
+               "r": int(r["rank"]), "s": _num(r.get("score"), 4),
+               "i2": None if pd.isna(r.get("industry_l2")) else str(r.get("industry_l2")),
+               "i1": None if pd.isna(r.get("industry_l1")) else str(r.get("industry_l1")),
+               "d": []}
+              for _, r in picks.head(20).iterrows()]
+    else:
+        for e in ex:                      # explain_top 无名称列 → 用榜单补齐
+            e["nm"] = nmap.get(e["c"], "")
     hold = _holdings(date)
+    cfg = _cfg(d, date)
     return {
-        "d": date, "src": src, "cfg": _cfg(d, date),
-        "np": int(len(picks)),
-        "nt": int(picks["top_frac"].sum()) if "top_frac" in picks else None,
+        "d": date, "src": src, "cfg": cfg, "shap": shap,
+        "np": int(cfg.get("n_scored") or len(picks)),
+        "nt": int(cfg.get("n_top") or (picks["top_frac"].sum() if "top_frac" in picks else 0)) or None,
         "nh": len(hold) or None,
         "hd": hold,
         "ex": ex,
@@ -216,8 +241,11 @@ _BODY = """
 table.tbl tr.hold td{background:#fffaf0}
 .tag-hold{display:inline-block;padding:0 5px;border-radius:2px;background:#fdecc8;
           color:#8a5a00;font-size:11px;margin-left:5px;vertical-align:1px}
+/* panel 模式无 SHAP：隐藏驱动 1~3 三列 */
+#pickTable.nos th:nth-child(n+5),#pickTable.nos td:nth-child(n+5){display:none}
 td.drv{font-size:12px;color:#3f4657;white-space:nowrap}
 td.drv .z{color:#8a92a3;margin-left:5px;font-variant-numeric:tabular-nums}
+.z{color:#9aa2b2;font-size:11px;margin-left:6px;font-family:Consolas,monospace}
 #q{padding:4px 8px;border:1px solid #dfe3e8;border-radius:3px;font-size:12.5px;width:180px}
 .dot{display:inline-block;width:6px;height:6px;border-radius:3px;background:#d98324;
      margin-right:5px;vertical-align:1px}
@@ -225,7 +253,7 @@ td.drv .z{color:#8a92a3;margin-left:5px;font-variant-numeric:tabular-nums}
 
 <div class="wrap">
   <div class="subbar">
-    <div class="title">本期出榜<span class="s2">为什么是这些票 · 三因子 SHAP 驱动</span></div>
+    <div class="title">本期出榜</div>
     <div class="acts"><span class="lbl">信号日</span><select id="pd" class="sel"></select></div>
   </div>
 
@@ -241,12 +269,12 @@ td.drv .z{color:#8a92a3;margin-left:5px;font-variant-numeric:tabular-nums}
   <div class="row2">
     <div class="card">
       <div class="card-hd"><h2>本期选股 Top 20</h2>
-        <span class="sub2">按模型打分降序 · 灰色为特征 z 值</span></div>
+        <span class="sub2" id="pickHint">按模型打分降序 · 灰色为特征 z 值</span></div>
       <div class="card-bd" style="padding:0">
         <div class="tbl-wrap" style="max-height:640px">
           <table class="tbl" id="pickTable">
             <thead><tr>
-              <th class="num" style="width:48px">排名</th><th style="width:104px">代码</th>
+              <th class="num" style="width:48px">排名</th><th style="width:150px">名称</th>
               <th style="width:150px">行业</th><th class="num" style="width:78px">分数</th>
               <th>驱动 1</th><th>驱动 2</th><th>驱动 3</th>
             </tr></thead>
@@ -263,7 +291,7 @@ td.drv .z{color:#8a92a3;margin-left:5px;font-variant-numeric:tabular-nums}
     </div>
   </div>
 
-  <div class="card">
+  <div class="card" id="featCard">
     <div class="card-hd"><h2>模型今天看什么</h2>
       <span class="sub2">特征重要性 Top 15（gain 归一化）· <span id="featCum"></span></span></div>
     <div class="card-bd">
@@ -275,12 +303,12 @@ td.drv .z{color:#8a92a3;margin-left:5px;font-variant-numeric:tabular-nums}
   <div class="card">
     <div class="card-hd"><h2>候选池前 <span id="poolN">60</span></h2>
       <span class="sub2">全池按打分排序 · <span class="dot"></span>Top10% 入选</span>
-      <div class="right"><input id="q" placeholder="搜代码 / 行业"></div></div>
+      <div class="right"><input id="q" placeholder="搜名称 / 代码 / 行业"></div></div>>
     <div class="card-bd" style="padding:0">
       <div class="tbl-wrap" style="max-height:430px">
         <table class="tbl" id="poolTable">
           <thead><tr>
-            <th class="num" style="width:56px">排名</th><th style="width:110px">代码</th>
+            <th class="num" style="width:56px">排名</th><th style="width:150px">名称</th>
             <th style="width:150px">二级行业</th><th>一级行业</th>
             <th class="num" style="width:86px">分数</th><th class="num" style="width:86px">分位</th>
           </tr></thead>
@@ -291,15 +319,7 @@ td.drv .z{color:#8a92a3;margin-left:5px;font-variant-numeric:tabular-nums}
   </div>
 
   <div class="note">
-    <b>口径</b>：frac=0.1（Top10% ≈ 459 只等权）· buffer=0.15/0.40 · slow_blend=0.5。
-    <b>三因子</b>为预测日 SHAP 贡献绝对值前三的因子；<code>z</code> 是该股在此因子上的
-    截面标准化值，<b>正负表示该股在此因子上的高低，不是看多看空的方向</b>。
-    <b>实持</b>与 Top10% 不是同一口径（k=8、每行业≤1、整手 100 股约束），
-    <b>不可直接对数</b>；两者差多少只属正常。
-    数据源：<code>reports/alla_daily_defv</code>（定版链）与 <code>reports/alla_daily_solo</code>
-    （实盘链），同一信号日两链都有时取定版。两链的 <code>picks</code> 落盘范围不同：
-    定版落**全池**（760 只，其中 top_frac 459 只），实盘只落**入选名单**（518 只，全部
-    top_frac）—— 所以「打分名单」两期不可直接比大小。
+    打分 = h1:h5:h10:h20 = 2:1:1:2 秩平均；实持为 K8 纸面账户。
   </div>
 </div>
 """
@@ -323,7 +343,8 @@ function renderPick(p) {
     ).join('');
     const ind = (e.i2 || '') + (e.i1 ? `<span class="z" style="margin-left:6px">${e.i1}</span>` : '');
     return `<tr class="${isHold ? 'hold' : ''}"><td class="num">${e.r}</td>`
-      + `<td class="mono">${e.c}${isHold ? '<span class="tag-hold">实持</span>' : ''}</td>`
+      + `<td>${e.nm || '<span class="mut">—</span>'}<span class="z">${e.c}</span>`
+      + `${isHold ? '<span class="tag-hold">实持</span>' : ''}</td>`
       + `<td class="drv">${ind}</td><td class="num">${(+e.s).toFixed(4)}</td>${drv}</tr>`;
   }).join('');
   document.querySelector('#pickTable tbody').innerHTML = rows;
@@ -361,6 +382,7 @@ const FAMC = {'量价因子': '#2f6fdb', '估值因子': '#d98324', '筹码因�
               '规模因子': '#7a5af8', '财务质量': '#8a8f98'};
 
 function renderFeat(p) {
+  if (!p.ft.length) return;                          /* panel 模式无特征重要性 */
   const ft = p.ft.slice(0, 15).slice().reverse();     /* 横向条形：最重要的在最上 */
   const cum5 = p.ft.length >= 5 ? p.ft[4].cum : null;
   const cum10 = p.ft.length >= 10 ? p.ft[9].cum : null;
@@ -398,11 +420,12 @@ function renderFeat(p) {
 function renderPool(p) {
   const q = (document.getElementById('q').value || '').trim().toUpperCase();
   const rows = !q ? p.pl : p.pl.filter(x =>
-    (x.c || '').includes(q) || (x.i2 || '').includes(q) || (x.i1 || '').includes(q));
+    (x.nm || '').toUpperCase().includes(q) || (x.c || '').includes(q)
+    || (x.i2 || '').includes(q) || (x.i1 || '').includes(q));
   document.getElementById('poolN').textContent = p.pl.length;
   document.querySelector('#poolTable tbody').innerHTML = rows.map(x =>
-    `<tr><td class="num">${x.r}</td><td class="mono">`
-    + `${x.t ? '<span class="dot"></span>' : ''}${x.c}</td>`
+    `<tr><td class="num">${x.r}</td><td>`
+    + `${x.t ? '<span class="dot"></span>' : ''}${x.nm || '—'}<span class="z">${x.c}</span></td>`
     + `<td>${x.i2 || ''}</td><td>${x.i1 || ''}</td>`
     + `<td class="num">${(+x.s).toFixed(4)}</td>`
     + `<td class="num">${(x.p * 100).toFixed(2)}%</td></tr>`
@@ -420,6 +443,9 @@ function render(i) {
     p.nt == null || !p.np ? '' : (p.nt >= p.np ? '（全部）' : '（占' + (p.nt / p.np * 100).toFixed(0) + '%）');
   document.getElementById('k_hold').textContent = p.nh == null ? '—' : p.nh;
   document.getElementById('k_ind').textContent = p.ind.length;
+  document.getElementById('pickTable').classList.toggle('nos', !p.shap);
+  document.getElementById('pickHint').textContent = p.shap ? '按分数降序' : '按综合分排序';
+  document.getElementById('featCard').style.display = p.ft.length ? '' : 'none';
   renderPick(p);
   renderInd(p);
   renderFeat(p);
@@ -436,7 +462,7 @@ render(0);
 def main() -> None:
     ap = argparse.ArgumentParser(description="本期出榜解释页（自包含 HTML）")
     ap.add_argument("--period", default=None, help="只保留某一信号日 YYYYMMDD")
-    ap.add_argument("--out", default=None, help="输出路径（缺省 reports/yq_core/picks.html）")
+    ap.add_argument("--out", default=None, help="输出路径（缺省 reports/yqcore/picks.html）")
     ap.add_argument("--open", action="store_true")
     args = ap.parse_args()
 

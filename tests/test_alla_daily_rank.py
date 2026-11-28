@@ -918,7 +918,7 @@ def test_attach_file_log_with_date_placeholder(tmp_path, monkeypatch):
                 h.close()
 
 
-def test_market_features_requires_explicit_out_tag(monkeypatch):
+def test_index_features_requires_explicit_out_tag(monkeypatch):
     """--market-features 必须显式配 --out-tag。
 
     否则带市场特征的榜单会落进生产/预设目录（dingban 预设 out_tag=_defv）——

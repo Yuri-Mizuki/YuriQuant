@@ -2,7 +2,7 @@
 import pandas as pd
 import pytest
 
-from strategy.examples import BufferedTopFracLongOnly
+from strategy.cross_section import BufferedTopFracLongOnly
 
 
 def _cross(values: dict) -> pd.Series:

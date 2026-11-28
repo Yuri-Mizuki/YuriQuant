@@ -59,7 +59,7 @@ from backtest.costs import ShortCostModel
 from backtest.engine import BacktestResult, VectorBacktest
 from backtest.metrics import PERIODS_PER_YEAR, calc_all_metrics, sharpe_ratio
 from research.factor_analysis import calc_ic_decay, calc_ic_series, calc_ir, factor_autocorr
-from strategy.examples import TopKLongOnly, TopKLongShort
+from strategy.cross_section import TopKLongOnly, TopKLongShort
 from data.atomic_io import write_parquet_atomic
 
 log = logging.getLogger("factor_library")
@@ -149,7 +149,7 @@ MATURITY_VALUES: frozenset[str] = frozenset(
 #:
 #: prefix 取自本集合；detail 建议为因子集名（alpha101/evt/moneyflow…）；
 #: scope 为数据集或区间（如 ``all_a_2018_2026``）。**下游用
-#: ``source.split(":")[0]`` 做路由**（见 ``scripts/ingest/extend_factor_library.py``
+#: ``source.split(":")[0]`` 做路由**（见 ``scripts/factors/extend_factor_library.py``
 #: 的 gp/model/alpha 因子集判定），改 prefix 等于改路由键，不要随手改。
 SOURCE_PREFIXES: frozenset[str] = frozenset({
     # 产出方（无法归到具体因子集时的兜底前缀）
@@ -166,6 +166,8 @@ SOURCE_PREFIXES: frozenset[str] = frozenset({
     # 构造/搜索产出的两个集（2026-11-07 补登：两者在 registry 里都有 15/14 行，
     # 但集名一直不在册，`source_for` 每次调用都会告警，family 只能留空）
     "e4x", "llmmcts",
+    # 原始科目增量族（东吴端到端基本面报告迁移，2026-11-28）
+    "fundfresh", "cashflow_detail",
 })
 
 #: 无法识别产出脚本时 ``source_for`` 的默认 producer 段。
@@ -183,6 +185,9 @@ SET_TO_FAMILY: dict[str, str] = {
     # 财务基本面（含构造型/风格型）
     "fundamental": "基本面", "constructed": "基本面", "style": "基本面",
     "sue_pledge": "基本面", "p5": "基本面",
+    # 原始科目增量族（东吴端到端基本面报告迁移，2026-11-28）：
+    # fundfresh = 快报/预告字段级覆盖，cashflow_detail = 现金流量表明细
+    "fundfresh": "基本面", "cashflow_detail": "基本面",
     # 股东（持股/质押/折价；holder_dyn = 增减持/内部人交易等**动态**持股，2026-09-20 另类数据 P0）
     "holder": "股东", "pledge": "股东", "disc_holder_dyn": "股东", "holder_dyn": "股东",
     # 事件与资金
@@ -247,7 +252,7 @@ def source_for(set_name: str, *, producer: str = DEFAULT_PRODUCER,
     **前缀优先取因子集名，而不是通用 ``builders``**——``source.split(":")[0]``
     在下游是被当路由键用的：
 
-    - ``scripts/ingest/extend_factor_library.py`` 用 ``src == "gp"`` /
+    - ``scripts/factors/extend_factor_library.py`` 用 ``src == "gp"`` /
       ``src == "model"`` 决定要不要重算这批因子；
     - ``scripts/archive/factor_usability_stats.py`` 按前缀做来源分组；
     - ``research/factor_report.py`` 用前缀判定 alpha/gp/model 族。

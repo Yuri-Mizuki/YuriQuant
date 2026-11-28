@@ -183,7 +183,7 @@ MARKET_FEATURE_INDICES: tuple[str, ...] = ("000001_SH", "399317_SZ")
 #   legacy —— 旧口径（h1+h5 × ortho × 无慢信号 × 无 buffer），仅复现历史产物用；
 #              2026-10-19 起 `--preset` 缺省不再是 legacy（改为 dingban）。
 #   dingban —— README 定版（真源 reports/batch_920_consolidated/batch1_920_收尾对照表.md §⑭⑯ 与
-#              scripts/evaluation/buffer_arm_920.py --variant defv）：
+#              scripts/evaluation/signal_ensemble.py --variant defv）：
 #              fundind 快信号 h1020 ⊕ 慢信号 s0.5 + buffer(15/40) 执行层。
 #   v1w2-cheap —— dingban 的 cheap_lever 微调版（baselines.yaml::v1w2-cheap）：
 #              buffer entry 0.15→0.08 + 快信号 h1 份额减半 0.25→0.125（其余均摊
@@ -901,7 +901,7 @@ def apply_buffer(scores: pd.Series, tradable: pd.Series, prev: set,
     回测中引擎在调用策略前已完成 executable_mask，此处对齐同一口径，否则
     会把信号日封板/停牌的股票排进持仓（实盘买不进）。
     """
-    from strategy.examples import BufferedTopFracLongOnly
+    from strategy.cross_section import BufferedTopFracLongOnly
 
     strat = BufferedTopFracLongOnly(entry, exit_frac)
     strat.seed_holdings(prev)
@@ -1966,7 +1966,7 @@ def run(args) -> dict:
     mkt_feats: dict[str, pd.DataFrame] = {}
     if getattr(args, "market_features", False):
         from data.cache_helpers import load_index_close_level
-        from model.market_features import build_market_state_features
+        from model.index_features import build_market_state_features
 
         closes: dict[str, pd.Series] = {}
         for tag in MARKET_FEATURE_INDICES:
@@ -2067,7 +2067,7 @@ def run(args) -> dict:
     #   scores = (1-λ)·rank(快信号) + λ·rank(慢信号)
     # 慢信号 = `panels_neu` 的基本面/股东族 trailing 24 月末 ICIR 加权线性合成
     # （embargo 2 个月末，PIT 安全），逐字复用实验侧 `build_slow_panel` ——
-    # 与 `buffer_arm_920 --variant defv` 的 0.5·rank(h1020)+0.5·rank(slow) 同口径。
+    # 与 `signal_ensemble --variant defv` 的 0.5·rank(h1020)+0.5·rank(slow) 同口径。
     # ⚠️ 该函数输出按**信号月月初**索引、再 ffill 展开。慢信号读的是**离线因子库**
     # `panels_neu`（10-16 起由 `YuriQuant RebuildPanels` 06:00 任务月频维护；此前
     # 覆盖长期冻结在 2026-09-01），预测日所在月初**可能**超出覆盖——若只传
@@ -2330,7 +2330,7 @@ def main() -> None:
                     help="训练标签掩掉买不进的样本（T+1 成交口径可交易掩码，"
                          "P0 §六 P1-a 治本项）；默认关闭 = 现行口径。"
                          "定版预设 dingban 会打开（定版臂跑法带此开关）")
-    ap.add_argument("--market-features", action="store_true",
+    ap.add_argument("--market-features", dest="market_features", action="store_true",
                     help="市场状态特征臂（批次 12② 国金19 转译）：上证指数 + 国证A指"
                          "点位派生的日级广播特征旁路并入 GBDT 特征集"
                          "（不过 select 漏斗、不做截面 zscore）。"

@@ -245,7 +245,7 @@ class TransactionCosts:
         return commission + stamp + slip
 
 
-class EtfCosts(TransactionCosts):
+class ETFCosts(TransactionCosts):
     """ETF 场内交易成本：免印花税、佣金按场内基金口径（更低且最低档 0.1 元）、滑点同股票。
 
     与股票档（含印花税千 1）不同：ETF 买卖免印花税，且佣金费率与最低门槛更低。

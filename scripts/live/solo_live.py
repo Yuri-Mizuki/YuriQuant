@@ -11,7 +11,7 @@
 可交易 TopN）。而 ``yqcore-focus-k8`` 的定义是
 ``SectorCappedBufferedTopKLongOnly``（参数取登记表 ``yqcore-focus-k8``）**+ 整手 100 股**
 —— 两者都不在出榜链里（2026-11-10 复核：见
-``reports/yq_core/README.md`` §未做项）。
+``reports/yqcore/README.md`` §未做项）。
 
 本脚本把**回测用的同一个策略类**接到出榜链的排名上：不另写一套选股逻辑，
 所以「回测口径」与「今日持仓」走同一条代码路径。
@@ -36,11 +36,11 @@
 
 用法::
 
-    python -m scripts.evaluation.solo_live --date 20261102 \
+    python -m scripts.live.solo_live --date 20261102 \
         --ranking reports/alla_daily_solo/ranking_20261102.csv \
         --capital 100000
 
-产物落 ``reports/yq_core/live/``：``holdings_<ds>.csv``（含股数/金额）、
+产物落 ``reports/yqcore/live/``：``holdings_<ds>.csv``（含股数/金额）、
 ``orders_<ds>.csv``（仅「买什么、几股、限价参考」）。
 """
 from __future__ import annotations
@@ -58,7 +58,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from config import Config  # noqa: E402
-from strategy.examples import SectorCappedBufferedTopKLongOnly  # noqa: E402
+from strategy.cross_section import SectorCappedBufferedTopKLongOnly  # noqa: E402
 from strategy.registry import get_tier  # noqa: E402
 
 #: solo 档参数**真源**：``config/baselines.yaml`` 的 ``yqcore-focus-k8.execution``
@@ -66,7 +66,7 @@ from strategy.registry import get_tier  # noqa: E402
 #: max_per_sector —— 2026-11-12 消双真源，改口径只改登记表。
 _SOLO = get_tier("yqcore-focus-k8").params
 
-LIVE_DIR = ROOT / "reports" / "yq_core" / "live"
+LIVE_DIR = ROOT / "reports" / "yqcore" / "live"
 
 
 # ---------------------------------------------------------------------------
@@ -189,10 +189,31 @@ def load_prev_holdings(live_dir: Path, before: pd.Timestamp) -> tuple[set, str]:
 
 
 # ---------------------------------------------------------------------------
+def _latest_period(out_dir: Path) -> str:
+    """当前纸面账户的信号日 = ``live/`` 里最新一期 ``holdings_<ds>.csv``。"""
+    ds = [p.stem.split("_")[-1] for p in out_dir.glob("holdings_*.csv")]
+    ds = [s for s in ds if s.isdigit() and len(s) == 8]
+    if not ds:
+        raise SystemExit(f"{out_dir} 里没有 holdings_*.csv；先开立一期账户或显式传 --date")
+    return max(ds)
+
+
+def _ranking_for(date: str) -> Path:
+    """按信号日找 solo 链出榜产物（``reports/alla_daily_solo*/ranking_<ds>.csv``）。"""
+    hit = [d / f"ranking_{date}.csv"
+           for d in sorted((ROOT / "reports").glob("alla_daily_solo*"))
+           if (d / f"ranking_{date}.csv").exists()]
+    if not hit:
+        raise SystemExit(f"找不到 solo 链 ranking_{date}.csv；先跑出榜或显式传 --ranking")
+    return max(hit, key=lambda p: p.stat().st_mtime)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="yqcore-focus-k8 生产持仓生成器")
-    ap.add_argument("--ranking", required=True, help="出的榜 ranking_<ds>.csv")
-    ap.add_argument("--date", required=True, help="信号日 YYYYMMDD")
+    ap.add_argument("--ranking", default=None,
+                    help="出的榜 ranking_<ds>.csv（缺省=按信号日在 solo 链产物里找）")
+    ap.add_argument("--date", default=None,
+                    help="信号日 YYYYMMDD（缺省=当前账户最新一期，即日更只重估不换仓）")
     ap.add_argument("--capital", type=float, default=100000.0, help="资金（元）")
     ap.add_argument("--k", type=int, default=_SOLO["k"],
                     help=f"目标只数（缺省 = 登记表 {_SOLO['k']}）")
@@ -210,16 +231,19 @@ def main() -> None:
                     help="成交日（缺省 = 信号日的下一个交易日，T+1 开盘）")
     ap.add_argument("--mark-date", default=None,
                     help="估值日（缺省 = 缓存最新交易日）：填了才算浮盈")
-    ap.add_argument("--out-dir", default=None, help="产物目录（缺省 reports/yq_core/live）")
+    ap.add_argument("--out-dir", default=None, help="产物目录（缺省 reports/yqcore/live）")
     ap.add_argument("--no-refresh-tradable", action="store_true",
                     help="沿用 ranking.csv 的 tradable 列（默认改为信号日实时重算）")
     args = ap.parse_args()
 
-    date = pd.Timestamp(args.date)
     out_dir = Path(args.out_dir) if args.out_dir else LIVE_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
+    date_s = args.date or _latest_period(out_dir)
+    rank_p = Path(args.ranking) if args.ranking else _ranking_for(date_s)
+    date = pd.Timestamp(date_s)
+    print(f"信号日 {date_s} · 榜单 {rank_p}")
 
-    ranking = load_ranking(args.ranking)
+    ranking = load_ranking(rank_p)
     traded = {"refreshed": False}
     if not args.no_refresh_tradable:
         new_ok = refresh_tradable(ranking, date)

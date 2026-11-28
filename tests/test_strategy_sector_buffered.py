@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from strategy.examples import (
+from strategy.cross_section import (
     BufferedTopKLongOnly,
     SectorCappedBufferedTopKLongOnly,
     SectorCappedTopKLongOnly,

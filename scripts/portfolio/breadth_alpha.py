@@ -1,6 +1,6 @@
 """广度档的真超额：换掉「上证指数」这个虚高基准（2026-11-25）。
 
-`reports/yq_core/README.md` 对外报的超额是相对**上证指数**（`Config.benchmarks()["all_a"]`
+`reports/yqcore/README.md` 对外报的超额是相对**上证指数**（`Config.benchmarks()["all_a"]`
 = 000001.SH，2019-2026 年化 6.54%）。这个基准同时错在两个方向：
 
 - 上证是**价格指数**（不含股息），而三档净值是复权口径 ⇒ 基准被低估约 2%/年；
@@ -45,7 +45,7 @@ from data.cache_helpers import load_index_returns  # noqa: E402
 from scripts.evaluation import caliber as cal  # noqa: E402
 
 OUT = ROOT / "reports" / "breadth_alpha"
-NAV_CSV = ROOT / "reports" / "yq_core" / "nav.csv"
+NAV_CSV = ROOT / "reports" / "yqcore" / "nav.csv"
 TIER = "yqcore-breadth"
 LO, HI = "2019-01-02", "2026-09-07"
 COST_SIDE = 0.00135  # 与生产档一致的 13.5bp 单边

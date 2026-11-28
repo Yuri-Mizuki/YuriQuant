@@ -1,6 +1,6 @@
 # scripts 入口索引
 
-> 自动生成（137 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
+> 自动生成（124 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
 
 约定：`python -m scripts.<目录>.<文件名>` 运行；`scripts/archive/` 已于 2026-11-18 整体下线（活代码已上移，其余删除）；实验结论查 `reports/README.md` §一「结论速查」，产物落盘规则见其 §1.6。
 
@@ -62,13 +62,10 @@
 
 | 脚本 | 说明 |
 |---|---|
-| `evaluation/buffer_arm_920.py` | 批次 1.4：定版信号（h1020）的 buffer(20/30) 臂 vs naive top20。 |
 | `evaluation/caliber.py` | 统一评估口径 —— 全项目**唯一真源**（2026-10-13 建立）。 |
-| `evaluation/cheap_lever_revalidate_920.py` | cheap_lever 胜者的 920 定版信号复验（好机器批次 11，2026-10-17）。 |
 | `evaluation/fundamental_blend.py` | E3 基本面慢信号 ⊕ 快信号双层融合（信达式分域建模 + 预测层 λ 加权）。 |
 | `evaluation/horizon_mix.py` | E1'' horizon 混合消融：把慢 horizon OOS 预测混入 ens_h1h5 的对照实验。 |
-| `evaluation/solo_live.py` | yqcore-focus-k8 生产持仓生成器（2026-11-10 建立）。 |
-| `evaluation/yq_core_report.py` | `yqcore` 族（YQ 核心）产品线报数脚本 —— 三档的统一口径对照 + 净值曲线。 |
+| `evaluation/signal_ensemble.py` | 批次 1.4：定版信号（h1020）的 buffer(20/30) 臂 vs naive top20。 |
 
 ## factors
 
@@ -84,6 +81,7 @@
 | `factors/build_top10_factors.py` | 「中国因子十强」复现与统一评估（JKP 口径榜单，2026-11-02） |
 | `factors/dup_audit.py` | 全库冗余审计：一次性算清 965 个因子的两两截面相关，并把结论写回 registry。 |
 | `factors/dup_precheck.py` | **登记前**冗余预检：这批因子该不该进库，先看一眼它最像谁。 |
+| `factors/extend_factor_library.py` | 因子库数据延长 —— 面板刷新到数据源最新交易日 |
 | `factors/factor_board_data.py` | 因子看板数据层：为因子库里每个因子算「分位组合净值 + IC 序列 + 行业 IC」。 |
 | `factors/factor_library.py` | 因子库 CLI |
 | `factors/formula_extract.py` | 从 factor/ 源码反解析因子的**可读公式**，供 registry ``formula`` 列与看板展示。 |
@@ -105,7 +103,6 @@
 
 | 脚本 | 说明 |
 |---|---|
-| `ingest/extend_factor_library.py` | 因子库数据延长 —— 面板刷新到数据源最新交易日 |
 | `ingest/fetch_minute_all.py` | 全 A 分钟数据拉取（5 分钟 / 1 分钟） |
 | `ingest/fetch_minute_gap.py` | 补齐 HS300 动态池（PIT 成分）缺失的分钟数据 |
 | `ingest/fetch_status_batched.py` | 分段拉取全A历史状态表（涨跌停/停牌/ST/除权标记）——增量断点续拉版。 |
@@ -119,6 +116,7 @@
 |---|---|
 | `live/inc_pure_live.py` | `inc_pure` 实盘出单器：董监高主动增持 → T+1 开盘集合竞价买入，持 20 个交易日 |
 | `live/show_holdings.py` | yqcore-focus-k8 持仓查询（只读，随时可跑） |
+| `live/solo_live.py` | yqcore-focus-k8 生产持仓生成器（2026-11-10 建立）。 |
 | `live/yqcore.py` | yqcore-focus-k8 生产入口：出榜 / 看持仓，两个独立子命令 |
 
 ## model_train
@@ -150,15 +148,16 @@
 | `portfolio/etf_contest5_eval.py` | ETF 轮动 · 档位评测（80 个滚动 2 月窗口，口径统一 T+1 open） |
 | `portfolio/etf_contest_spec.py` | ETF 轮动定版参数（单一真源，2026-10-27 锁定 / 2026-11-19 去比赛化） |
 | `portfolio/etf_pool_monitor.py` | 池内环境监测：策略「机制条件」是否还成立的唯一事前指标（2026-10-30）。 |
+| `portfolio/etf_rotation_engine.py` | ETF 轮动回测引擎（数据装载 / 面板 / 回测 / 出场调度） |
 | `portfolio/etf_rotation_panels.py` | ETF 轮动扩展面板（生产组件） |
-| `portfolio/etf_rotation_probe.py` | ETF 轮动回测引擎（数据装载 / 面板 / 回测 / 出场调度） |
-| `portfolio/industry_neff_probe.py` | 31 个申万一级的「有效独立方向数」诊断（P0-1） |
 | `portfolio/industry_rotation.py` | 行业池轮动线（独立实验线，不与 ETF 三锋混跑）。 |
 | `portfolio/k8_buffer_scan.py` | k8 缓冲带 `exit_mult` 在**生产口径 + 21 相位**下的复核（2026-11-25）。 |
 | `portfolio/microcap_ref.py` | 微盘对照臂：把「小盘 beta」与「模型 alpha」分开（2026-11-25 建）。 |
 | `portfolio/multi_period_backtest.py` | 多期组合执行回测脚本（P3，2026-08-20） |
 | `portfolio/report_replica.py` | 研报复现线（国泰海通 2026-10-29《七维共振》）· 只做可行的部分。 |
+| `portfolio/style_attribution.py` | yqcore 三档 Barra 风格归因（TODO P1 ⑬，2026-11-25 建）。 |
 | `portfolio/style_exposure_check.py` | 定版持仓的 Barra 风格暴露体检（2026-11-25 建）。 |
+| `portfolio/topping_overlay.py` | 「过热降仓」overlay 的落地实现（2026-11-26 建）。 |
 
 ## reporting
 
@@ -178,6 +177,7 @@
 | `reporting/rolling_grid_report.py` | 全A滚动训练实验报告生成器：收益曲线 + 分年绩效 + 维度对比（自包含 HTML）。 |
 | `reporting/strategy_home.py` | 策略首页（历史回测详情）+ 模拟持仓页 |
 | `reporting/yqcore_dashboard.py` | `yqcore` 定版策略前端页面（自包含 HTML，零后端）——**历史回测**与**模拟交易**分两页。 |
+| `reporting/yqcore_report.py` | `yqcore` 族（YQ 核心）产品线报数脚本 —— 三档的统一口径对照 + 净值曲线。 |
 
 ## textmining
 
@@ -191,17 +191,4 @@
 
 | 脚本 | 说明 |
 |---|---|
-| `timing/downfreq_realize_probe.py` | 降频兑现探针（纯择时线第六篇，reports/downfreq_realize_probe/）。 |
-| `timing/frontier_timing_probe.py` | 择时前沿三源探针（纯择时线，reports/frontier_timing_probe/）。 |
-| `timing/futures_basis_probe.py` | 股指期货基差方向预测探针（纯择时线第八篇，reports/futures_basis_probe/）。 |
-| `timing/hf_minagg_probe.py` | 华福 1114 高频聚合特征探针（纯择时线，reports/hf_minagg_probe/）。 |
-| `timing/hf_vol_timing_probe.py` | 华福量价择时探针（纯择时线第四篇，reports/hf_vol_timing_probe/）。 |
-| `timing/index_rebalance_flow_probe.py` | 指数调样 + ETF 申赎流方向预测探针（纯择时线第九篇，reports/index_rebalance_flow_probe/）。 |
-| `timing/legs_combo_probe.py` | 三腿兑现与组合探针（纯择时线第五篇，reports/legs_combo_probe/）。 |
-| `timing/multisrc_timing_probe.py` | 多源日频择时信号合成探针（纯择时线主攻，reports/multisrc_timing_probe/）。 |
-| `timing/rev_shell_probe.py` | 周频均值回归壳稳健性探针（纯择时线缝合清单③，reports/rev_shell_probe/）。 |
-| `timing/revshell_stitch_probe.py` | rev_shell 组合层缝合评估（纯择时线，reports/revshell_stitch_probe/）。 |
-| `timing/shell.py` | 纯择时研究线共享件：调仓壳 + 指数日K装载（2026-11-21 自 sws_regime_probe 抽取）。 |
-| `timing/sws_regime_probe.py` | 申万 0922 择时研报门槛探针（纯择时研究线首篇，reports/sws_timing_probe/）。 |
 | `timing/valuation_position_rule.py` | 估值定仓位规则（个人投资用）：沪深300 估值/风险状态 → 目标仓位。 |
-| `timing/vr_realize_probe.py` | vr 量能腿预注册兑现探针（纯择时线第七篇，reports/vr_realize_probe/）。 |

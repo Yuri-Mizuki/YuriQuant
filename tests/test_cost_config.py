@@ -61,7 +61,7 @@ def test_config_costs_accessor_matches_yaml(raw_settings):
 def test_engine_default_costs_match_config():
     """引擎未显式传 costs 时的缺省费率 == 配置里的唯一真源。"""
     from backtest import VectorBacktest
-    from strategy.examples import build_strategy
+    from strategy.cross_section import build_strategy
 
     bt = VectorBacktest(strategy=build_strategy("topk_lo", 5), rebalance_freq="W")
     cfg = Config.get()["costs"]
@@ -74,7 +74,7 @@ def test_engine_default_costs_match_config():
 def test_engine_default_short_costs_match_config():
     """空头腿成本同样读 costs 段（借券费/保证金比例）。"""
     from backtest import VectorBacktest
-    from strategy.examples import build_strategy
+    from strategy.cross_section import build_strategy
 
     bt = VectorBacktest(strategy=build_strategy("topk_lo", 5), rebalance_freq="W")
     cfg = Config.get()["costs"]
@@ -89,7 +89,7 @@ def test_production_pipeline_and_engine_agree():
     """
     from backtest import VectorBacktest
     from backtest.costs import default_costs
-    from strategy.examples import build_strategy
+    from strategy.cross_section import build_strategy
 
     bt = VectorBacktest(strategy=build_strategy("topk_lo", 5), rebalance_freq="W")
     prod = default_costs()

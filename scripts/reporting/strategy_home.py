@@ -5,8 +5,7 @@
 ``reports/strategies/index.html``
     策略首页：每条策略一张卡片（名称 / 规则一句话 / 净值火花线 / 年化·Sharpe·MDD），
     **点击只进该策略的历史回测详情页**；同时给因子看板入口。
-``reports/strategies/etf_monthly.html``（ETF 月频稳健，默认档）
-``reports/strategies/etf_balanced.html``（ETF 均衡轮动，中间档）
+``reports/strategies/etf_monthly.html``（ETF 多资产轮动，Top3 默认档；周频档已下线）
     详情页四段：
       ① 关键指标卡（年化 / Sharpe / MDD / Calmar / 波动 / 换手 / 调仓次数）
       ② 历史回测：策略 vs 沪深300 净值 + 回撤、分年度收益、2 月窗口收益分布
@@ -25,8 +24,8 @@
     本模块只加页首标题与共享顶栏。
 
 ``reports/strategies/live.html``（模拟持仓首页）
-    只列**已开立纸面账户**的策略（真源 ``LIVE_KEYS``，当前仅 K8 定版）：
-    信号日 / 持仓只数 / 期间收益 / 估值日，点开 ``live_<策略键>.html``。
+    只列**已开立纸面账户**的策略（真源 ``LIVE_KEYS``：K8 定版 / ETF 月频 Top3 /
+    事件驱动）：信号日 / 持仓只数 / 期间收益 / 估值日，点开 ``live_<策略键>.html``。
     没有账户的档（K15 / 广度）不上这一页 —— 不给没有账户的档编持仓。
 
 口径
@@ -38,7 +37,7 @@ README 与卡片注记里，两者不可混。
 
 ETF 的持仓历史直接取自同一遍回测的权重快照，不另存 CSV —— 持仓与曲线同源，
 不会出现「页面持仓与回测权重不一致」。股票线的模拟持仓读生产账户
-（``reports/yq_core/live/holdings_<信号日>.csv``），与回测口径分开标注。
+（``reports/yqcore/live/holdings_<信号日>.csv``），与回测口径分开标注。
 
 用法::
 
@@ -60,23 +59,25 @@ import pandas as pd
 from backtest import calendar as CAL
 from backtest.engine import build_execution_split
 from backtest.metrics import drawdown_series
+from config import Config
 from data.cache import DataCache
 from data.datasource import create_datasource
 from research.html_report import CHROME_CSS, page, site_nav
 from scripts.portfolio.etf_champ_signals import (
     CASH_CODES,
     PROFILES,
+    def_parts,
+    defense_level,
     expand_defense,
     next_rebalance,
     sleeve_target,
 )
 from scripts.portfolio.etf_contest5_eval import two_month_windows, yearly
 from scripts.portfolio.etf_rotation_panels import (
-    build_defense,
     build_extra_panels,
     level_from_returns,
 )
-from scripts.portfolio.etf_rotation_probe import (
+from scripts.portfolio.etf_rotation_engine import (
     WARMUP_BEGIN,
     build_panels,
     load_bundle,
@@ -88,7 +89,7 @@ from strategy.catalog import CATALOG, cards
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "reports" / "strategies"
-YQCORE = ROOT / "reports" / "yq_core"
+YQCORE = ROOT / "reports" / "yqcore"
 ECHARTS_SRC = "../docs/design/_shared/js/echarts.min.js"
 #: 股票线详情页的 echarts 用外链脚本（与 ETF 详情页一致），不把 1MB 库塞进每页
 ECHARTS_TAG = f'<script src="{ECHARTS_SRC}"></script>'
@@ -100,18 +101,16 @@ ANNUAL = 252
 #: （一句话规则 + 对账用的数字），改策略参数或新增档位不用碰本表。
 PROFILE_META = {
     "etf_monthly": {
-        "badge": "默认档",
-        "desc": "每月首个交易日 · Top5 · 12-1 动量 · 逆波动加权 + 12% 波动目标",
-        "evidence": ("月内五相位均值 <b>10.65% / Sharpe 0.94 / MDD 15.97%</b>"
-                     "（Calmar 0.67）；k=1 单相位 13.08% / 1.13 / 13.97%。"
-                     "方案与判据见 <code>reports/etf_contest5/README.md</code> §五、§14"),
-    },
-    "etf_balanced": {
-        "badge": "中间档",
-        "desc": "每周首个交易日 · Top5 · 12-1 动量 · ERC 等风险贡献",
-        "evidence": ("5 相位均值 <b>13.33% / Sharpe 0.64 / MDD 29.89%</b>"
-                     "（Calmar 0.45）；k=1 单相位 13.23% / 0.64 / 25.54%。"
-                     "权重规则 2026-11-19 由 HRP 改 ERC，见 §14.11"),
+        "badge": "默认档 · Top3",
+        "desc": ("每月首个交易日 · Top3 · 12-1 动量 · 同主题≤1 只 · 逆波动加权 + 12% 波动目标 · "
+                 "债金防御腿（金跌破 200 日线转纯债）"),
+        "evidence": ("月内五相位均值 <b>12.79% / Sharpe 1.12 / MDD 14.20%</b>"
+                     "（2020-01-02~2026-11-27，T+1 开盘；此前无同主题上限为 "
+                     "12.12%/1.04/15.22%，固定债金 50/50 时为 11.22%/0.92/21.83%）。"
+                     "2026-11-28 两项采纳：① 防御腿黄金趋势过滤（金在 200 日线上 50/50、"
+                     "跌破转纯债）；② 持仓同主题≤1 只（有色期货与有色金属这类同标的双持）。"
+                     "相关性去重阈值保持 0.90——降到 0.75/0.70 持仓不变、收益反降，非单调。"
+                     "证据见 <code>reports/etf_pool/README.md</code> §4/§5"),
     },
 }
 PROFILE_KEY = {k: e.profile for k, e in CATALOG.items() if e.kind == "etf"}
@@ -120,11 +119,10 @@ ETF_KEYS = tuple(e.key for e in sorted(CATALOG.values(), key=lambda x: x.order)
 #: 股票线三档：回测正文由 ``yqcore_dashboard`` 渲染（同一份产物不在两处各画一遍）
 ALPHA_KEYS = tuple(e.key for e in sorted(CATALOG.values(), key=lambda x: x.order)
                    if e.kind == "alpha")
-#: 已开立纸面模拟账户的策略。生产出单只跑 K8 定版（``--preset dingban``），
-#: 其余档没有账户，因此不上「模拟持仓」页 —— 不要给它们编持仓。
-LIVE_KEYS = ("yqcore-focus-k8",)
+#: 已开立纸面模拟账户的策略：K8 定版 + ETF 月频 Top3 + 事件驱动。
+LIVE_KEYS = ("yqcore-focus-k8", "etf_monthly", "inc_pure")
 
-#: 股票线三档的一句话文案；**数字不写在这里**，一律读 ``reports/yq_core`` 的产物。
+#: 股票线三档的一句话文案；**数字不写在这里**，一律读 ``reports/yqcore`` 的产物。
 ALPHA_META = {
     "yqcore-focus-k8": ("定版 k=8",
                         "全 A 多因子 TopK8 · buffer 换手控制 · 行业去重"),
@@ -196,12 +194,12 @@ def load_env() -> dict:
     """装载 ETF 面板（与 ``etf_contest5_eval`` 同源）。"""
     cache = DataCache(create_datasource())
     bundle = load_bundle(cache, WARMUP_BEGIN, None)
-    _uni, close, amount, _bench = bundle
+    uni, close, amount, _bench = bundle
     raw = cache.read_daily("etf")
     rc = raw["close"].unstack("code").reindex(index=close.index, columns=close.columns)
     ro = raw["open"].unstack("code").reindex(index=close.index, columns=close.columns)
     open_adj = (ro * (close / rc)).astype(np.float32)
-    panels = build_extra_panels(close, build_panels(close, amount), rc)
+    panels = build_extra_panels(close, build_panels(close, amount, uni.load_list_day()), rc)
     mfs = CAL.month_firsts(close.index)
     return {"bundle": bundle, "close": close, "panels": panels,
             "open_adj": open_adj, "mfs": mfs}
@@ -216,7 +214,7 @@ def run_profile(env: dict, key: str) -> tuple[dict, dict]:
     spec = dict(PROFILES[PROFILE_KEY[key]])
     ex = None
     if spec.get("defense"):
-        ex = pd.DataFrame({"DEF": level_from_returns(build_defense(env["close"])["mix"])})
+        ex = pd.DataFrame({"DEF": level_from_returns(defense_level(env["close"]))})
     cl = env["close"].join(ex) if ex is not None else env["close"]
     od = env["open_adj"].join(ex) if ex is not None else env["open_adj"]
     r0 = run_variant(env["bundle"], env["panels"], spec, BEGIN, None, extra_close=ex)
@@ -231,9 +229,11 @@ def _r(v, nd: int = 6):
         else round(float(v), nd)
 
 
-def _snapshot(w: pd.Series, uni) -> dict:
+def _snapshot(w: pd.Series, uni, close: pd.DataFrame | None = None,
+              date: pd.Timestamp | None = None) -> dict:
     """一条调仓快照 → 可展示的持仓行（DEF 展开成两只真实 ETF，现金单独留一行）。"""
-    tw = expand_defense(w)
+    parts = def_parts(close, date) if close is not None and date is not None else None
+    tw = expand_defense(w, parts)
     rows, cash = [], 1.0
     for c, v in tw.items():
         rows.append({"code": c, "name": uni.label(c), "category": uni.category(c),
@@ -275,7 +275,7 @@ def build_etf_payload(env: dict, key: str) -> dict:
         nxt = rb[i + 1] if i + 1 < len(rb) else eq.index[-1]
         ret = float(eq_at.iloc[i + 1] / eq_at.iloc[i] - 1.0) if i + 1 < len(eq_at) \
             else float(eq.loc[nxt] / eq_at.iloc[i] - 1.0)
-        snap = _snapshot(w.loc[d], uni)
+        snap = _snapshot(w.loc[d], uni, env["close"], d)
         top = sorted(snap["rows"], key=lambda r: -r["weight"])[:3]
         top_txt = " · ".join(f"{x['name']} {x['weight'] * 100:.1f}%" for x in top
                              if x["code"] != "CASH")
@@ -287,7 +287,7 @@ def build_etf_payload(env: dict, key: str) -> dict:
             "ret": _r(ret),
             "top": top_txt,
         })
-    cur = _snapshot(w.loc[rb[-1]], uni)
+    cur = _snapshot(w.loc[rb[-1]], uni, env["close"], rb[-1])
 
     # 最新一个调仓日的目标权重：引擎不允许在最后一根 bar 建仓，回测的最后一个
     # 调仓快照会停在上一期（monthly 是 10 月）。这里走生产同一条路径
@@ -296,7 +296,7 @@ def build_etf_payload(env: dict, key: str) -> dict:
     try:
         target, asof = sleeve_target(env["bundle"], env["panels"], env["close"],
                                       spec, sig_date)
-        cur = _snapshot(target, uni)
+        cur = _snapshot(target, uni, env["close"], asof)
         hold_asof = asof.strftime("%Y-%m-%d")
     except Exception:                                       # noqa: BLE001
         hold_asof = rb[-1].strftime("%Y-%m-%d")
@@ -507,7 +507,6 @@ def render_detail(p: dict) -> str:
       <span class="tag">{p['freq']}调仓</span>
       <span class="tag">加权 {p['weighting']}</span>
       <span class="tag">{p['start']} ~ {p['end']}</span>
-      <span class="tag warn">口径：{p['caliber']}</span>
     </div>
   </div>
 
@@ -520,8 +519,7 @@ def render_detail(p: dict) -> str:
   <div class="sect">
     <h2>历史回测 · 净值与回撤</h2>
     <div id="c_nav" class="chart" style="height:420px"></div>
-    <div class="note">策略净值（左轴，对数）对沪深300（左轴）；下方为回撤。
-      成本与成交口径见页首注记，曲线为单相位 k=1。</div>
+    <div class="note">策略净值 vs 沪深300；下方为回撤。</div>
   </div>
 
   <div class="sect">
@@ -674,7 +672,6 @@ def render_event_detail(p: dict) -> str:
       <span class="tag">持有 {p['hold_days']} 个交易日</span>
       <span class="tag">事件 {p['n_events']:,} 条</span>
       <span class="tag">{p['start']} ~ {p['end']}</span>
-      <span class="tag warn">口径：{p['caliber']}</span>
     </div>
   </div>
 
@@ -687,14 +684,13 @@ def render_event_detail(p: dict) -> str:
   <div class="sect">
     <h2>历史回测 · 净值与回撤</h2>
     <div id="c_nav" class="chart" style="height:420px"></div>
-    <div class="note">策略逐日等权持有全部在窗股票，无事件日空仓（收益记 0）；
-      基准为持仓股当日所在市值组的等权收益。下方为回撤。</div>
+    <div class="note">策略净值 vs 市值匹配基准；下方为回撤。</div>
   </div>
 
   <div class="sect">
     <h2>分年度收益</h2>
     <div id="c_year" class="chart" style="height:280px"></div>
-    <div class="note">分年超额为正 <b>{k['yr_pos']}</b> 年（见页首判据与证据注记）。</div>
+    <div class="note">分年超额为正 <b>{k['yr_pos']}</b> 年。</div>
   </div>
 
   <div class="sect">
@@ -810,26 +806,205 @@ def render_alpha_detail(p: dict) -> str:
 # 模拟持仓（独立首页 + 单策略详情）
 # ---------------------------------------------------------------------------
 def build_live_payload(key: str) -> dict:
-    """纸面账户当期持仓（K 线只取前 12 只大仓位，页面不至于过大）。"""
+    """纸面账户当期持仓。股票线走 yqcore 产物；ETF / 事件驱动各读自己的账户文件。"""
+    if key == "etf_monthly":
+        return _build_etf_live()
+    if key == "inc_pure":
+        return _build_event_live()
     return yd.build_live_payload(YQCORE, YQCORE / "live", tier=key, kline_max=12)
+
+
+# ---------------------------------------------------------------------------
+# ETF / 事件驱动纸面账户（2026-11-28）
+# ---------------------------------------------------------------------------
+ETF_LIVE = ROOT / "reports" / "etf_champ" / "live"
+EVENT_LIVE = ROOT / "reports" / "inc_pure_live"
+
+
+def _cache_path(name: str) -> Path:
+    return Path(str(Config.cache()["root"])) / name
+
+
+def _latest_holdings(folder: Path) -> tuple[pd.DataFrame, dict, str]:
+    ps = sorted(folder.glob("holdings_*.csv"))
+    if not ps:
+        raise SystemExit(f"没有已开立的纸面账户：{folder}/holdings_*.csv")
+    p = ps[-1]
+    tag = p.stem.rsplit("_", 1)[-1]
+    df = pd.read_csv(p, dtype={"code": str}, index_col="code")
+    meta = json.loads((folder / f"meta_{tag}.json").read_text(encoding="utf-8"))
+    return df, meta, tag
+
+
+def _closes(name: str, codes: list[str], date_col: str = "close") -> pd.DataFrame:
+    d = pd.read_parquet(_cache_path(name), columns=[date_col])
+    d = d[d.index.get_level_values("code").isin(codes)]
+    return d[date_col].unstack("code").sort_index()
+
+
+def _build_etf_live() -> dict:
+    """ETF 月频 Top3：signals.csv 落成的纸面持仓，按 ETF 最新收盘重估。"""
+    df, meta, _tag = _latest_holdings(ETF_LIVE)
+    codes = list(df.index)
+    close = _closes("daily_etf.parquet", codes)
+    latest = close.index[-1]
+    last = close.ffill().loc[latest].reindex(codes)
+    rows = []
+    for code, r in df.iterrows():
+        px = float(last.get(code, np.nan))
+        cost_px = float(r["open_exec"])
+        ret = px / cost_px - 1.0 if cost_px and np.isfinite(px) else None
+        cost = float(r["cost"])
+        rows.append({
+            "code": code, "name": r.get("name", ""),
+            "shares": int(r["shares"]), "cost_px": cost_px,
+            "last_px": None if not np.isfinite(px) else px,
+            "ret": ret, "mv": None if not np.isfinite(px) else int(r["shares"]) * px,
+            "pnl": None if ret is None else cost * ret,
+            "cost": cost, "weight": float(r.get("weight", 0.0)),
+        })
+    mv = float(sum(x["mv"] for x in rows if x["mv"] is not None))
+    cost = float(sum(x["cost"] for x in rows))
+    pnl = float(sum(x["pnl"] for x in rows if x["pnl"] is not None))
+    cap = float(meta.get("capital") or 0.0)
+    snap = pd.Timestamp(meta["mark_date"]) if meta.get("mark_date") else None
+    computed = None
+    if snap is not None and cost:
+        avail = close.index[close.index <= snap]
+        if len(avail):
+            row = close.ffill().loc[avail[-1]].reindex(codes)
+            v = [float(df.loc[c, "shares"]) * float(row.get(c, np.nan)) for c in codes]
+            if not any(np.isnan(v)):
+                computed = sum(v) / cost - 1.0
+    claimed = meta.get("portfolio_ret")
+    # 持仓期内逐日组合净值（持仓市值 / 成本，不含现金），供页面画区间曲线
+    per = {"dates": [], "port": []}
+    if meta.get("exec_date") and cost > 0:
+        sub = close.ffill().loc[str(meta["exec_date"]):latest].reindex(columns=codes)
+        sh = df["shares"].astype(float).reindex(codes)
+        if len(sub):
+            nav_s = sub.mul(sh, axis=1).sum(axis=1) / cost - 1.0
+            per = {"dates": [d.strftime("%Y-%m-%d") for d in nav_s.index],
+                   "port": [None if not np.isfinite(v) else float(v) for v in nav_s]}
+    return {
+        "kind": "etf", "tier": CATALOG["etf_monthly"].label,
+        "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "period": per,
+        "hold": {
+            "signal_date": meta.get("signal_date"), "exec_date": meta.get("exec_date"),
+            "latest_date": latest.strftime("%Y-%m-%d"), "k": meta.get("top_k", 3),
+            "rows": rows,
+            "totals": {"mv": mv, "cost": cost, "pnl": pnl,
+                       "ret": (mv / cost - 1.0) if cost else 0.0,
+                       "cash": cap - cost, "invest": (cost / cap) if cap else 0.0},
+        },
+        "check": {"ok": (computed is not None and claimed is not None
+                         and abs(computed - float(claimed)) <= 1e-4),
+                  "computed": computed, "claimed": claimed},
+    }
+
+
+def _build_event_live() -> dict:
+    """事件驱动纸面账户：inc_pure_live 的 state.json，按个股最新收盘重估。"""
+    p = EVENT_LIVE / "state.json"
+    if not p.exists():
+        raise SystemExit("没有事件驱动纸面账户（先跑 inc_pure_live signal --commit）")
+    st = json.loads(p.read_text(encoding="utf-8"))
+    pos = st.get("positions") or []
+    codes = [x["code"] for x in pos]
+    close = _closes("daily_all_a.parquet", codes) if codes else pd.DataFrame()
+    latest = close.index[-1] if len(close) else pd.Timestamp(datetime.now().date())
+    last = close.ffill().loc[latest].reindex(codes) if len(close) else pd.Series(dtype=float)
+    rows = []
+    for x in pos:
+        px = float(last.get(x["code"], np.nan))
+        cost_px = float(x["price"])
+        ret = px / cost_px - 1.0 if cost_px and np.isfinite(px) else None
+        cost = float(x["shares"]) * cost_px
+        rows.append({
+            "code": x["code"], "name": x.get("name", ""),
+            "shares": int(x["shares"]), "cost_px": cost_px,
+            "last_px": None if not np.isfinite(px) else px,
+            "ret": ret, "mv": None if not np.isfinite(px) else int(x["shares"]) * px,
+            "pnl": None if ret is None else cost * ret,
+            "cost": cost, "buy_date": x.get("buy_date"),
+            "sell_date": x.get("sell_date"),
+        })
+    mv = float(sum(x["mv"] for x in rows if x["mv"] is not None))
+    cost = float(sum(x["cost"] for x in rows))
+    pnl = float(sum(x["pnl"] for x in rows if x["pnl"] is not None))
+    cap = float(st.get("capital") or 0.0)
+    cash = float(st.get("cash") or 0.0)
+    buys = [x.get("buy_date") for x in pos if x.get("buy_date")]
+    # 持仓期内逐日组合净值：只算已买入且未卖出的仓位，分母为这些仓位的成本
+    per = {"dates": [], "port": []}
+    if pos and len(close):
+        start = pd.Timestamp(min(buys)) if buys else latest
+        sub = close.ffill().loc[start:latest]
+        if len(sub):
+            val = pd.DataFrame(0.0, index=sub.index, columns=[x["code"] for x in pos])
+            den = pd.Series(0.0, index=sub.index)
+            for x in pos:
+                c = x["code"]
+                if c not in sub.columns:
+                    continue
+                bd = pd.Timestamp(x.get("buy_date") or start)
+                m = sub.index >= bd
+                if x.get("sell_date"):
+                    m &= sub.index <= pd.Timestamp(x["sell_date"])
+                val.loc[m, c] = sub[c].loc[m] * float(x["shares"])
+                den.loc[m] += float(x["shares"]) * float(x["price"])
+            nav_s = (val.sum(axis=1).div(den.where(den > 0)) - 1.0).dropna()
+            per = {"dates": [d.strftime("%Y-%m-%d") for d in nav_s.index],
+                   "port": [float(v) for v in nav_s]}
+    return {
+        "kind": "event", "tier": CATALOG["inc_pure"].label,
+        "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "period": per,
+        "hold": {
+            "signal_date": st.get("asof"),
+            "exec_date": min(buys) if buys else st.get("asof"),
+            "latest_date": latest.strftime("%Y-%m-%d"), "k": len(rows),
+            "rows": rows,
+            "totals": {"mv": mv, "cost": cost, "pnl": pnl,
+                       "ret": (mv / cost - 1.0) if cost else 0.0,
+                       "cash": cash, "invest": (mv / cap) if cap else 0.0},
+        },
+        "check": {"ok": True, "computed": None, "claimed": None},
+    }
 
 
 def _live_card(entry, p: dict) -> str:
     t = p["hold"]["totals"]
-    chk = "通过" if p["check"]["ok"] else "未通过"
+    chk = p["check"]
+    warn = "" if chk["ok"] else (
+        f"<div class='note'>⚠️ 重算不一致：{_fmt(chk['computed'], True, 3)} vs "
+        f"meta {_fmt(chk['claimed'], True, 3)}</div>")
+    if p.get("kind") == "event":
+        target = f"在持 {p['hold']['k']} 只"
+    elif p.get("kind") == "etf":
+        extra = len(p['hold']['rows']) - int(p['hold']['k'])
+        target = f"目标 {p['hold']['k']} 只" + (f" + 防御 {extra}" if extra > 0 else "")
+    else:
+        target = f"目标 {p['hold']['k']} 只"
+    #: 建仓成交日还没到（事件账户在信号日当晚就给出 T+1 计划单）⇒ 不编收益
+    pending = str(p['hold'].get("exec_date") or "") > str(p['hold'].get("latest_date") or "")
+    ret_v = "待成交" if pending else _fmt(t['ret'])
+    ret_c = "" if pending else _cls(t['ret'])
+    pnl_v = "—" if pending else f"{t['pnl']:,.0f} 元"
+    pnl_c = "" if pending else _cls(t['pnl'])
     return f"""
 <a class="card" href="live_{entry.key}.html">
   <div class="card-h"><h3>{entry.label}</h3><span class="tag">模拟持仓</span></div>
   <div class="desc">纸面账户 · 信号日 {p['hold']['signal_date']} · 成交 {p['hold']['exec_date']}
-    · T+1 开盘 · 目标 {p['hold']['k']} 只</div>
+    · T+1 开盘 · {target}</div>
   <div class="kpis">
     <span>持仓<b>{len(p['hold']['rows'])} 只</b></span>
-    <span>期间收益<b class="{_cls(t['ret'])}">{_fmt(t['ret'])}</b></span>
-    <span>浮动盈亏<b class="{_cls(t['pnl'])}">{t['pnl']:,.0f} 元</b></span>
+    <span>期间收益<b class="{ret_c}">{ret_v}</b></span>
+    <span>浮动盈亏<b class="{pnl_c}">{pnl_v}</b></span>
     <span>估值日<b>{p['hold']['latest_date']}</b></span>
   </div>
-  <div class="note">自检{chk}：股数×收盘重算 {_fmt(p['check']['computed'], True, 3)}
-    vs 落盘 meta {_fmt(p['check']['claimed'], True, 3)}</div>
+  {warn}
 </a>"""
 
 
@@ -838,28 +1013,181 @@ def render_live_home(payloads: dict[str, dict]) -> str:
                     if k in payloads)
     if not parts:
         parts = ("<div class='note'>当前没有已开立的模拟账户（缺 "
-                 "<code>reports/yq_core/live/holdings_*.csv</code>）。</div>")
+                 "<code>reports/yqcore/live</code> / <code>reports/etf_champ/live</code> / "
+                 "<code>reports/inc_pure_live/state.json</code>）。</div>")
     gen = datetime.now().strftime("%Y-%m-%d %H:%M")
     return f"""
 {_nav("live", gen)}
 <div class="wrap">
   <div class="hero">
     <h1>模拟持仓</h1>
-    <div class="sub">只列<b>已开立纸面账户</b>的策略，点开看当前持仓、持仓期表现与个股 K 线。
-      没有账户的档不出现在这里 —— 不给没有账户的档编持仓。</div>
+    <div class="sub">已开立纸面账户的策略，点开看当前持仓与持仓期表现。</div>
   </div>
   <div class="cards">{parts}</div>
-  <div class="note">账户来自生产出单链（<code>reports/yq_core/live/holdings_&lt;信号日&gt;.csv</code>）；
-    市值按股数 × 最新收盘重算，与回测净值是两套口径，不混用。</div>
 </div>
 """
 
 
 def render_live_detail(p: dict) -> str:
+    if p.get("kind") in ("etf", "event"):
+        return _render_other_live(p)
     return f"""
 {_nav("live", p["generated"])}
 {yd.render_live_body(p, with_nav=False, with_cross=False)}
 """
+
+
+def _render_other_live(p: dict) -> str:
+    """ETF / 事件驱动纸面账户：沿用股票线 live 页的视觉（子栏 / KPI 条 / 明细卡 / 区间曲线）。"""
+    h, t = p["hold"], p["hold"]["totals"]
+    is_etf = p["kind"] == "etf"
+    per = p.get("period") or {"dates": [], "port": []}
+    n_days = len(per.get("dates") or [])
+    n = len(h["rows"])
+    chk_ok = bool(p.get("check", {}).get("ok"))
+    k_txt = (f"目标 {h['k']} 只" if is_etf else "事件驱动")
+    badges = "".join([
+        '<span class="badge">paper</span>',
+        '<span class="badge ok">整手 100</span>',
+        "" if chk_ok else '<span class="badge warn">重算不一致</span>',
+        '<span class="badge gray">T+1 开盘</span>',
+        f'<span class="badge gray">信号日 {h["signal_date"]} · 持仓 {n_days} 日</span>',
+    ])
+    kpis = "".join(
+        f'<div class="kpi"><span>{lab}</span><b class="{cls}">{val}'
+        + (f"<small>{unit}</small>" if unit else "") + "</b></div>"
+        for lab, val, cls, unit in [
+            ("期间收益", _fmt(t["ret"]), _cls(t["ret"]), ""),
+            ("持仓市值", f"{t['mv']:,.0f}", "", "元"),
+            ("浮动盈亏", f"{t['pnl']:+,.0f}", _cls(t["pnl"]), "元"),
+            ("可用资金", f"{t['cash']:,.0f}", "", "元"),
+            ("仓位占比", f"{t['invest']:.1%}", "", ""),
+            ("实持股数", str(n), "", f"只 / {k_txt}"),
+        ])
+    trs = []
+    for i, r in enumerate(sorted(h["rows"], key=lambda x: -(x["mv"] or 0)), 1):
+        tail = (f"{r['weight']:.1%}" if is_etf else str(r.get("sell_date") or "—"))
+        lp = "—" if r["last_px"] is None else f"{r['last_px']:.3f}"
+        mv = 0 if r["mv"] is None else r["mv"]
+        pnl = 0 if r["pnl"] is None else r["pnl"]
+        trs.append(
+            "<tr>"
+            f"<td class='num'>{i}</td>"
+            f"<td>{r['name']}<span class='z'>{r['code']}</span></td>"
+            f"<td class='num'>{r['shares']:,}</td>"
+            f"<td class='num'>{r['cost_px']:.3f}</td>"
+            f"<td class='num'>{lp}</td>"
+            f"<td class='num {_cls(r['ret'])}'>{_fmt(r['ret'])}</td>"
+            f"<td class='num'>{mv:,.0f}</td>"
+            f"<td class='num {_cls(pnl)}'>{pnl:+,.0f}</td>"
+            f"<td class='num'>{tail}</td>"
+            "</tr>")
+    note = ("ETF 月频 Top3：按信号日后一交易日开盘建仓，权重含 12% 目标波动缩放与债金"
+            "防御腿；页面按最新收盘重估。" if is_etf else
+            "事件驱动：公告可见日次一交易日开盘买入，持有 20 个交易日；页面按最新收盘重估。")
+    if is_etf:
+        note += (" 2026-11-28 规则更新（持仓同主题≤1 + 防御腿黄金趋势过滤），"
+                 "纸面账户已按新规则自 11-02 信号重建（追溯模拟，非真实成交）。")
+    pending = str(h.get("exec_date") or "") > str(h.get("latest_date") or "")
+    if pending:
+        note += (f" ⚠️ 建仓成交日 {h['exec_date']} 尚未开盘：成本价取信号日收盘、"
+                 f"市值按 {h['latest_date']} 收盘估算，期间收益 0 属正常，"
+                 f"不代表建仓后的表现。")
+    per_note = (f"共 {n_days} 个交易日；曲线为持仓组合（成本基准），不含现金与交易成本。"
+                if n_days else "成交日未到，暂无持仓期曲线。")
+    last_col = "权重" if is_etf else "卖出日"
+    caliber = ("12-1 动量 + 拥挤度闸门 · Top3 · 同主题≤1 · 逆波动加权 · 12% 目标波动 · "
+               "债金防御腿（金跌破 200 日线转纯债）" if is_etf else
+               "董监高本人增持 ≥0.1% 总股本 · 次日开盘买入 · 持有 20 个交易日")
+    src = "reports/etf_champ/live" if is_etf else "reports/inc_pure_live/state.json"
+    return f"""
+{_nav("live", p["generated"])}
+
+<div class="subbar">
+  <span class="title">{p['tier']} · 模拟交易</span>
+  {badges}
+  <div class="acts">
+    <button class="btn pri" onclick="window.print()">导出 PDF</button>
+  </div>
+</div>
+
+<div class="kpibar">{kpis}</div>
+
+<div class="wrap">
+  <div class="card">
+    <div class="card-hd">
+      <h2>持仓详情（{h['signal_date']}）</h2>
+      <span class="sub2">成交 {h['exec_date']} · 估值 {h['latest_date']}</span>
+    </div>
+    <div class="minikpi">
+      <span>成本<b>{t['cost']:,.0f}</b></span>
+      <span>持仓市值<b>{t['mv']:,.0f}</b></span>
+      <span>浮动盈亏<b class="{_cls(t['pnl'])}">{t['pnl']:+,.0f}</b></span>
+      <span>期间收益<b class="{_cls(t['ret'])}">{_fmt(t['ret'])}</b></span>
+      <span>仓位<b>{t['invest']:.1%}</b></span>
+      <span>现金<b>{t['cash']:,.0f}</b></span>
+    </div>
+    <div class="tbl-wrap">
+      <table class="tbl"><thead><tr>
+        <th class="num">排名</th><th>标的</th><th class="num">数量</th>
+        <th class="num">成本价</th><th class="num">现价</th><th class="num">期间收益</th>
+        <th class="num">市值</th><th class="num">浮动盈亏</th><th class="num">{last_col}</th>
+      </tr></thead><tbody>{''.join(trs)}</tbody></table>
+    </div>
+    <div class="note" style="padding:10px 14px 12px">现价按 <b>{h['latest_date']}</b> 收盘重算；
+      未计卖出成本，不是成交回报。{note}</div>
+  </div>
+
+  <div class="sec">持仓期内表现 · {h['exec_date']} → {h['latest_date']}</div>
+  <div class="card">
+    <div class="card-hd"><h2>持仓期内表现</h2>
+      <div class="right"><span class="sub2">组合 <b class="{_cls(t['ret'])}">{_fmt(t['ret'])}</b>
+        · 按持仓股数 × 收盘重估</span></div>
+    </div>
+    <div class="card-bd">
+      <div id="periodChart" class="chart-s"></div>
+      <div class="note">{per_note}</div>
+    </div>
+  </div>
+
+  <div class="card" id="caliber">
+    <div class="card-hd"><h2>口径</h2></div>
+    <div class="card-bd">
+      <div class="minikpi" style="border:0;background:transparent;padding:0">
+        <span>规则<b>{caliber}</b></span>
+        <span>成交<b>T+1 开盘价</b></span>
+        <span>成本<b>未计佣金 / 滑点</b></span>
+      </div>
+      <div class="note" style="margin-top:10px">数据源：<code>{src}</code> ·
+        历史回测见策略首页该策略的详情页。</div>
+    </div>
+  </div>
+</div>
+"""
+
+
+def _other_live_script(p: dict) -> str:
+    """ETF / 事件账户的区间曲线脚本（只画持仓组合，不引入 K 线）。"""
+    per = p.get("period") or {"dates": [], "port": []}
+    data = {"dates": per.get("dates") or [], "port": per.get("port") or []}
+    return (
+        "<script>\nwindow.__LIVEPERIOD__ = "
+        + json.dumps(data, ensure_ascii=False) + ";\n"
+        "document.addEventListener('DOMContentLoaded', function(){\n"
+        "  var d = window.__LIVEPERIOD__, el = document.getElementById('periodChart');\n"
+        "  if (!el || !d.dates.length || typeof echarts === 'undefined') return;\n"
+        "  var c = echarts.init(el);\n"
+        "  c.setOption({grid:{left:58,right:20,top:24,bottom:30},\n"
+        "    tooltip:{trigger:'axis',valueFormatter:function(v){return (v*100).toFixed(2)+'%';}},\n"
+        "    xAxis:{type:'category',data:d.dates,axisLabel:{color:'#6c7486'}},\n"
+        "    yAxis:{type:'value',scale:true,axisLabel:{color:'#6c7486',\n"
+        "      formatter:function(v){return (v*100).toFixed(0)+'%';}}},\n"
+        "    series:[{name:'持仓组合',type:'line',data:d.port,showSymbol:false,\n"
+        "      lineStyle:{width:2,color:'#2f6fed'},\n"
+        "      areaStyle:{color:'rgba(47,111,237,.08)'}}]});\n"
+        "  window.addEventListener('resize', function(){ c.resize(); });\n"
+        "});\n</script>"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -887,7 +1215,7 @@ def _etf_card(p: dict) -> str:
 
 
 def _alpha_card(entry) -> str:
-    """股票线卡片：读 ``reports/yq_core`` 的定版产物；缺文件时数字显示 -。"""
+    """股票线卡片：读 ``reports/yqcore`` 的定版产物；缺文件时数字显示 -。"""
     rep_p = YQCORE / "report_native.json"
     nav_p = YQCORE / "nav_native.csv"
     tier = entry.key
@@ -1028,7 +1356,8 @@ def main(argv: list[str] | None = None) -> int:
                 body=render_live_detail(lp),
                 extra_css=CHROME_CSS + yd._EXTRA_CSS + _ALPHA_CSS,
                 head_extra=ECHARTS_TAG,
-                scripts=yd.render_live_script(lp)), encoding="utf-8")
+                scripts=(_other_live_script(lp) if lp.get("kind") in ("etf", "event")
+                         else yd.render_live_script(lp))), encoding="utf-8")
             live_payloads[key] = lp
             t = lp["hold"]["totals"]
             print(f"[模拟持仓] {f}  信号日 {lp['hold']['signal_date']} · "

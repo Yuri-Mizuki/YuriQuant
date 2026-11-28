@@ -10,7 +10,7 @@ z −22 / btop z +24 / 股息 z +9 ⇒ 大概率是「低波 + 价值」的打�
   （申万一级哑变量并入截面回归 ⇒ 风格收益已行业中性），日频复利到月频。
 - **市场**：全A 月频等权 buy-and-hold（``breadth_alpha.eqw_monthly``，与公平基准
   同口径；不用上证，理由见 ``reports/breadth_alpha``）。
-- **因变量**：三档月收益（``reports/yq_core/nav_attrib.csv``，uniform 1e6 无整手）。
+- **因变量**：三档月收益（``reports/yqcore/nav_attrib.csv``，uniform 1e6 无整手）。
   **不扣无风险利率**（rf=0）⇒ α 是「相对现金」的月度超额，与既有 CAPM 读数同口径。
 - **显著性**：Newey-West HAC，月度 lag=3（``stats.robust_stats.ols_newey_west``）。
 
@@ -58,8 +58,8 @@ from scripts.portfolio.breadth_alpha import eqw_monthly, to_monthly  # noqa: E40
 from stats.robust_stats import ols_newey_west  # noqa: E402
 
 OUT = ROOT / "reports" / "style_attribution"
-NAV_CSV = ROOT / "reports" / "yq_core" / "nav_attrib.csv"
-NAV_CSV_REG = ROOT / "reports" / "yq_core" / "nav_attrib_882.csv"
+NAV_CSV = ROOT / "reports" / "yqcore" / "nav_attrib.csv"
+NAV_CSV_REG = ROOT / "reports" / "yqcore" / "nav_attrib_882.csv"
 TIERS = ("yqcore-breadth", "yqcore-focus-k15", "yqcore-focus-k8")
 CORE5 = ("lncap", "resid_vol", "btop", "momentum", "liquidity")
 NW_LAG = 3

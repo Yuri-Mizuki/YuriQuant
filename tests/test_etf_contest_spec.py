@@ -13,7 +13,7 @@
 ``PROFILES``，参数以 ``RETIRED_CORE`` 保留，本文件仍校验它与 ``FINAL`` 一致。
 
 赛后变体探针（``etf_contest_probe`` 等）已于 2026-10-28 回收，本文件只校验
-``FINAL`` ↔ 信号板 profile，以及仍在用的出场叠加调度（``etf_rotation_probe``）。
+``FINAL`` ↔ 信号板 profile，以及仍在用的出场叠加调度（``etf_rotation_engine``）。
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from scripts.portfolio.etf_contest_spec import (
     POOL_SIZE,
     RETIRED_CORE,
 )
-from scripts.portfolio.etf_rotation_probe import build_exit_schedule
+from scripts.portfolio.etf_rotation_engine import build_exit_schedule
 
 
 def _strip_name(d: dict) -> dict:

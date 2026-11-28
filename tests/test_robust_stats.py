@@ -16,7 +16,7 @@ import pytest
 
 from backtest.metrics import sharpe_ratio
 from research.factor_analysis import calc_ic_decay, calc_ic_series, standard_factor_summary
-from research.robust_stats import auto_lag, nw_tstat, ols_newey_west
+from stats.robust_stats import auto_lag, nw_tstat, ols_newey_west
 
 
 # ---------------------------------------------------------------------------

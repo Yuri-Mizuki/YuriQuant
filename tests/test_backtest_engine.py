@@ -14,7 +14,7 @@ import pytest
 from backtest.engine import VectorBacktest, _apply_executable_mask
 from backtest.costs import ShortCostModel
 from strategy.base import Strategy
-from strategy.examples import TopKLongOnly, TopKLongShort
+from strategy.cross_section import TopKLongOnly, TopKLongShort
 
 
 class EqualWeightTop2(Strategy):

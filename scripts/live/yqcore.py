@@ -104,7 +104,7 @@ def cmd_holdings(args: argparse.Namespace) -> int:
             argv += ["--k", str(args.k)]
         if args.gross is not None:
             argv += ["--gross", str(args.gross)]
-        return _run("scripts.evaluation.solo_live", argv, "holdings --commit")
+        return _run("scripts.live.solo_live", argv, "holdings --commit")
 
     # 只读查询
     argv = []

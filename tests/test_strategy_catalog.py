@@ -9,11 +9,13 @@ from __future__ import annotations
 
 def test_every_etf_profile_is_registered():
     from scripts.portfolio.etf_champ_signals import PROFILES
+    from scripts.portfolio.etf_contest_spec import RETIRED_PROFILES
     from strategy.catalog import CATALOG
 
     etf = {e.profile for e in CATALOG.values() if e.kind == "etf"}
-    assert etf == set(PROFILES), (
-        f"ETF 档位漂移：catalog={sorted(map(str, etf))} vs PROFILES={sorted(PROFILES)}")
+    assert etf == set(PROFILES) - set(RETIRED_PROFILES), (
+        f"ETF 档位漂移：catalog={sorted(map(str, etf))} vs "
+        f"PROFILES={sorted(PROFILES)} - 退役={sorted(RETIRED_PROFILES)}")
     for e in CATALOG.values():
         if e.kind == "etf":
             assert e.page and e.card, f"{e.key} 缺前端详情页或缺首页卡片"

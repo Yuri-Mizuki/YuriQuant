@@ -54,7 +54,7 @@ def build_commands(*, dataset: str, root: str, names: list[str] | None = None,
     if "extend" in steps:
         # 日频可重算因子面板延长到数据源最新交易日（2026-11-22 接线为管线首段；
         # alpha101/191/gp 三族，带重叠区校验守卫，历史不可复现的因子自动跳过）
-        cmds.append(("extend", [py, "-m", "scripts.ingest.extend_factor_library",
+        cmds.append(("extend", [py, "-m", "scripts.factors.extend_factor_library",
                                 "--sets", "alpha101,alpha191,gp"]))
 
     if "build" in steps:

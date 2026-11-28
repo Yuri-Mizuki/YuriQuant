@@ -32,7 +32,7 @@ import logging
 import numpy as np
 import pandas as pd
 
-log = logging.getLogger("model.market_features")
+log = logging.getLogger("model.index_features")
 
 __all__ = [
     "build_market_state_features",

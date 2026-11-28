@@ -39,7 +39,7 @@ def run_main_strategy_backtest(frac: float = 0.10):
     from backtest.engine import VectorBacktest
     from backtest.metrics import annual_return
     from scripts.common.alla_common import load_base, load_same_day_mask
-    from strategy.examples import TopFracLongOnly
+    from strategy.cross_section import TopFracLongOnly
 
     base = load_base()
     close = base["close"]

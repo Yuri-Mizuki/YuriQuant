@@ -8,7 +8,7 @@
    ``SectorCappedBufferedTopKLongOnly``。行业去重把可选池压到「每行业 1 只」，
    buffer 的留人空间与纯 TopK 不同 —— 旧结论不能直接搬。
 2. 它只跑 **phase 0 单点**。本档 6 只持仓、换手 92%，单点噪声极大
-   （`reports/yq_core/README.md`：掩码 off-by-one 就让 ann 动 2pp）。
+   （`reports/yqcore/README.md`：掩码 off-by-one 就让 ann 动 2pp）。
 3. 它跑在掩码顺序修正**之前**的旧口径上。
 
 本脚本只做一件事：在**现行登记口径**下，用 **21 相位均值**判断 `exit_mult` 是否还有余量。
