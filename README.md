@@ -154,13 +154,27 @@ research/    研究层 —— IC 与分层、归因、DPP 选样、因子库、�
              `dup_criteria` 重复性；原晋升系统 2026-11-22 退役），脚本只准调用、不准另写一份
 stats/       统计层 —— 稳健统计、PBO / DSR、显著性检验
 monitoring/  监控层 —— IC 台账、告警、账本、拥挤度
-scripts/     入口层 —— 119 个可执行入口（ingest / builders / pipelines / factors /
-             portfolio / evaluation / reporting / textmining / live / common）
+scripts/     入口层 —— 127 个可执行入口（统一 `python -m scripts.<域>.<入口>`）：
+             ingest 数据拉取 / builders 因子面板构建 / pipelines 生产链（出榜·面板重建·
+             另类·SDK 事件）/ factors 因子全生命周期 / evaluation 评估口径真源（caliber）/
+             portfolio 组合研究 / reporting 页面渲染 / live 纸面账户出单与重估 /
+             common 调度中枢与共享底座（task_scheduler）/ data_tools 治理工具 /
+             textmining 文本因子 / model_train 研报复现训练 / timing 个人纪律件
+             入口层纪律（test_layering 守卫）：依赖单向（只准 import 库层）、实验入口
+             禁止被其它脚本反向 import、真源不落本层（超参在 model.params 等）。
 config/      参数真源 —— settings.yaml（环境与数据源）/ baselines.yaml（基线登记表）/
              schedule.yaml（调度登记表）
-tests/       125 个测试文件 / 1767 个用例
+tests/       123 个测试文件，覆盖库层与生产链
 reports/     实验结果与交付物（本地证据库，不进版本库）
 ```
+
+**为什么主要功能在 `scripts/` 下**：本仓库分两层——库层（上列包）放**可复用的科学
+代码**，入口层放**可执行程序**（生产链、研究跑批、治理工具）。生产链是从实验脚本
+原地长出来的（出榜链 ← rolling_grid_alla 实验、纸面账户 ← 评估实验、调度中枢 ←
+common 工具），与研究代码共享同一份数据层与回测引擎，不另起炉灶；因此「生产」不
+体现在目录名上，体现在 `config/schedule.yaml`（生产任务登记）与
+`strategy/catalog.py`（策略登记）。判断一段代码属于库层还是入口层：
+会被多个入口复用、或承载口径/真源语义 → 库层；是一次性或编排性质 → 入口层。
 
 依赖方向单向：`scripts → strategy/optimize/model/factor/data`，`tests` 同时覆盖库层与
 生产链脚本。研究代码与生产代码共享同一份数据层与回测引擎，不存在「报告一套代码、
