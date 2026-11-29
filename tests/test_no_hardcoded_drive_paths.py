@@ -47,6 +47,10 @@ SUFFIXES = (".py", ".yaml", ".yml", ".toml", ".bat", ".ps1", ".cmd")
 ALLOWED: dict[str, str] = {
     "tests/": "测试夹具：故意构造 Windows 绝对路径，验证路径归一化与任务 XML 生成，"
               "不读真实盘",
+    "scripts/timing/valuation_position_rule.py":
+              "个人纪律件（e6b1cd9 保留）：第 78 行 Path(\"D:/data/parquet\") 是 "
+              "YQ_DATA_ROOT 与 Config.cache() 都不可用时（裸 akshare 解释器）的最后"
+              "兜底，非主路径；显式决策收录于此而非改掉兜底语义。",
 }
 
 
