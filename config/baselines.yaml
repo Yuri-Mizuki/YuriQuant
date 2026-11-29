@@ -6,7 +6,7 @@
 # --------------------
 # 1. **每次定版追加一条**，`id` 单调递增（v1 / v2 / ...）；旧条目不删，`status`
 #    改 `superseded` 并注明被谁取代。历史结论靠这个表追溯「当时对比的是谁」。
-# 2. **metrics 必须由 `scripts/evaluation/caliber.py` 产出**，且**必须标口径组合**
+# 2. **metrics 必须由 `evaluation/caliber.py` 产出**，且**必须标口径组合**
 #    （`profiles.production` / `profiles.fair`）。手工填的数字一律标
 #    `verified_local: false` 并注明来源。
 # 3. **任何"改进 vs 基线"的对照，基线必须取本表 `status: production` 那条**
@@ -94,7 +94,7 @@
 # =============================================================================
 
 version: 6
-updated: "2026-11-12"
+updated: "2026-11-29"
 
 # 评估口径的规范值（caliber.py 的硬编码副本，供快速查阅；改 caliber 时同步）
 conventions:
@@ -181,7 +181,7 @@ baselines:
       execution: "open（T+1 开盘）"
       capital: 1.0e6
       mask: "信号预掩码 sig.shift(1).where(mask)"
-      source_script: "scripts/evaluation/signal_ensemble.py"
+      source_script: "evaluation/signal_ensemble.py"
     data_state:
       registered: "income 财报数据补齐（4383 只）**之前**的 v2 数据态"
       current_equivalent: "同配置在当前数据态重跑 ≈ 17.0–17.2%（v3/v4 双证）"
@@ -217,7 +217,7 @@ baselines:
     regen_cmd: >
       ① D:/python/Python312/python.exe scripts/pipelines/rolling_grid_alla.py
          --preproc ortho_fundind --out-tag ortho920tl --stage select   # 再 --stage predict
-      ② D:/python/Python312/python.exe -m scripts.evaluation.signal_ensemble
+      ② D:/python/Python312/python.exe -m evaluation.signal_ensemble
          --pred-dir reports/alla_rolling_ortho920tl --variant defv --entry 0.15 --exit 0.40
       ⚠️ 2026-10-14 更正：信号由 ② **现场构造**（_rank_average([gbdt__h1,h5,h10,h20])
          ⊕ 0.5·rank(slow)）。它 **不是** rolling_grid_alla --stage ensemble 的产物
@@ -268,7 +268,7 @@ baselines:
       execution: "open（T+1 开盘）"
       capital: 1.0e6
       mask: "信号预掩码 sig.shift(1).where(mask)；掩码自 2019 起有状态表"
-      source_script: "scripts/evaluation/caliber.py"
+      source_script: "evaluation/caliber.py"
     data_state:
       registered: "2026-11-07 面板前视修复重建后"
       detail: >
@@ -323,11 +323,11 @@ baselines:
     reproducible_local: false   # 2026-11-12 核实：登记路径本机已不存在（见 retired_reason）
     regen_cmd: >
       ① 重构造定版信号（慢信号随 panels_neu 变 ⇒ **重建后必跑**，否则 caliber 读到旧信号）：
-         D:/miniconda3/envs/yuriquant/python.exe -m scripts.evaluation.signal_ensemble
+         D:/miniconda3/envs/yuriquant/python.exe -m evaluation.signal_ensemble
          --pred-dir reports/alla_rolling_ortho920fundind --variant defv
          --save-sig reports/frontier_audit_920_reval/defv_sig__h1.parquet --sig-only
       ② 报数：
-         D:/miniconda3/envs/yuriquant/python.exe -m scripts.evaluation.caliber
+         D:/miniconda3/envs/yuriquant/python.exe -m evaluation.caliber
          --signal dingban_fundind --window prod --profile production
          --json reports/rebuild_impact_920/caliber_v2_prod.json
     source: "reports/rebuild_impact_920/caliber_v2_prod.json（2026-11-08 caliber 产出）；重建影响与逐年拆解见 reports/rebuild_impact_920/README.md"
@@ -361,13 +361,15 @@ baselines:
 
   # ---------------------------------------------------------------------------
   # v1w —— 本机工作基线（882 ortho 的定版执行层形态）
-  #   生产定版的**本机代理**：执行层/窗口/费率同源，只差「信号口径」
-  #   （882 ortho ens_h1h5 vs 920 fundind h1020 ⊕ 慢信号）。所有本机优化迭代用这条。
+  #   🚨 2026-11-29 莉酱拍板：882 对照锚**退役**——⑭ focus 切 f50（2026-11-25）后
+  #   定版对照锚 = `yqcore-breadth`（dingban_f50），882 两条转 superseded 只作历史追溯，
+  #   不再作任何「改进 vs 基线」的对照对象（规则 3）。
   # ---------------------------------------------------------------------------
   - id: v1w-ortho882
     created: "2026-10-13"
-    updated: "2026-11-05"
-    status: working
+    updated: "2026-11-29"
+    status: superseded        # 2026-11-29 对照锚迁 f50（yqcore-breadth）；历史追溯用
+    superseded_by: yqcore-breadth
     label: "本机工作基线：882 ortho ens_h1h5 + buffer(15/40)（生产执行层形态）"
     signal_key: ens_h1h5
     window: prod2018          # 2018 起；该起点缺可执行性掩码，2026-11-05 起降为历史口径
@@ -461,7 +463,7 @@ baselines:
     fingerprint: b7d7e9342986
     reproducible_local: true
     regen_cmd: >
-      D:/python/Python312/python.exe scripts/evaluation/caliber.py
+      D:/python/Python312/python.exe evaluation/caliber.py
       --signal ens_h1h5 --window prod2018 --profile production --buffer 0.15:0.40
       （🚨 2026-11-05：必须写 `--window prod2018`。`prod` 已改指 2019 起，
        用 `--window prod` 会重建出 23.57%/0.993 而不是本条登记的 16.39%/0.681。）
@@ -483,8 +485,9 @@ baselines:
   # ---------------------------------------------------------------------------
   - id: v1w-ortho882-2019
     created: "2026-11-05"
-    updated: "2026-11-05"
-    status: working
+    updated: "2026-11-29"
+    status: superseded        # 2026-11-29 对照锚迁 f50；且当前数据态本臂 −1.7pp（见 ④）
+    superseded_by: yqcore-breadth
     label: "主口径基线：882 ortho ens_h1h5 + buffer(15/40)，窗口 2019-01 起（含可执行性掩码）"
     signal_key: ens_h1h5
     window: prod
@@ -536,7 +539,7 @@ baselines:
     fingerprint: 0a0b6b7acc6b
     reproducible_local: true
     regen_cmd: >
-      D:/python/Python312/python.exe -m scripts.evaluation.caliber
+      D:/python/Python312/python.exe -m evaluation.caliber
       --signal ens_h1h5 --window prod --profile production --buffer 0.15:0.40
       --json reports/caliber/baseline_2019_prod.json
     source: "reports/caliber/baseline_2019_prod.json（2026-11-05 caliber 产出）；同信号在 2019+ 的池子臂交叉验证见 reports/pool_scope_probe/README.md §二·1（全A 臂 23.57%/0.993/626 只，与本条逐位一致）"
@@ -807,11 +810,11 @@ baselines:
     reproducible_local: true
     regen_cmd: >
       ① 重构造定版信号（重建面板后必跑）：
-         D:/miniconda3/envs/yuriquant/python.exe -m scripts.evaluation.signal_ensemble
+         D:/miniconda3/envs/yuriquant/python.exe -m evaluation.signal_ensemble
          --pred-dir reports/alla_rolling_ab_f50 --variant defv
          --save-sig reports/alla_rolling_ab_f50/pred/defv__h1.parquet --sig-only
       ② 报数：
-         D:/miniconda3/envs/yuriquant/python.exe -m scripts.evaluation.caliber
+         D:/miniconda3/envs/yuriquant/python.exe -m evaluation.caliber
          --signal dingban_f50 --window prod --profile production --buffer 0.15:0.40
          --end 20261120 --overlay topping-guard
          --json reports/signal_ic_compare/caliber_f50_overlay.json
@@ -1323,3 +1326,88 @@ baselines:
           ⇒ 年化 −0.42pp、Sharpe +0.070（月频版为 −0.74pp / +0.059，MDD 同为
           35.53%）。21 相位均值：周频年化 +0.09pp、Sharpe +0.073，月频 −0.39pp /
           +0.057；证据 reports/topping_risk/README.md。
+
+  # ---------------------------------------------------------------------------
+  # ind-eqw-hold / ind-mom12_1 —— 行业轮动线合法基线（2026-11-29，P0②）
+  # ---------------------------------------------------------------------------
+  # 口径：`scripts/portfolio/industry_rotation.py` 线内（申万一级 31 行业**价格指数**、
+  # 月频信号 T → T+1 收盘、Top5 等权、13.5bp 单边、2018-01 起）。
+  # 🚨 **非 caliber 产出**（行业层没有个股引擎口径；`caliber --signal ind_*` 会被
+  # 个股 close/mask 面板算出无意义结果，SIGNALS 里已加注禁用）——按 schema 规则 2
+  # 手工落表：`verified_local: false` + 出处 `reports/industry_rotation/baselines.json`。
+  # 指纹面板在 `reports/industry_rotation/panels/`（SIGNALS `ind_*`，本机可复现）。
+  # ⚠️ 价格指数不含股息 ⇒ 等权买入持有是「无股息下界」（加 ~2% 股息才是真实持有
+  # 收益，README 边界 2）；判**相对超额**不受影响。
+  # 用途：③ sue_low 可信化判据（过基线且净超额 ≥+2pp）、⑦ mom_240_20 动量族参照。
+  - id: ind-eqw-hold
+    created: "2026-11-29"
+    status: working
+    label: "31 申万一级行业等权买入持有（首成交日等权、此后漂移、零成本；起点后设立行业不进入）"
+    signal_key: ind_eqw_hold
+    window: prod2018
+    signal:
+      source: "parquet/sw_industry_daily.parquet（官方申万一级指数，2026-11-27 止）"
+      construction: "首成交日等权、漂移不再平衡；月度切块与信号臂同网格（106 期）"
+    execution:
+      strategy: equal_weight_buy_and_hold
+      rebalance_freq: none
+      cost: 0
+    caliber:
+      profile: none
+      cost: "0bp（买入持有无换手）"
+      execution: "T+1 收盘起算，此后持有"
+      capital: null
+      source_script: "scripts/portfolio/industry_rotation.py --save-panels"
+    data_state:
+      registered: "sw_industry_daily 至 2026-11-27；窗口 2018-01~2026-11（106 期）"
+    metrics:
+      window_label: "2018-2026（106 月）"
+      annual: -0.0013
+      sharpe: -0.006
+      max_drawdown: 0.348
+      turnover: 0.0
+      note: "无股息价格指数下界；非 caliber 产出，verified_local: false"
+    fingerprint: 65f84d877360
+    reproducible_local: true
+    regen_cmd: "python -m scripts.portfolio.industry_rotation --save-panels"
+    source: "reports/industry_rotation/baselines.json"
+    verified_local: false
+
+  - id: ind-mom12_1
+    created: "2026-11-29"
+    status: working
+    label: "行业 mom12_1 动量基线（月频 Top5 等权，行业原生信号）"
+    signal_key: ind_mom12_1
+    window: prod2018
+    signal:
+      source: "parquet/sw_industry_daily.parquet（官方申万一级指数，2026-11-27 止）"
+      construction: "mom12_1 = px.shift(21)/px.shift(261) − 1，月频 Top5 等权"
+    execution:
+      strategy: top5_equal_weight
+      rebalance_freq: M
+      cost: "13.5bp 单边（default_one_way_bp）"
+    caliber:
+      profile: none
+      cost: "13.5bp 单边（线内口径，非 PROFILES）"
+      execution: "信号 T → T+1 收盘成交"
+      capital: null
+      source_script: "scripts/portfolio/industry_rotation.py --save-panels"
+    data_state:
+      registered: "sw_industry_daily 至 2026-11-27；窗口 2018-01~2026-11（106 期）"
+    metrics:
+      window_label: "2018-2026（106 月）"
+      annual: 0.0140
+      excess_vs_eqw_rebal: 0.0098
+      sharpe: 0.058
+      t_ir: 0.47
+      max_drawdown: 0.482
+      turnover: 2.73
+      note: >
+        超额只存在于前半段（前后半 +8.1%/−5.7%），与 2026-10-31 判读一致
+        （mom12_1 线内超额 +0.7pp → 当前数据态 +0.98pp，仍属「无稳定超额」）；
+        非 caliber 产出，verified_local: false。
+    fingerprint: e750689abf27
+    reproducible_local: true
+    regen_cmd: "python -m scripts.portfolio.industry_rotation --save-panels"
+    source: "reports/industry_rotation/baselines.json"
+    verified_local: false

@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -94,7 +95,7 @@ def build_signals(px: pd.DataFrame, amt: pd.DataFrame) -> dict[str, pd.DataFrame
 
 def agg_sue(dates: list[pd.Timestamp], px_cols: pd.Index) -> pd.DataFrame:
     """个股 SUE → 行业内流通市值加权（对照组信号，非原生）。"""
-    from scripts.builders.industry_context import build_context
+    from research.industry_context import build_context
 
     panel = pd.read_parquet(
         PQ.parent / "factor_library" / "all_a_2018_2026" / "panels" / "sue_q.parquet")
@@ -145,6 +146,27 @@ def build_bench(px: pd.DataFrame, dates: list[pd.Timestamp]) -> pd.Series:
         if e1 <= e0:
             continue
         out[tdays[e1]] = float((px.iloc[e1] / px.iloc[e0] - 1).mean())
+    return pd.Series(out).sort_index()
+
+
+def bench_buyhold(px: pd.DataFrame, dates: list[pd.Timestamp]) -> pd.Series:
+    """等权买入持有基线：首个成交日对**当时已有**行业等权，此后漂移、不再平衡、
+    零换手零成本。切块网格与 backtest() 同（exec 日 → exec 日），保证与信号臂可比。
+
+    ⚠️ 起点后才设立的行业（2021 版拆出的 3 条）不进入——纯买入持有无法事后纳入；
+    起点晚于 2015 的行业见 `update_sw_industry.py` 头注。
+    """
+    tdays = px.index
+    ed = exec_days(dates, tdays)
+    e0 = ed[0]
+    base = px.iloc[e0].dropna()
+    nav = (px.iloc[e0:][base.index] / base).mean(axis=1)
+    out, prev = {}, e0
+    for e in ed[1:]:
+        if e <= prev:
+            continue
+        out[tdays[e]] = float(nav.iloc[e - e0] / nav.iloc[prev - e0] - 1)
+        prev = e
     return pd.Series(out).sort_index()
 
 
@@ -292,10 +314,81 @@ def by_year(r: pd.Series, b: pd.Series) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------- 主流程
+def save_baselines(px: pd.DataFrame, dates: list[pd.Timestamp], sigs: dict,
+                   bench: pd.Series, results: dict, top: int) -> None:
+    """落盘 ② 合法基线件（baselines.yaml `ind-*` 条目的登记实体）。
+
+    产物（`reports/industry_rotation/`）：
+      panels/mom12_1.parquet      mom12_1 信号面板（date × 行业）
+      panels/eqw_hold.parquet     等权买入持有分期收益（首期等权、漂移、零成本）
+      panels/eqw_rebal.parquet    月度再平衡等权基准（线内 ann_bench 的来源）
+      panels/sue_low.parquet      sue_low 信号面板（③ 判据用，若有）
+      baselines.json              指标 + 指纹 + 口径参数（登记值出处）
+    """
+    from evaluation.caliber import fingerprint_panel
+
+    pdir = OUT_DIR / "panels"
+    pdir.mkdir(parents=True, exist_ok=True)
+    hold = bench_buyhold(px, dates)
+
+    hold.to_frame(name="eqw_hold").to_parquet(pdir / "eqw_hold.parquet")
+    bench.to_frame(name="eqw_rebal").to_parquet(pdir / "eqw_rebal.parquet")
+    sigs["mom12_1"].to_parquet(pdir / "mom12_1.parquet")
+    if "sue_low" in sigs:
+        sigs["sue_low"].to_parquet(pdir / "sue_low.parquet")
+
+    def _stats(r: pd.Series) -> dict:
+        return {"ann": float(annual_return(r, 12)),
+                "sharpe_geo": float(sharpe_ratio(r, periods_per_year=12)),
+                "sharpe_arith": float(sharpe_arithmetic(r, periods_per_year=12)),
+                "mdd": float(max_drawdown(r)), "n": int(len(r))}
+
+    rm = results.get("mom12_1", {})
+    payload = {
+        "created": pd.Timestamp.now().strftime("%Y-%m-%d"),
+        "口径": {"start": str(dates[0].date()), "exec": "T+1 收盘",
+                 "freq": "M", "top": top, "cost_bp": COST_BP,
+                 "pool": "申万一级行业指数（价格指数，不含股息）"},
+        "data_state": {"source": "parquet/sw_industry_daily.parquet",
+                       "last_date": str(px.index.max().date()),
+                       "n_industries_at_start": int(
+                           px.loc[:dates[0]].iloc[-1].notna().sum())},
+        "regen_cmd": "python -m scripts.portfolio.industry_rotation --save-panels",
+        "baselines": {
+            "ind-eqw-hold": {**_stats(hold), "turnover": 0.0,
+                             "fingerprint": fingerprint_panel(
+                                 hold.to_frame(name="eqw_hold"))},
+            "ind-eqw-rebal": {**_stats(bench), "turnover": None,
+                              "fingerprint": fingerprint_panel(
+                                  bench.to_frame(name="eqw_rebal"))},
+            "ind-mom12_1": {
+                "ann": rm.get("ann"), "excess_vs_rebal": (
+                    rm.get("ann") - rm.get("ann_bench")) if rm else None,
+                "sharpe_geo": rm.get("sharpe_geo"),
+                "sharpe_arith": rm.get("sharpe_arith"),
+                "mdd": rm.get("mdd"), "turnover": rm.get("turnover"),
+                "n": rm.get("n"),
+                "fingerprint": fingerprint_panel(sigs["mom12_1"])},
+        },
+    }
+    if "sue_low" in sigs:
+        payload["sue_low_fingerprint"] = fingerprint_panel(sigs["sue_low"])
+    (OUT_DIR / "baselines.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+        encoding="utf-8")
+    for k, v in payload["baselines"].items():
+        print(f"  [基线] {k}: ann={v['ann']:+.2%} sharpe={v['sharpe_geo']:+.2f} "
+              f"fp={v['fingerprint']}")
+    print(f"→ {OUT_DIR / 'baselines.json'}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", default="2018-01-01")
     ap.add_argument("--top", type=int, default=5)
+    ap.add_argument("--save-panels", action="store_true",
+                    help="落盘 ② 合法基线件（panels/ + baselines.json），"
+                         "baselines.yaml `ind-*` 条目由此产出")
     args = ap.parse_args()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -444,6 +537,7 @@ def main() -> None:
         "```bash",
         "python -m scripts.ingest.update_sw_industry --check   # 首次需去掉 --check 拉取 31 条指数",
         "python -m scripts.portfolio.industry_rotation          # 默认 2018 起、Top5",
+        "python -m scripts.portfolio.industry_rotation --save-panels  # 顺带落盘基线件",
         "python -m scripts.portfolio.industry_rotation --start 2014-03-01 --top 5",
         "```",
         "",
@@ -463,8 +557,10 @@ def main() -> None:
         "年化超额的标准误约 2pp。**+1.5pp 的超额在统计上与 0 不可区分。**",
         "5. **不能与 ETF 三锋直接比**：那条是选 ETF（多资产、含跨境商品债），"
         "这条是选行业（纯 A 股权益），资产域不同、基准不同、波动不同。",
-        "6. 本线**未过** `caliber.py`：`baselines.yaml` 里没有行业轮动的合法基线，"
-        "所以任何数字只能做线内比较，不能对外声称「改进」。",
+        "6. 本线**未过** `caliber.py`（行业层没有个股引擎口径），但合法基线已于 2026-11-29"
+        " 登记 `baselines.yaml`：`ind-eqw-hold`（等权买入持有）与 `ind-mom12_1`（动量基线），"
+        "metrics 由本脚本产出并标 `verified_local: false`；判「改进」= 相对这两条基线的"
+        "净超额，登记值出处见本目录 `baselines.json`。",
         "7. **`rev_*` / `sue_low` 三个反向臂是看到回测结果之后才定的方向**，"
         "本身就是多重检验的一部分。它们的「超额」在写进任何结论前，"
         "必须先做独立样本外（2018-2022 定方向、2023-2026 验），见上表前后半段列。",
@@ -483,6 +579,8 @@ def main() -> None:
         for k, v in results.items()
     ]).to_csv(OUT_DIR / "metrics.csv", index=False, encoding="utf-8-sig")
     yt.to_csv(OUT_DIR / "by_year.csv", encoding="utf-8-sig")
+    if args.save_panels:
+        save_baselines(px, dates, sigs, bench, results, top=args.top)
     print(f"\n→ {OUT_DIR / 'README.md'}")
 
 

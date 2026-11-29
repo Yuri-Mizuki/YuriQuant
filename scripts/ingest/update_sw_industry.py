@@ -45,7 +45,9 @@ def out_path() -> Path:
 def fetch_all() -> pd.DataFrame:
     import akshare as ak
 
-    first = ak.sw_index_first_info()
+    # akshare 1.20.45 起 sw_index_first_info 更名 index_first_info_sw（返回列不变）；
+    # index_hist_sw 未更名。
+    first = ak.index_first_info_sw()
     print(f"申万一级行业 {len(first)} 个")
     frames = []
     for i, row in first.iterrows():
