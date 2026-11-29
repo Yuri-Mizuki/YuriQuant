@@ -143,25 +143,32 @@
 ## 三、架构
 
 ```
-data/        数据层 —— 数据源抽象、增量缓存、PIT、可交易掩码、分钟面板、另类数据
+data/        数据层 —— 数据源抽象、增量缓存、PIT、可交易掩码、分钟面板、另类数据；
+             全A行情面板（`panels`）、财报 TTM/单季与基本面因子面板（`fundamental`）
 factor/      因子层 —— 算子库、挖掘引擎、合成、预处理
 model/       模型层 —— 特征漏斗、标签、预测器、训练评价、注册表
 strategy/    策略层 —— 因子值 → 组合权重
 optimize/    优化层 —— QP / HRP / BL、成本建模、风险归因、多期执行
 backtest/    回测层 —— 向量化引擎、成本模型、绩效指标
 research/    研究层 —— IC 与分层、归因、DPP 选样、因子库、报告渲染；
+             全A实验共享底座（`alla_common`）、Barra 风格收益（`style_returns`）、
+             过热降仓 overlay（`topping_overlay`）；
              **判据真源**（`factor_criteria` 准入与 IS/OOS 分段 /
              `dup_criteria` 重复性；原晋升系统 2026-11-22 退役），脚本只准调用、不准另写一份
 stats/       统计层 —— 稳健统计、PBO / DSR、显著性检验
 monitoring/  监控层 —— IC 台账、告警、账本、拥挤度
-scripts/     入口层 —— 127 个可执行入口（统一 `python -m scripts.<域>.<入口>`）：
+evaluation/  评估口径层 —— 统一评估口径**唯一真源**（caliber）、定版信号构造
+             （signal_ensemble）、基本面慢信号（fundamental_blend）、horizon 混合
+             （horizon_mix）；2026-11-29 自 scripts/evaluation 晋升库层
+scripts/     入口层 —— 115 个可执行入口（统一 `python -m scripts.<域>.<入口>`）：
              ingest 数据拉取 / builders 因子面板构建 / pipelines 生产链（出榜·面板重建·
-             另类·SDK 事件）/ factors 因子全生命周期 / evaluation 评估口径真源（caliber）/
+             另类·SDK 事件）/ factors 因子全生命周期 /
              portfolio 组合研究 / reporting 页面渲染 / live 纸面账户出单与重估 /
-             common 调度中枢与共享底座（task_scheduler）/ data_tools 治理工具 /
+             common 调度中枢（task_scheduler）/ data_tools 治理工具 /
              textmining 文本因子 / model_train 研报复现训练 / timing 个人纪律件
              入口层纪律（test_layering 守卫）：依赖单向（只准 import 库层）、实验入口
-             禁止被其它脚本反向 import、真源不落本层（超参在 model.params 等）。
+             禁止被其它脚本反向 import、真源不落本层（超参在 model.params 等）、
+             库层不得反向 import 本层。
 config/      参数真源 —— settings.yaml（环境与数据源）/ baselines.yaml（基线登记表）/
              schedule.yaml（调度登记表）
 tests/       123 个测试文件，覆盖库层与生产链
@@ -204,7 +211,7 @@ python -m scripts.live.yqcore rank --preset dingban           # 每日出榜
 python -m scripts.reporting.yqcore_dashboard --open           # 定版看板
 python -m scripts.reporting.factor_board                      # 因子看板
 python -m scripts.reporting.strategy_home                     # 策略首页（回测详情）+ 模拟持仓页
-python -m scripts.evaluation.caliber --signal <key>           # 单策略回测
+python -m evaluation.caliber --signal <key>                   # 单策略回测
 ```
 
 > **数据源说明**：主数据源 AmazingData 为商业分发的 SDK（非公开，需自行获取授权）。

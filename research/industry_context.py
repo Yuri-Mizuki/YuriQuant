@@ -64,8 +64,8 @@
 
 ## 用法
 
-    python -m scripts.builders.industry_context --check          # 体检：覆盖率/权重/成员数
-    python -m scripts.builders.industry_context --check --freq M --start 2021-01-01
+    python -m research.industry_context --check          # 体检：覆盖率/权重/成员数
+    python -m research.industry_context --check --freq M --start 2021-01-01
 """
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import Config  # noqa: E402
 from data.market_cap import build_shares_panel  # noqa: E402

@@ -1,4 +1,4 @@
-"""统一评估口径（``scripts/evaluation/caliber.py`` + ``config/baselines.yaml``）回归。
+"""统一评估口径（``evaluation/caliber.py`` + ``config/baselines.yaml``）回归。
 
 2026-10-13 建立。锁死三件事：
 1. 定版登记表的 schema 与不变量（无 family 的 production 仅 1 条；同族档位 tier 唯一且
@@ -19,7 +19,7 @@ import pytest
 # 登记表
 # ---------------------------------------------------------------------------
 def test_registry_schema_and_invariants():
-    from scripts.evaluation.caliber import SIGNALS, WINDOWS, load_registry
+    from evaluation.caliber import SIGNALS, WINDOWS, load_registry
 
     reg = load_registry()
     bl = reg.get("baselines") or []
@@ -86,7 +86,7 @@ def test_registry_schema_and_invariants():
 
 def test_registry_family_entries_are_consistent():
     """有 family 的条目必须给 tier；无 family 的不该有 tier（防半迁移状态）。"""
-    from scripts.evaluation.caliber import load_registry
+    from evaluation.caliber import load_registry
 
     for b in load_registry().get("baselines") or []:
         if b.get("family"):
@@ -96,7 +96,7 @@ def test_registry_family_entries_are_consistent():
 
 
 def test_registry_conventions_match_code():
-    from scripts.evaluation.caliber import DEFAULT_WINDOW, WINDOWS, load_registry
+    from evaluation.caliber import DEFAULT_WINDOW, WINDOWS, load_registry
 
     conv = (load_registry().get("conventions") or {})
     assert conv.get("windows", {}).get("prod") == WINDOWS["prod"]
@@ -108,7 +108,7 @@ def test_registry_conventions_match_code():
 # 口径原语
 # ---------------------------------------------------------------------------
 def test_rebalance_dates_is_first_trading_day_of_month():
-    from scripts.evaluation.caliber import rebalance_dates
+    from evaluation.caliber import rebalance_dates
 
     idx = pd.bdate_range("2020-01-01", periods=400)
     reb = rebalance_dates(idx)
@@ -119,7 +119,7 @@ def test_rebalance_dates_is_first_trading_day_of_month():
 
 
 def test_fingerprint_deterministic_and_sensitive():
-    from scripts.evaluation.caliber import fingerprint_panel
+    from evaluation.caliber import fingerprint_panel
 
     p = pd.DataFrame(np.arange(12.0).reshape(4, 3),
                      index=pd.bdate_range("2020-01-01", periods=4))
@@ -131,7 +131,7 @@ def test_fingerprint_deterministic_and_sensitive():
 
 def test_sharpe_pair_geometric_le_arithmetic():
     from backtest.metrics import sharpe_ratio
-    from scripts.evaluation.caliber import sharpe_pair
+    from evaluation.caliber import sharpe_pair
 
     rng = np.random.default_rng(0)
     dr = pd.Series(rng.normal(0.0008, 0.012, 800),
@@ -143,7 +143,7 @@ def test_sharpe_pair_geometric_le_arithmetic():
 
 
 def test_sharpe_pair_degenerate_is_nan():
-    from scripts.evaluation.caliber import sharpe_pair
+    from evaluation.caliber import sharpe_pair
 
     dr = pd.Series([0.0] * 40, index=pd.bdate_range("2021-01-04", periods=40))
     out = sharpe_pair(dr)
@@ -152,7 +152,7 @@ def test_sharpe_pair_degenerate_is_nan():
 
 def test_cost_profile_kinds():
     from backtest.costs import ImpactCostModel, TransactionCosts
-    from scripts.evaluation.caliber import cost_profile
+    from evaluation.caliber import cost_profile
 
     imp = cost_profile("impact")
     assert isinstance(imp, TransactionCosts)
@@ -169,7 +169,7 @@ def test_cost_profile_kinds():
 # ---------------------------------------------------------------------------
 def _has_data() -> bool:
     try:
-        from scripts.evaluation.caliber import BASE_DIR
+        from evaluation.caliber import BASE_DIR
     except Exception:
         return False
     return (BASE_DIR / "close_adj.parquet").exists()
@@ -183,7 +183,7 @@ def test_load_context_warmup_extends_before_window():
     历史 < min_periods ⇒ ``rolling_covariance`` 返回 None ⇒ 组合静默空仓
     （压低 QP 约 2.7pp/年）。本测试锁死「暖机面板不截断」。
     """
-    from scripts.evaluation.caliber import load_context
+    from evaluation.caliber import load_context
 
     # 双机数据分布：ens_h1h5 的信号面板不在本机时跳过（本测试读真实面板，
     # 其余 caliber 用例均走 mock；面板缺失 ≠ 代码缺陷）。2026-11-20 加守卫。
@@ -201,7 +201,7 @@ def test_load_context_warmup_extends_before_window():
 # 口径组合（2026-10-14：生产口径 vs 研究压力口径）
 # ---------------------------------------------------------------------------
 def test_profiles_are_explicit_and_production_is_default():
-    from scripts.evaluation.caliber import DEFAULT_PROFILE, PROFILES
+    from evaluation.caliber import DEFAULT_PROFILE, PROFILES
 
     assert DEFAULT_PROFILE == "production"
     p = PROFILES["production"]
@@ -214,7 +214,7 @@ def test_profiles_are_explicit_and_production_is_default():
 def test_cost_profile_production_matches_default_costs():
     """``cost_profile("production")`` 必须与生产真源 ``default_costs()`` 逐字同源。"""
     from backtest.costs import default_costs
-    from scripts.evaluation.caliber import cost_profile
+    from evaluation.caliber import cost_profile
 
     a, b = cost_profile("production"), default_costs()
     assert a.slippage_bp == b.slippage_bp
@@ -224,7 +224,7 @@ def test_cost_profile_production_matches_default_costs():
 
 
 def test_next_day_rebalance_is_trading_day_after_month_first():
-    from scripts.evaluation.caliber import next_day_rebalance
+    from evaluation.caliber import next_day_rebalance
 
     idx = pd.bdate_range("2020-01-01", periods=200)
     rb = next_day_rebalance(idx)
@@ -247,7 +247,7 @@ def test_rebalance_dates_match_engine_for_all_freqs(freq):
     本参数化列表」—— 漏掉的频率会静默逃过守卫。
     """
     from backtest.engine import VectorBacktest
-    from scripts.evaluation.caliber import REBALANCE_FREQS, rebalance_dates
+    from evaluation.caliber import REBALANCE_FREQS, rebalance_dates
 
     assert set(REBALANCE_FREQS) == {"D", "W", "2W", "M", "2M", "Q"}, \
         "REBALANCE_FREQS 变了 ⇒ 须同步本测试的参数化列表"
@@ -259,7 +259,7 @@ def test_rebalance_dates_match_engine_for_all_freqs(freq):
 
 def test_rebalance_dates_phase_takes_nth_trading_day():
     """``phase=p`` = 周期内第 p 个交易日，且每周/每月恰好一只（节假日回退末日）。"""
-    from scripts.evaluation.caliber import rebalance_dates
+    from evaluation.caliber import rebalance_dates
 
     # 含春节缺口：2024-02-05..02-09 整周只有 02-05、02-06、02-07、02-08 四个交易日
     idx = pd.DatetimeIndex(pd.to_datetime(
@@ -274,7 +274,7 @@ def test_rebalance_dates_phase_takes_nth_trading_day():
 
 
 def test_rebalance_dates_rejects_unknown_freq():
-    from scripts.evaluation.caliber import rebalance_dates
+    from evaluation.caliber import rebalance_dates
 
     with pytest.raises(KeyError):
         rebalance_dates(pd.bdate_range("2020-01-01", periods=10), freq="X")
@@ -282,7 +282,7 @@ def test_rebalance_dates_rejects_unknown_freq():
 
 def test_execution_open_without_fill_raises():
     """未加载成交价面板却要求 T+1 执行 → 必须明确报错（而非静默用 close）。"""
-    from scripts.evaluation.caliber import (
+    from evaluation.caliber import (
         CaliberContext,
         cost_profile,
         evaluate_strategy,
@@ -309,7 +309,7 @@ def test_execution_open_without_fill_raises():
 # ---------------------------------------------------------------------------
 def test_composite_signals_are_declared_without_path():
     """复合信号靠 components 现场构造，**不能**同时写 path（两个真相源会分叉）。"""
-    from scripts.evaluation.caliber import SIGNALS
+    from evaluation.caliber import SIGNALS
 
     comps = {k: v for k, v in SIGNALS.items() if v.get("components")}
     assert comps, "至少应有 gbdt_avg4 / gbdt_mid13 两条复合信号"
@@ -325,8 +325,8 @@ def test_composite_signals_are_declared_without_path():
 
 def test_weighted_rank_average_matches_experiment():
     """向量化加权实现必须与实验侧逐日实现**逐位一致**（重复面板 = 整数权重）。"""
-    from scripts.common.alla_common import rank_average
-    from scripts.evaluation.caliber import weighted_rank_average
+    from evaluation.caliber import weighted_rank_average
+    from research.alla_common import rank_average
 
     rng = np.random.default_rng(7)
     idx = pd.bdate_range("2020-01-01", periods=6)
@@ -342,7 +342,7 @@ def test_weighted_rank_average_matches_experiment():
 
 
 def test_weighted_rank_average_weights_and_nan():
-    from scripts.evaluation.caliber import weighted_rank_average
+    from evaluation.caliber import weighted_rank_average
 
     idx = pd.bdate_range("2020-01-01", periods=2)
     a = pd.DataFrame([[1.0, 2.0, 3.0], [3.0, 1.0, 2.0]], index=idx,
@@ -371,7 +371,7 @@ def test_apply_execution_mask_uses_signal_day_mask():
     构造：T0 日该股可交易且 T1 也可交易（mask[T0]=True），但 T2 不可交易
     （mask[T1]=False）。E=T1 应**保留**该股；若在 E 行读 mask[E]=mask[T1] 会误剔。
     """
-    from scripts.evaluation.caliber import apply_execution_mask
+    from evaluation.caliber import apply_execution_mask
 
     idx = pd.bdate_range("2024-01-01", periods=3)
     panel = pd.DataFrame({"a": [1.0, 2.0, 3.0], "b": [3.0, 2.0, 1.0]}, index=idx)

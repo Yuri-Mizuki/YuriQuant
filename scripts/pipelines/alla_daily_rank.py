@@ -183,7 +183,7 @@ MARKET_FEATURE_INDICES: tuple[str, ...] = ("000001_SH", "399317_SZ")
 #   legacy —— 旧口径（h1+h5 × ortho × 无慢信号 × 无 buffer），仅复现历史产物用；
 #              2026-10-19 起 `--preset` 缺省不再是 legacy（改为 dingban）。
 #   dingban —— README 定版（真源 reports/batch_920_consolidated/batch1_920_收尾对照表.md §⑭⑯ 与
-#              scripts/evaluation/signal_ensemble.py --variant defv）：
+#              evaluation/signal_ensemble.py --variant defv）：
 #              fundind 快信号 h1020 ⊕ 慢信号 s0.5 + buffer(15/40) 执行层。
 #   v1w2-cheap —— dingban 的 cheap_lever 微调版（baselines.yaml::v1w2-cheap）：
 #              buffer entry 0.15→0.08 + 快信号 h1 份额减半 0.25→0.125（其余均摊
@@ -1318,7 +1318,7 @@ def compute_fundamental_features(
         names: list[str], close_raw: pd.DataFrame,
         tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
     """基本面/分红因子（B族）：复用 build_alla_fundamental_factors 构建器（PIT）。"""
-    from scripts.builders.build_alla_fundamental_factors import build_fundamental_panels
+    from data.fundamental import build_fundamental_panels
 
     panels = build_fundamental_panels(
         close_raw, close_raw.index, close_raw.columns,
@@ -1622,46 +1622,13 @@ def _rank_average_single_day(panels: list[pd.DataFrame],
                              ) -> pd.Series:
     """单日截面（加权）秩平均（集成臂 h1+h5 合成）。
 
-    与实验侧 ``rolling_grid_alla::_rank_average`` 的**单日**情形同口径：对每只
-    股票取其在各模型预测中的截面百分位秩，仅在**有效模型数 >= min_panels** 且
-    该股在所有入选模型里都有预测（取交集）时求均值，否则不输出。
-
-    ``weights``（与 ``panels`` 对齐，缺失面板自动剔除对应权重）：给定时改为
-    ``Σw_k·r_k / Σw_k``（交集内全面板有效 ⇒ 分母恒为 Σw）——与实验侧
-    ``cheap_lever_revalidate_920::_wrank_avg`` 同口径；等权（或缺省）时**逐字
-    走原均值路径**（w=0.25×4 与 mean 仅差 float64 求和顺序 ULP）。
-
-    生产链只需要预测日一个截面，故不复用实验侧逐日实现（那会 import 跨模块
-    私有名，被 ``tests/test_layering`` 拦截）；一致性由
+    真源在 :func:`stats.rank_average.rank_average_single_day`（2026-11-29 收敛，
+    生产链与实验侧共用同一实现）；一致性由
     ``tests/test_alla_daily_rank.py::test_rank_average_matches_experiment`` 锁死。
     """
-    pairs = []
-    for p, w in zip(panels, weights if weights is not None
-                    else [None] * len(panels)):
-        row = p.iloc[0] if len(p) else None
-        if row is None:
-            continue
-        r = row.rank(pct=True)
-        r = r[~row.isna()]
-        pairs.append((r, w))
-    valid_codes = None
-    ranks = []
-    for r, _w in pairs:
-        ranks.append(r)
-        valid_codes = r.index if valid_codes is None else valid_codes.intersection(r.index)
-    # 返回全列（未入选者 NaN），与实验侧面板同形 —— 下游 build_ranking 会 dropna
-    out = pd.Series(np.nan, index=panels[0].columns, dtype="float32")
-    if len(ranks) < min_panels or valid_codes is None or not len(valid_codes):
-        return out
-    ws = ([w for _r, w in pairs] if weights is not None else None)
-    sub = pd.concat([r.reindex(valid_codes) for r in ranks], axis=1).dropna(axis=0)
-    if ws is None or len(set(ws)) == 1:
-        out.loc[sub.index] = sub.mean(axis=1).astype(np.float32)
-    else:
-        w = np.asarray(ws, dtype=float)
-        out.loc[sub.index] = ((sub.to_numpy() * w).sum(axis=1) / w.sum()
-                              ).astype(np.float32)
-    return out
+    from stats.rank_average import rank_average_single_day
+
+    return rank_average_single_day(panels, min_panels=min_panels, weights=weights)
 
 
 def train_and_predict(feats: dict, close_adj: pd.DataFrame,
@@ -1848,7 +1815,7 @@ def remove_task() -> str:
 # 主流程
 # ---------------------------------------------------------------------------
 def run(args) -> dict:
-    from scripts.common.alla_common import existence_mask
+    from research.alla_common import existence_mask
 
     t0 = time.time()
     if not args.skip_update:
@@ -1932,7 +1899,7 @@ def run(args) -> dict:
                  *cap_panel.shape,
                  "可用" if tail.get("industry") is not None else "缺失(退化为仅市值)")
     elif preproc == "ortho_fundind":
-        from scripts.common.alla_common import FUNDAMENTAL_FAMILY_SETS
+        from research.alla_common import FUNDAMENTAL_FAMILY_SETS
         cap_panel = compute_market_cap(tail["close_raw"], long_tables)
         set_panel_transform(make_ortho_fundind_transform(
             cap_panel, tail.get("industry"), FUNDAMENTAL_FAMILY_SETS))
@@ -2080,8 +2047,9 @@ def run(args) -> dict:
     slow_lam = float(getattr(args, "slow_blend", 0.0) or 0.0)
     slow_meta: dict = {}
     if slow_lam > 0:
-        from scripts.evaluation.fundamental_blend import build_slow_panel, month_firsts
-        from scripts.common import alla_common as _AC
+        from backtest.calendar import month_firsts
+        from evaluation.fundamental_blend import build_slow_panel
+        from research import alla_common as _AC
 
         _base = _AC.load_base()
         _bmf = month_firsts(pd.DatetimeIndex(_base["close"].index))

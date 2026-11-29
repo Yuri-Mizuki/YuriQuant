@@ -87,7 +87,7 @@ def _sue(df: pd.DataFrame, field: str, drift: bool) -> pd.DataFrame:
 
 # --------------------------------------------------------------------- 主建
 def build(only: str | None = None) -> dict[str, pd.DataFrame]:
-    from scripts.builders.build_alla_fundamental_factors import (
+    from data.fundamental import (
         add_single_quarter,
         add_ttm_yoy,
         load_panels,

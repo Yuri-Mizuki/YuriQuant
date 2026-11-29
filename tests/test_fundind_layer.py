@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from scripts.common import alla_common as AC
+from research import alla_common as AC
 
 
 def _mk_panel(path: Path) -> None:

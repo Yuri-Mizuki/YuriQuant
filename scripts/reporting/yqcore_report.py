@@ -50,7 +50,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backtest.metrics import drawdown_series  # noqa: E402
-from scripts.evaluation import caliber as cal  # noqa: E402
+from evaluation import caliber as cal  # noqa: E402
 from strategy.registry import TIERS, describe, get_tier  # noqa: E402
 
 END_ALIGN = 20260907
@@ -104,7 +104,8 @@ def run_tier(name: str, cost, capital: float, lot_size: int | None,
 
     signal_days = None
     if overlay:
-        from scripts.portfolio.topping_overlay import overlay_plan, wrap as wrap_overlay
+        from research.topping_overlay import overlay_plan
+        from research.topping_overlay import wrap as wrap_overlay
         signal_days, inner_exec = overlay_plan(
             ctx.pred.index, freq="M", overlay_id=overlay, execution="open")
         strat = wrap_overlay(strat, overlay, inner_dates=inner_exec)

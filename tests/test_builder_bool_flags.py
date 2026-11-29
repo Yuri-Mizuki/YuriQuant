@@ -112,7 +112,7 @@ _MKTCAP_WAN_MAX = 3.3e8
 
 
 def test_level_factor_clip_is_not_ratio_clip():
-    from scripts.builders.build_alla_fundamental_factors import (
+    from data.fundamental import (
         CLIP_LEVEL,
         CLIP_RATIO,
         LEVEL_FACTORS,
@@ -133,7 +133,7 @@ def test_level_factor_clip_is_not_ratio_clip():
 
 def test_float_mktcap_survives_level_clip():
     """万元量级的市值面板（覆盖实测 p50≈4.4e5 ~ max≈3.3e8）经裁剪后原样保留。"""
-    from scripts.builders.build_alla_fundamental_factors import CLIP_LEVEL
+    from data.fundamental import CLIP_LEVEL
 
     rng = np.random.default_rng(0)
     # 万元口径：1e4 万元（1 亿）~ 1e9 万元（1 万亿），横跨实测 p50 与 max

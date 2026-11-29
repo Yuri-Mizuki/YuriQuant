@@ -12,7 +12,7 @@ ETF 轮动扩展面板（生产组件）
 所有面板均为 PIT：份额只知 ``ANN_DATE <= t``，折溢价当日可得。
 
 被 `scripts/portfolio/etf_champ_signals.py`（生产信号板）与
-`scripts/portfolio/etf_rotation_engine.py`（回测引擎）共用。
+`research/etf_rotation_engine.py`（回测引擎）共用。
 历史变体清单与实验主循环已于 2026-10-29 随实验记录一并回收，结论见
 ``reports/etf_contest5/README.md`` §六。
 """

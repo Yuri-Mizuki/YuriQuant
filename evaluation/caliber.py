@@ -31,8 +31,8 @@
 
 用法::
 
-    from scripts.evaluation.caliber import get_profile, load_context
-    from scripts.evaluation.caliber import cost_profile, evaluate_strategy
+    from evaluation.caliber import get_profile, load_context
+    from evaluation.caliber import cost_profile, evaluate_strategy
     from strategy.cross_section import BufferedTopFracLongOnly
 
     p = get_profile("production")                          # 生产口径（默认）
@@ -42,8 +42,8 @@
 
 命令行（复算 / 校验登记表）::
 
-    D:/python/Python312/python.exe scripts/evaluation/caliber.py --check
-    D:/python/Python312/python.exe scripts/evaluation/caliber.py --profile fair --check
+    D:/python/Python312/python.exe -m evaluation.caliber --check
+    D:/python/Python312/python.exe -m evaluation.caliber --profile fair --check
 """
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -80,7 +80,8 @@ from backtest.metrics import (  # noqa: E402
 from config import Config, baselines_path, load_baselines  # noqa: E402
 from data.tradability import apply_execution_mask  # noqa: E402,F401  (re-export)
 from optimize.multi_period import PrecomputedWeightsStrategy  # noqa: E402
-from scripts.common.alla_common import load_same_day_mask  # noqa: E402
+from research.alla_common import load_same_day_mask  # noqa: E402
+from stats.rank_average import weighted_rank_average  # noqa: E402
 from stats.robust_stats import nw_tstat  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -107,10 +108,15 @@ DEFAULT_WINDOW = "prod"
 
 #: 信号源登记。``path`` 为**本机** predict 宽表面板（date × code）。
 #: ``reproducible`` = 本机是否已具备该面板实体。
+#: 🚨 2026-11-29 起 **882 臂全组（ens_* / gbdt_h* / gbdt_avg4 / gbdt_mid13）为退役对照锚**
+#: （莉酱拍板：对照锚迁 f50，登记表 v1w-ortho882* 同日 superseded）。键**不删**：
+#: 历史结论复算、`test_caliber` 复合信号守卫与 superseded 条目的 signal_key 都还引用它们；
+#: 现役定版锚 = ``dingban_f50``（breadth）与 ``gbdt_mid13_f50``（focus）。
 SIGNALS: dict[str, dict] = {
     "ens_h1h5": {
         "path": "reports/alla_rolling_ortho/pred/ens_h1h5__h1.parquet",
-        "desc": "882 ortho · gbdt h1+h5 截面秩平均（**本机工作基线**）",
+        "desc": "882 ortho · gbdt h1+h5 截面秩平均（**退役对照锚**，2026-11-29 起"
+                "对照锚 = dingban_f50；登记表 v1w-ortho882* 已 superseded，键保留供历史臂复算）",
         "reproducible": True,
     },
     "gbdt_h1": {
@@ -166,7 +172,7 @@ SIGNALS: dict[str, dict] = {
     # 生产定版信号（fundind 快信号 h1020 ⊕ 慢信号 s0.5）。
     # 🚨 2026-10-14 更正：该信号**不是** ``stage_ensemble`` 的产物 —— 该阶段只写
     # ``ens_rgr`` / ``ens_h1h5`` / ``ens_all``（源码 ``rolling_grid_alla.py:1588-1596``），
-    # **没有** ``ens_h1020``。它由 ``scripts/evaluation/signal_ensemble.py
+    # **没有** ``ens_h1020``。它由 ``evaluation/signal_ensemble.py
     # --variant defv`` **现场构造**：``_rank_average([gbdt__h1, h5, h10, h20])``
     # ⊕ ``0.5·rank(slow)``（slow 来自 ``fundamental_blend.build_slow_panel``）。
     # ✅ 2026-10-21（批次 12/13）：pred 四件套已随 920 产物同步到本机，defv 面板
@@ -177,7 +183,7 @@ SIGNALS: dict[str, dict] = {
         "path": "reports/frontier_audit_920_reval/defv_sig__h1.parquet",
         "desc": "920 fundind · h1/5/10/20 秩平均 ⊕ 慢信号 s0.5（**生产定版**）",
         "reproducible": True,
-        "construct": "scripts/evaluation/signal_ensemble.py --variant defv",
+        "construct": "evaluation/signal_ensemble.py --variant defv",
         "regen_inputs": ("reports/alla_rolling_ortho920fundind/pred/"
                          "gbdt__h{1,5,10,20}.parquet"),
     },
@@ -191,7 +197,7 @@ SIGNALS: dict[str, dict] = {
         "path": "reports/alla_rolling_ortho920fundind/pred/defv__h1.parquet",
         "desc": "920 fundind defv（**本机重建代理**，非登记指纹）",
         "reproducible": True,
-        "construct": "scripts/evaluation/signal_ensemble.py --variant defv --sig-only",
+        "construct": "evaluation/signal_ensemble.py --variant defv --sig-only",
         "regen_inputs": ("reports/alla_rolling_ortho920fundind/pred/"
                          "gbdt__h{1,5,10,20}.parquet"),
     },
@@ -202,7 +208,7 @@ SIGNALS: dict[str, dict] = {
         "path": "reports/alla_rolling_ab_f50/pred/defv__h1.parquet",
         "desc": "ab_f50 · h1/5/10/20 秩平均 ⊕ 慢信号 s0.5（**当前定版**）",
         "reproducible": True,
-        "construct": ("scripts/evaluation/signal_ensemble.py --variant defv --sig-only "
+        "construct": ("evaluation/signal_ensemble.py --variant defv --sig-only "
                       "--pred-dir reports/alla_rolling_ab_f50"),
         "regen_inputs": ("reports/alla_rolling_ab_f50/pred/"
                          "gbdt__h{1,5,10,20}.parquet"),
@@ -233,6 +239,24 @@ SIGNALS: dict[str, dict] = {
         "desc": "ab_f50 · gbdt h1:h5:h10:h20 = 2:1:1:2 秩平均（focus 登记信号）",
         "reproducible": True,
     },
+    # ---- 行业轮动线合法基线（2026-11-29，P0②，baselines.yaml `ind-*` 条目）----
+    # ⚠️ **行业层信号（date × 申万一级行业代码），不是个股 pred**：
+    # `load_context` 的个股 close/fwd/mask 面板对行业代码无意义 ⇒ **禁止**
+    # `caliber --signal ind_*` 出数（会得到无意义回测）。metrics 由
+    # `scripts/portfolio/industry_rotation.py --save-panels` 产出（月频 T→T+1
+    # 收盘、Top5、13.5bp 单边、2018 起），登记值出处 `reports/industry_rotation/
+    # baselines.json`。登记进 SIGNALS 只为满足登记表 schema（signal_key 可解析）
+    # 与统一指纹出口。
+    "ind_eqw_hold": {
+        "path": "reports/industry_rotation/panels/eqw_hold.parquet",
+        "desc": "行业基线 · 31 行业等权买入持有分期收益（非个股信号，勿走引擎）",
+        "reproducible": True,
+    },
+    "ind_mom12_1": {
+        "path": "reports/industry_rotation/panels/mom12_1.parquet",
+        "desc": "行业基线 · 31 行业 mom12_1 信号面板（非个股信号，勿走引擎）",
+        "reproducible": True,
+    },
 }
 
 #: 默认资金规模（冲击成本的量纲依赖它）。**注意**：生产口径是 ``1e6``（见 PROFILES），
@@ -256,7 +280,7 @@ class Profile:
 
     2026-10-14 新增。此前 caliber 只硬编码了「研究压力口径」
     （impact / close / 1e8），而生产定版 ``v1-dingban`` 的口径是
-    「固定 10bp / T+1 open / 1e6」（源：``scripts/evaluation/signal_ensemble.py``）
+    「固定 10bp / T+1 open / 1e6」（源：``evaluation/signal_ensemble.py``）
     —— **三项都不同**，导致两条基线的绝对数字被跨口径并列（实测差 0.75pp）。
     现在口径组合显式化，`describe()` 会把 profile 打进横幅，随结论一起引用。
     """
@@ -391,45 +415,6 @@ class CaliberContext:
     @property
     def n_days(self) -> int:
         return len(self.pred)
-
-
-def weighted_rank_average(panels: list[pd.DataFrame],
-                          weights: list[float] | None = None) -> pd.DataFrame:
-    """多面板**加权**截面秩平均 —— 复合信号的唯一构造口径。
-
-    ``Σ w_k · rank_pct_k / Σ w_k``，只在**各面板都有值**的格上输出（取交集）。
-    与 ``scripts/common/alla_common.rank_average``（逐日循环实现）同口径，但
-    **向量化**（``rank(axis=1)``）：2000 日 × 5800 列从 ~10 秒降到 ~1 秒。
-
-    为什么放在 caliber 而不是复用实验侧：复合信号必须能被 ``load_context``
-    构造，否则登记表里会出现「只有某探针脚本能算出来的信号」；两边口径一致由
-    ``tests/test_caliber.py::test_weighted_rank_average_matches_experiment`` 锁死。
-
-    Args:
-        panels: 同形面板列表（date × code）。
-        weights: 与 ``panels`` 对齐；``None`` = 等权。给 ``None`` 与给全 1 结果相同。
-    """
-    if not panels:
-        raise ValueError("weighted_rank_average 需要至少一份面板")
-    w = np.ones(len(panels)) if weights is None else np.asarray(weights, float)
-    if len(w) != len(panels):
-        raise ValueError(f"权重数 {len(w)} 与面板数 {len(panels)} 不一致")
-    if np.any(w < 0) or not np.any(w > 0):
-        raise ValueError(f"权重须非负且不全为 0：{w}")
-
-    base = panels[0]
-    ranks, valid = [], None
-    for p, wi in zip(panels, w):
-        if wi == 0:                        # 零权重分量不参与，也不该约束交集
-            continue
-        p = p.reindex(index=base.index, columns=base.columns)
-        ranks.append(wi * p.rank(axis=1, pct=True))
-        v = p.notna()
-        valid = v if valid is None else (valid & v)
-    if not ranks:
-        raise ValueError("所有分量权重都是 0，无法构造复合信号")
-    out = sum(ranks) / w.sum()
-    return out.where(valid).astype("float32")
 
 
 def _composite_panel(signal: str) -> pd.DataFrame:
@@ -608,7 +593,7 @@ def next_day_rebalance(idx: pd.DatetimeIndex, freq: str = "M",
     """T+1 成交口径的**执行日**集合：每个调仓信号日（:func:`rebalance_dates`）的
     **次一交易日**。
 
-    与 ``scripts/evaluation/signal_ensemble.py`` 及 ``rolling_grid_alla`` 的
+    与 ``evaluation/signal_ensemble.py`` 及 ``rolling_grid_alla`` 的
     ``execution != "close"`` 分支逐字一致（信号 T 收盘产生、T+1 开盘执行）。
 
     2026-10-19 口径修复：本集合只用于 ``run(rebalance_days=...)``；
@@ -898,8 +883,8 @@ def _check(signal: str, window: str, prof_name: str, cost_kind: str,
     if overlay:
         # 组合层 overlay：只缩权重，换手/成本/整手仍由引擎算（见 strategy/overlay.py）。
         # 周频 overlay 需要「月频选股日 ∪ 周频倍率变化日」的显式调仓计划。
-        from scripts.portfolio.topping_overlay import (
-            overlay_plan, wrap as _wrap_overlay)
+        from research.topping_overlay import overlay_plan
+        from research.topping_overlay import wrap as _wrap_overlay
         ov_days, inner_exec = overlay_plan(ctx.pred.index, freq=freq,
                                            overlay_id=overlay,
                                            execution=execution)
@@ -938,7 +923,9 @@ def _check(signal: str, window: str, prof_name: str, cost_kind: str,
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--signal", default="ens_h1h5", choices=sorted(SIGNALS))
+    ap.add_argument("--signal", default="dingban_f50", choices=sorted(SIGNALS),
+                    help="默认 = 当前定版锚 dingban_f50（2026-11-29 起；原默认 "
+                         "ens_h1h5 属 882 退役对照锚，历史复算请显式传）")
     ap.add_argument("--window", default=DEFAULT_WINDOW, choices=sorted(WINDOWS))
     ap.add_argument("--signal-path", default="",
                     help="直接指定信号面板，覆盖 --signal 的登记路径。用途："

@@ -38,7 +38,7 @@ def run_main_strategy_backtest(frac: float = 0.10):
     from backtest.costs import default_costs
     from backtest.engine import VectorBacktest
     from backtest.metrics import annual_return
-    from scripts.common.alla_common import load_base, load_same_day_mask
+    from research.alla_common import load_base, load_same_day_mask
     from strategy.cross_section import TopFracLongOnly
 
     base = load_base()

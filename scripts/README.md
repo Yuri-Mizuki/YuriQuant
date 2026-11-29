@@ -1,6 +1,6 @@
 # scripts 入口索引
 
-> 自动生成（124 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
+> 自动生成（115 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
 
 约定：`python -m scripts.<目录>.<文件名>` 运行；`scripts/archive/` 已于 2026-11-18 整体下线（活代码已上移，其余删除）；实验结论查 `reports/README.md` §一「结论速查」，产物落盘规则见其 §1.6。
 
@@ -19,6 +19,7 @@
 | `builders/build_alla_factor_neutralized.py` | 预计算全注册因子的因子层中性化面板（#3 优化）。 |
 | `builders/build_alla_factor_neutralized_fundind.py` | E5 变体：基本面族「只对行业中性化」的面板变体（TODO_ARCHIVE 册Ⅲ 批次 6）。 |
 | `builders/build_alla_fundamental_factors.py` | 全A财务报表基本面因子面板（B族）→ 并入 all_a_2018_2026 数据集。 |
+| `builders/build_alla_fundfresh_factors.py` | 全A「原始科目增量」基本面因子面板（东吴端到端基本面报告迁移，2026-11-28）。 |
 | `builders/build_alla_holder_dyn_factors.py` | 全A 股东/内部人**动态持股**因子面板（holder_dyn 族）→ 并入 all_a_2018_2026。 |
 | `builders/build_alla_holder_factors.py` | 全A股东结构行为因子面板 → 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_llmmcts_factors.py` | LLM-MCTS 候选公式入库（all-A 域求值，2026-10-08）。 |
@@ -32,16 +33,12 @@
 | `builders/build_replica_factors.py` | 研报复现专用个股因子构建（只在 `reports/report_replica/` 落盘，不进 920 因子库）。 |
 | `builders/common.py` | 全A builder 共用件（2026-09-11 自 11 个 build_alla_* builder 收敛）。 |
 | `builders/fetch_alla_history.py` | 全A历史数据回填（2015~now）——分批断点续拉版。 |
-| `builders/industry_context.py` | 申万一级行业上下文：PIT 行业归属 + 自由流通市值权重 + 调仓日 |
 
 ## common
 
 | 脚本 | 说明 |
 |---|---|
-| `common/alla_common.py` | 全A滚动实验的**共享底座**（2026-10-19 架构清理）。 |
 | `common/cli_common.py` | 脚本层公共 CLI 骨架 |
-| `common/feature_funnel.py` | 特征选择漏斗（覆盖率 → 去冗余 → 质量分截断）—— 口径中性的单一实现。 |
-| `common/fundamental_common.py` | 财报长表的 TTM / 单季拆解公共函数（2026-09-11 收敛）。 |
 | `common/im_features.py` | ``im_*`` 分钟特征装载与评估窗口对齐（GFlowNet / GP 第二层共用口径）。 |
 | `common/portfolio_common.py` | 跨实验脚本共享的组合编排组件（无 CLI 入口） |
 | `common/power.py` | 任务运行期间请求系统保持唤醒（**在本机 S0 连接待机下无效，见下**）。 |
@@ -57,15 +54,6 @@
 | `data_tools/memory_lint.py` | 记忆层治理校验（memory_lint，2026-11-03）。 |
 | `data_tools/new_experiment.py` | 新建实验目录：一条命令完成「建目录 + 复制模板 + 登记判定」。 |
 | `data_tools/recycle.py` | 走 Windows 回收站删除（**不永久删除**），供维护类脚本复用。 |
-
-## evaluation
-
-| 脚本 | 说明 |
-|---|---|
-| `evaluation/caliber.py` | 统一评估口径 —— 全项目**唯一真源**（2026-10-13 建立）。 |
-| `evaluation/fundamental_blend.py` | E3 基本面慢信号 ⊕ 快信号双层融合（信达式分域建模 + 预测层 λ 加权）。 |
-| `evaluation/horizon_mix.py` | E1'' horizon 混合消融：把慢 horizon OOS 预测混入 ens_h1h5 的对照实验。 |
-| `evaluation/signal_ensemble.py` | 批次 1.4：定版信号（h1020）的 buffer(20/30) 臂 vs naive top20。 |
 
 ## factors
 
@@ -108,12 +96,14 @@
 | `ingest/fetch_status_batched.py` | 分段拉取全A历史状态表（涨跌停/停牌/ST/除权标记）——增量断点续拉版。 |
 | `ingest/update_data.py` | 每日数据更新脚本 |
 | `ingest/update_etf.py` | ETF 数据更新脚本 |
+| `ingest/update_sdk_events.py` | 无生产者 SDK 批量事件表的每日增量（两融/龙虎榜/大宗/质押/预告/快报/限售解禁）。 |
 | `ingest/update_sw_industry.py` | 更新申万一级行业指数日线（31 条，1999-12 起） |
 
 ## live
 
 | 脚本 | 说明 |
 |---|---|
+| `live/etf_live.py` | ETF 多资产轮动 · 纸面账户（Top3，2026-11-28） |
 | `live/inc_pure_live.py` | `inc_pure` 实盘出单器：董监高主动增持 → T+1 开盘集合竞价买入，持 20 个交易日 |
 | `live/show_holdings.py` | yqcore-focus-k8 持仓查询（只读，随时可跑） |
 | `live/solo_live.py` | yqcore-focus-k8 生产持仓生成器（2026-11-10 建立）。 |
@@ -146,10 +136,7 @@
 | `portfolio/corr_sector.py` | 相关性行业归属面板（"长得像谁"）—— 构建 + 与申万标签的重叠率诊断 |
 | `portfolio/etf_champ_signals.py` | ETF 轮动生产信号板（monthly / balanced） |
 | `portfolio/etf_contest5_eval.py` | ETF 轮动 · 档位评测（80 个滚动 2 月窗口，口径统一 T+1 open） |
-| `portfolio/etf_contest_spec.py` | ETF 轮动定版参数（单一真源，2026-10-27 锁定 / 2026-11-19 去比赛化） |
 | `portfolio/etf_pool_monitor.py` | 池内环境监测：策略「机制条件」是否还成立的唯一事前指标（2026-10-30）。 |
-| `portfolio/etf_rotation_engine.py` | ETF 轮动回测引擎（数据装载 / 面板 / 回测 / 出场调度） |
-| `portfolio/etf_rotation_panels.py` | ETF 轮动扩展面板（生产组件） |
 | `portfolio/industry_rotation.py` | 行业池轮动线（独立实验线，不与 ETF 三锋混跑）。 |
 | `portfolio/k8_buffer_scan.py` | k8 缓冲带 `exit_mult` 在**生产口径 + 21 相位**下的复核（2026-11-25）。 |
 | `portfolio/microcap_ref.py` | 微盘对照臂：把「小盘 beta」与「模型 alpha」分开（2026-11-25 建）。 |
@@ -157,7 +144,6 @@
 | `portfolio/report_replica.py` | 研报复现线（国泰海通 2026-10-29《七维共振》）· 只做可行的部分。 |
 | `portfolio/style_attribution.py` | yqcore 三档 Barra 风格归因（TODO P1 ⑬，2026-11-25 建）。 |
 | `portfolio/style_exposure_check.py` | 定版持仓的 Barra 风格暴露体检（2026-11-25 建）。 |
-| `portfolio/topping_overlay.py` | 「过热降仓」overlay 的落地实现（2026-11-26 建）。 |
 
 ## reporting
 

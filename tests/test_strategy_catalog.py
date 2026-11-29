@@ -8,8 +8,8 @@ from __future__ import annotations
 
 
 def test_every_etf_profile_is_registered():
+    from research.etf_contest_spec import RETIRED_PROFILES
     from scripts.portfolio.etf_champ_signals import PROFILES
-    from scripts.portfolio.etf_contest_spec import RETIRED_PROFILES
     from strategy.catalog import CATALOG
 
     etf = {e.profile for e in CATALOG.values() if e.kind == "etf"}

@@ -3,9 +3,9 @@
 2026-11-18 从 ``scripts/archive/e2e_common.py`` 提取。原模块拆成三份后：
 
 - 本模块：``im_*`` 接入（数据集参数化，不绑具体库）
-- :mod:`scripts.common.feature_funnel`：``select_features``（口径中性）
 - 删除：``load_daily_data`` / ``load_library_grid_panels`` / ``DATASET`` 等
-  HS300 绑定项（读死 ``daily_hs300.parquet`` + ``hs300_2022_2025`` 库）
+  HS300 绑定项（读死 ``daily_hs300.parquet`` + ``hs300_2022_2025`` 库）；
+  原 ``feature_funnel.select_features`` 因 0 消费者于 2026-11-29 删除
 
 ⚠️ 现状（2026-11-18 实测）：``im_*`` 面板在活跃库 ``all_a_2018_2026`` 里
 **0 个**；归档的 ``hs300_2022_2025`` registry 有 95 条但 ``panels/`` 下 0 个文件。

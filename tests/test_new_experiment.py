@@ -39,12 +39,12 @@ def test_packaged_template_is_tracked_and_exists():
 
 def test_render_fills_placeholders_and_keeps_four_elements():
     text = NE.render_readme("my_probe", "判负：无增量", 
-                            "scripts/evaluation/my_probe.py", "2026-11-06")
+                            "scripts/factors/my_probe.py", "2026-11-06")
     for leftover in ("<实验名>", "<一句话判定>", "YYYY-MM-DD",
                      "scripts/<域>/<脚本名>.py", "scripts.<域>.<脚本名>"):
         assert leftover not in text, f"占位符未替换：{leftover}"
     assert "my_probe" in text and "判负：无增量" in text
-    assert "scripts/evaluation/my_probe.py" in text
+    assert "scripts/factors/my_probe.py" in text
     assert "<!--" not in text, "HTML 注释应被剥掉"
     for el in ELEMENTS:
         assert el in text, f"四要素缺「{el}」标题"

@@ -223,7 +223,7 @@ def build_fundamental_vars(cal_idx: pd.DatetimeIndex, codes: pd.Index,
     市值口径：mktcap 面板 = TOT_SHARE×close（`_base` 同款），财务侧用
     `_base/market_cap`（构建器同源），保证分子分母一致。
     """
-    from scripts.builders.build_alla_fundamental_factors import add_ttm_yoy
+    from data.fundamental import add_ttm_yoy
     out: dict[str, pd.DataFrame] = {}
 
     # TTM 序列

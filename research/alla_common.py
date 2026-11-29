@@ -1,11 +1,13 @@
-"""全A滚动实验的**共享底座**（2026-10-19 架构清理）。
+"""全A滚动实验的**共享底座**。
 
 背景：``scripts/pipelines/rolling_grid_alla.py`` 是实验入口（含 argparse /
 ``__main__``），却被 25 个脚本反向 import 其内部件（``load_base`` / ``res_metrics``
 / ``FeatureStore`` / ``_rank_average`` ……）——入口一改签名就断一片。
-本模块把这些**无副作用**的共享件下沉到 ``scripts/common/``，入口与实验脚本都
-只依赖这里；入口脚本自身不再被任何 live 脚本 import（``tests/test_layering.py``
-新增自动守卫）。
+2026-10-19 先把这些**无副作用**的共享件下沉到 ``scripts/common/``；2026-11-29
+按「入口层不得被库层反向依赖」的判据再晋升到库层 ``research/``（``evaluation``
+的 caliber / signal_ensemble / fundamental_blend / horizon_mix 都消费它）。
+入口与实验脚本只依赖这里；入口脚本自身不被任何 live 脚本 import
+（``tests/test_layering.py`` 自动守卫）。
 
 边界：只放「读面板 + 纯计算 + 常量」，不放进 argparse / 训练 / 阶段编排。
 """
@@ -25,7 +27,7 @@ from backtest.metrics import (
 )
 from data.atomic_io import write_parquet_atomic
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 DATASET = "all_a_2018_2026"
 #: 主实验产物根（``_base`` / ``pred`` / ``selection`` 所在）；与 --preproc 输出
 #: 目录无关——``_base`` 永远由主臂 ``stage_prep`` 落到这里。
@@ -316,30 +318,7 @@ def res_metrics(dr: pd.Series, bench: pd.Series,
 
 
 def rank_average(panels: list[pd.DataFrame], min_panels: int = 2) -> pd.DataFrame:
-    """逐日截面秩平均（与 calc_ic 的 Spearman 同口径的单调变换）。"""
-    out = pd.DataFrame(np.nan, index=panels[0].index, columns=panels[0].columns)
-    if not panels:
-        return out
-    codes = panels[0].columns
-    for d in panels[0].index:
-        ranks = []
-        for p in panels:
-            if d not in p.index:
-                continue
-            row = p.loc[d]
-            r = row.rank(pct=True)
-            r = r[~row.isna()]
-            ranks.append(r)
-        # 对齐当日所有面板的有效代码，取交集计数
-        valid_codes = ranks[0].index if ranks else codes[:0]
-        for r in ranks[1:]:
-            valid_codes = valid_codes.intersection(r.index)
-        if len(valid_codes) < 1 or len(ranks) < min_panels:
-            continue
-        sub = [r.reindex(valid_codes) for r in ranks]
-        ok = pd.concat(sub, axis=1).dropna(axis=0)
-        if len(ok) < 30:
-            out.loc[d, valid_codes] = pd.concat(sub, axis=1).mean(axis=1)
-            continue
-        out.loc[d, ok.index] = ok.mean(axis=1).astype(np.float32)
-    return out
+    """逐日截面秩平均（等权；口径与 :func:`stats.rank_average.weighted_rank_average` 同源）。"""
+    from stats.rank_average import weighted_rank_average
+
+    return weighted_rank_average(panels, min_panels=min_panels)

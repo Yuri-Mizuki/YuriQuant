@@ -34,12 +34,13 @@ import pandas as pd
 
 from data.atomic_io import write_parquet_atomic  # noqa: E402
 from data.financials import to_datetime_col as to_datetime_col  # noqa: E402,F401
+
+# 行情面板真源已下沉 data.panels（2026-11-29）；这里重导出保持既有调用点不变
+from data.panels import KEEP_FROM, load_close_adj  # noqa: E402,F401
 from scripts.common.cli_common import setup_logging
 
 log = setup_logging("builders.common")
 
-#: 因子面板/IC 的统一起点（11 个 builder 曾各自复制同一字面量）
-KEEP_FROM = "2016-07-01"
 #: IC 融合的 horizon 族
 HORIZONS = (1, 5, 10, 20)
 #: IC 抽稀取列步长（全市场 5500+ 股，逐日 Spearman 抽 1/3 列加速）
@@ -155,34 +156,6 @@ def resolve_panel_file(ds: Path, name: str) -> Path | None:
 #: ic 融合的 coverage 下限——与 panels_neu 中性化的 MIN_COVERAGE 对齐，
 #  保证「ic_h 有列 ⟹ panels_neu 有文件」，方案 B 存在性门槛不再误触
 MIN_IC_COVERAGE = 0.3
-
-
-def load_close_adj(with_raw: bool = False):
-    """全A 复权收盘面板（date×code，float32，KEEP_FROM 起）——builder 唯一构建入口。
-
-    Returns:
-        ``close_adj``；``with_raw=True`` 时返回 ``(close_adj, close_raw)``。
-    """
-    from config import Config
-
-    cache_root = Path(str(Config.cache()["root"]))
-    daily = pd.read_parquet(cache_root / "daily_all_a.parquet")
-    daily.index = daily.index.set_levels(daily.index.levels[0].normalize(), level=0)
-    k0 = pd.Timestamp(KEEP_FROM)
-    daily = daily[daily.index.get_level_values(0) >= k0]
-
-    bf = pd.read_parquet(cache_root / "backward_factor.parquet")
-    bf.index = bf.index.normalize()
-    bf = bf.loc[bf.index >= k0]
-
-    close_raw = daily["close"].unstack()
-    # 只保留股票交集：bf 宽表含基金等非股票列，按 bf.columns 反向扩张会把
-    # 财务表里的基金一并带进因子面板（2026-09-07 清理 32 只 ETF 列的根源）
-    cols = close_raw.columns.intersection(bf.columns)
-    close_raw = close_raw.reindex(close_raw.index.intersection(bf.index), columns=cols)
-    bf = bf.reindex(index=close_raw.index, columns=close_raw.columns)
-    close_adj = (close_raw * bf).astype(np.float32)
-    return (close_adj, close_raw) if with_raw else close_adj
 
 
 # 日期列解析的唯一实现在 data.financials（PIT 展开也走它），这里只转出口；

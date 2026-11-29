@@ -1,7 +1,7 @@
 """E5 变体：基本面族「只对行业中性化」的面板变体（TODO_ARCHIVE 册Ⅲ 批次 6）。
 
 对照 build_alla_factor_neutralized（标准三步：去极值 → 行业+市值中性化 → zscore），
-本变体对**基本面/股东族**（``scripts.common.alla_common.FUNDAMENTAL_FAMILY_SETS``，
+本变体对**基本面/股东族**（``research.alla_common.FUNDAMENTAL_FAMILY_SETS``，
 即检验"ortho 二次压制"诊断的目标域）跳过市值中性化、只剥行业——保住 bp/ep/div_yield
 的价值/红利风格暴露，其余因子维持标准行业+市值中性化，输出到
 ``ds_root/panels_neu_fundind/``。
@@ -46,12 +46,12 @@ def main() -> None:
     args = ap.parse_args()
 
     from config import Config
-    from scripts.builders import common
-    from scripts.common.alla_common import (
+    from research.alla_common import (
         FUNDAMENTAL_FAMILY_SETS,
         FUNDIND_BASE_SUBDIR,
         FUNDIND_SUBDIR,
     )
+    from scripts.builders import common
 
     ds = Path(str(Config.get()["factor_library"]["root"])) / DATASET
     # 2026-11-18 起覆盖层**只存与基准层内容不同的因子**：默认范围 = 基本面/股东族

@@ -43,7 +43,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.common.alla_common import (  # noqa: E402
+from research.alla_common import (  # noqa: E402
     FUNDAMENTAL_FAMILY_SETS,
     FUNDIND_BASE_SUBDIR,
     FUNDIND_SUBDIR,

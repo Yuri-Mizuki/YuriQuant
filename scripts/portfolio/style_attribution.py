@@ -52,9 +52,9 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from research.barra import (  # noqa: E402
-    STYLE_VARS, load_barra_inputs, run_factor_returns)
-from scripts.portfolio.breadth_alpha import eqw_monthly, to_monthly  # noqa: E402
+from research.barra import STYLE_VARS  # noqa: E402
+from research.style_returns import style_monthly, to_monthly  # noqa: E402
+from scripts.portfolio.breadth_alpha import eqw_monthly  # noqa: E402
 from stats.robust_stats import ols_newey_west  # noqa: E402
 
 OUT = ROOT / "reports" / "style_attribution"
@@ -63,7 +63,6 @@ NAV_CSV_REG = ROOT / "reports" / "yqcore" / "nav_attrib_882.csv"
 TIERS = ("yqcore-breadth", "yqcore-focus-k15", "yqcore-focus-k8")
 CORE5 = ("lncap", "resid_vol", "btop", "momentum", "liquidity")
 NW_LAG = 3
-FR_CACHE = OUT / "factor_returns_monthly.csv"
 
 #: f50 数据态：信号面板目录 + 集中档复合信号（2:1:1:2 秩平均）
 F50_PRED = ROOT / "reports" / "alla_rolling_ab_f50" / "pred"
@@ -79,7 +78,7 @@ def build_f50_composite(force: bool = False) -> Path:
     """用 ab_f50 的 gbdt h1/h5/h10/h20 拼 ``gbdt_mid13``（与 caliber 复合口径同源）。"""
     if F50_COMPOSITE.exists() and not force:
         return F50_COMPOSITE
-    from scripts.evaluation.caliber import weighted_rank_average
+    from evaluation.caliber import weighted_rank_average
     parts = [pd.read_parquet(F50_PRED / f"gbdt__h{h}.parquet")
              for h in (1, 5, 10, 20)]
     comp = weighted_rank_average(parts, [2.0, 1.0, 1.0, 2.0])
@@ -96,7 +95,7 @@ def build_nav(force: bool = False, arm: str = "f50") -> pd.DataFrame:
     """
     import gc
 
-    from scripts.evaluation import caliber as cal
+    from evaluation import caliber as cal
     from strategy.registry import get_tier
 
     comp = build_f50_composite(force) if arm == "f50" else None
@@ -138,28 +137,8 @@ def build_nav(force: bool = False, arm: str = "f50") -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# 数据层
+# 数据层 / 回归
 # ---------------------------------------------------------------------------
-def style_monthly(rebuild: bool = False) -> pd.DataFrame:
-    """13 个风格的月度组合收益（Barra WLS 因子收益 → 月频复利）。"""
-    if FR_CACHE.exists() and not rebuild:
-        return pd.read_csv(FR_CACHE, index_col=0, parse_dates=True)
-
-    inputs = load_barra_inputs()
-    fr = run_factor_returns(inputs, begin="2018-12-01")
-    sty_cols = [c for c in fr.columns if c.startswith("sty:")]
-    if len(sty_cols) != len(STYLE_VARS):
-        raise RuntimeError(f"风格因子列缺失：{set(STYLE_VARS) - {c[4:] for c in sty_cols}}")
-    out = pd.DataFrame({c[4:]: to_monthly(fr[c]) for c in sty_cols})
-    meta = fr.attrs.get("meta")
-    if meta is not None:
-        OUT.mkdir(parents=True, exist_ok=True)
-        meta.to_csv(OUT / "factor_regression_meta.csv")
-    OUT.mkdir(parents=True, exist_ok=True)
-    out.to_csv(FR_CACHE)
-    return out
-
-
 def tier_monthly() -> pd.DataFrame:
     """三档月度收益（首月为不完整月，剔除；末日 2026-09 为半月，保留并与既有
     ``breadth_alpha`` 的 ``iloc[1:]`` 口径一致）。"""
@@ -244,8 +223,8 @@ def timing() -> int:
     ≈0 ⇒ 收益全部来自静态 carry（暴露长期不变、吃因子均值）。
     同时给 ``corr(e_t, f_t)``（同期）：显著为正说明只是追当期强势风格，不是预测。
     """
-    from scripts.common.alla_common import ds_root
-    from scripts.evaluation import caliber as cal
+    from evaluation import caliber as cal
+    from research.alla_common import ds_root
     from stats.robust_stats import nw_tstat
 
     sty = style_monthly()

@@ -38,7 +38,7 @@
 - ``12-01`` = 下一期信号日
 
 即「信号日 = 当月首个交易日，调仓（成交）= 次一交易日开盘」。
-见 ``scripts/evaluation/caliber.py::rebalance_dates``（``groupby(月).first()``）。
+见 ``evaluation/caliber.py::rebalance_dates``（``groupby(月).first()``）。
 """
 from __future__ import annotations
 

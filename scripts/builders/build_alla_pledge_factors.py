@@ -48,7 +48,7 @@ def _pit(report_df, cal_idx, codes, field):
 
 def load_panels():
     """复用 B族 的行情/股本加载：返回 close_adj, close_raw, balance。"""
-    from scripts.builders.build_alla_fundamental_factors import load_panels as _load
+    from data.fundamental import load_panels as _load
     close_adj, close_raw, income, balance, cashflow, equity, dividend = _load()
     return close_adj, close_raw, balance
 

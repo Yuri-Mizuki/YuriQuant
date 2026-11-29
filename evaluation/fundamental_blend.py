@@ -14,7 +14,7 @@
   - 合成 = 月初首个交易日的截面加权 nanmean；日频面板 ffill 展开
 
 用法：
-    python -m scripts.evaluation.fundamental_blend \
+    python -m evaluation.fundamental_blend \
         --pred-dir reports/alla_rolling_ortho --out reports/fundamental_blend
 """
 import argparse
@@ -24,16 +24,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from scripts.common import alla_common as AC
 from backtest import calendar as CAL
 from backtest.costs import default_costs
 from backtest.engine import VectorBacktest, build_execution_split
 from data.tradability import apply_execution_mask
+from research import alla_common as AC
 from strategy.cross_section import TopFracLongOnly
-
-
-def month_firsts(days: pd.DatetimeIndex) -> pd.DatetimeIndex:
-    return CAL.month_firsts(days)
 
 
 def month_lasts(days: pd.DatetimeIndex) -> pd.DatetimeIndex:
@@ -73,7 +69,7 @@ def build_slow_panel(base: dict, oos_days: pd.DatetimeIndex, ic_months: int,
     """
     close = base["close"]
     all_days = close.index
-    t0_days = month_firsts(oos_days)
+    t0_days = CAL.month_firsts(oos_days)
     ic_days_all = month_lasts(all_days)
     ic_days_all = ic_days_all[ic_days_all >= t0_days[0] - pd.Timedelta(days=500)]
     fwd20 = close.pct_change(20, fill_method=None).shift(-20)

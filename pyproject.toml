@@ -75,7 +75,7 @@ dev = [
 # 全部核心包（2026-08-29 补齐 model/optimize/monitoring/stats，
 # 此前 wheel 会静默缺失这四个包）
 packages = [
-    "backtest", "config", "data", "factor", "model", "monitoring",
+    "backtest", "config", "data", "evaluation", "factor", "model", "monitoring",
     "optimize", "research", "scripts", "stats", "strategy",
 ]
 

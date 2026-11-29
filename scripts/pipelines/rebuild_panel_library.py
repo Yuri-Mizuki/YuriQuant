@@ -3,7 +3,7 @@
 为什么需要它
 ------------
 定版口径（`alla_daily_rank --preset dingban`）的**慢信号** ``s0.5`` 直接读离线
-``ds_root/panels_neu`` 的月末截面（`scripts.evaluation.fundamental_blend::build_slow_panel`），
+``ds_root/panels_neu`` 的月末截面（`evaluation.fundamental_blend::build_slow_panel`），
 而该面板是 `build_alla_factor_neutralized` 的**批处理产物、不随新数据自动更新** ——
 `config/schedule.yaml` 里此前没有任何任务负责重建它。后果：慢信号长期停在最后一次
 手工重建的截面（2026-10-10 建于数据止 09-01），定版分数有一半是陈旧信号
@@ -59,7 +59,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.common.alla_common import (  # noqa: E402
+from research.alla_common import (  # noqa: E402
     FUNDIND_SUBDIR,
     layer_panel_file,
 )

@@ -42,28 +42,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from data.cache_helpers import load_index_returns  # noqa: E402
-from scripts.evaluation import caliber as cal  # noqa: E402
+from evaluation import caliber as cal  # noqa: E402
+from research.style_returns import month_last, to_monthly  # noqa: E402
 
 OUT = ROOT / "reports" / "breadth_alpha"
 NAV_CSV = ROOT / "reports" / "yqcore" / "nav.csv"
 TIER = "yqcore-breadth"
 LO, HI = "2019-01-02", "2026-09-07"
 COST_SIDE = 0.00135  # 与生产档一致的 13.5bp 单边
-
-
-def month_last(idx: pd.DatetimeIndex) -> pd.Series:
-    """每个自然月的**实际最后交易日**（``resample("ME")`` 给的是日历月末，会错位）。"""
-    per = idx.to_period("M")
-    return pd.Series(idx, index=per).groupby(level=0).last()
-
-
-def to_monthly(daily: pd.Series) -> pd.Series:
-    """日收益 → 月收益，索引换成实际最后交易日。"""
-    per = daily.index.to_period("M")
-    m = (1 + daily.fillna(0.0)).groupby(per).prod() - 1
-    m.index = month_last(daily.index).reindex(m.index).to_numpy()
-    m.index = pd.DatetimeIndex(m.index)
-    return m
 
 
 def eqw_monthly(grid: pd.DatetimeIndex) -> tuple[pd.Series, float]:

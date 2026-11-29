@@ -224,55 +224,71 @@ def run_once(args) -> dict:
     out: dict = {"tables": {}, "time": time.strftime("%Y-%m-%d %H:%M:%S")}
     for t in tables:
         t0 = time.time()
-        try:
-            if t == "holder_control":
-                df = cache.get_holder_control(refresh=not args.no_refresh)
-                info = {"rows": int(len(df))}
-            elif t == "inner_trade":
-                df = cache.get_inner_trade(refresh=not args.no_refresh)
-                info = {"rows": int(len(df))}
-            elif t == "mgmt_hold":
-                df = cache.get_mgmt_hold(refresh=not args.no_refresh)
-                info = {"rows": int(len(df))}
-            elif t == "cninfo_holder":
-                df = cache.get_cninfo_holder(refresh=not args.no_refresh,
-                                             sleep=args.cninfo_sleep)
-                info = {"rows": int(len(df)),
-                        "stats": cache._meta.get("cninfo_holder_stats", {})}
-            elif t == "macro_calendar":
-                df = cache.get_macro_calendar(
-                    begin=args.macro_begin, end=args.macro_end,
-                    max_days=args.macro_max_days)
-                miss = cache.macro_missing_forecast_days()
-                info = {"rows": int(len(df)),
-                        "done_days": len(cache._meta.get("macro_done_dates", [])),
-                        "forecast_all_missing_days": int(len(miss)),
-                        "missing_sample": miss["date"].tolist()[:5] if len(miss) else []}
-            elif t == "cls":
-                if args.cls_backfill:
-                    st = cache.backfill_cls(
-                        begin=args.cls_begin,
-                        max_pages=args.cls_max_pages,
-                        flush_every=args.cls_flush_every,
-                        sleep=args.cls_sleep,
-                        resume=not args.cls_no_resume)
-                else:
-                    st = cache.sync_cls_recent(
-                        max_pages=args.cls_max_pages or 400,
-                        sleep=args.cls_sleep)
-                info = dict(st)
-                info["coverage"] = cache.cls_coverage()
-            elif t == "news":
-                info = cache.append_news(sources=tuple(args.news_sources.split(",")))
-            else:  # pragma: no cover
-                continue
+        info: dict | None = None
+        #: 表级重试（2026-11-29，Netwtw14 网卡 7021 掉线 ≥11 次/天）：瞬时断网
+        #: 掉的是**当次**抓取；原单次尝试会把该表晾到明天 18:00。3 次退避
+        #: （20s/40s）覆盖典型秒~分钟级恢复；持续失败仍逐表落 error、不断链
+        #: （逐表增量水位天然支持次日续跑）。
+        for attempt in range(1, args.table_retries + 1):
+            try:
+                if t == "holder_control":
+                    df = cache.get_holder_control(refresh=not args.no_refresh)
+                    info = {"rows": int(len(df))}
+                elif t == "inner_trade":
+                    df = cache.get_inner_trade(refresh=not args.no_refresh)
+                    info = {"rows": int(len(df))}
+                elif t == "mgmt_hold":
+                    df = cache.get_mgmt_hold(refresh=not args.no_refresh)
+                    info = {"rows": int(len(df))}
+                elif t == "cninfo_holder":
+                    df = cache.get_cninfo_holder(refresh=not args.no_refresh,
+                                                 sleep=args.cninfo_sleep)
+                    info = {"rows": int(len(df)),
+                            "stats": cache._meta.get("cninfo_holder_stats", {})}
+                elif t == "macro_calendar":
+                    df = cache.get_macro_calendar(
+                        begin=args.macro_begin, end=args.macro_end,
+                        max_days=args.macro_max_days)
+                    miss = cache.macro_missing_forecast_days()
+                    info = {"rows": int(len(df)),
+                            "done_days": len(cache._meta.get("macro_done_dates", [])),
+                            "forecast_all_missing_days": int(len(miss)),
+                            "missing_sample": miss["date"].tolist()[:5] if len(miss) else []}
+                elif t == "cls":
+                    if args.cls_backfill:
+                        st = cache.backfill_cls(
+                            begin=args.cls_begin,
+                            max_pages=args.cls_max_pages,
+                            flush_every=args.cls_flush_every,
+                            sleep=args.cls_sleep,
+                            resume=not args.cls_no_resume)
+                    else:
+                        st = cache.sync_cls_recent(
+                            max_pages=args.cls_max_pages or 400,
+                            sleep=args.cls_sleep)
+                    info = dict(st)
+                    info["coverage"] = cache.cls_coverage()
+                elif t == "news":
+                    info = cache.append_news(sources=tuple(args.news_sources.split(",")))
+                else:  # pragma: no cover
+                    info = None
+                    break
+                break
+            except Exception as e:  # noqa: BLE001
+                info = {"error": f"{type(e).__name__}: {str(e)[:200]}",
+                        "attempts": attempt,
+                        "seconds": round(time.time() - t0, 1)}
+                log.error("[altdata] %-16s FAIL(%d/%d) %s: %s", t, attempt,
+                          args.table_retries, type(e).__name__, str(e)[:200])
+                if attempt < args.table_retries:
+                    time.sleep(args.retry_sleep * attempt)
+        if info is None:  # pragma: no cover
+            continue
+        if "error" not in info:
             info["seconds"] = round(time.time() - t0, 1)
-            out["tables"][t] = info
             log.info("[altdata] %-16s OK  %s", t, info)
-        except Exception as e:  # noqa: BLE001
-            out["tables"][t] = {"error": f"{type(e).__name__}: {str(e)[:200]}",
-                                "seconds": round(time.time() - t0, 1)}
-            log.error("[altdata] %-16s FAIL %s: %s", t, type(e).__name__, str(e)[:200])
+        out["tables"][t] = info
+    out["n_failed"] = sum(1 for v in out["tables"].values() if "error" in v)
     return out
 
 
@@ -305,6 +321,10 @@ def main() -> None:
                     help="忽略续传水位，从 --cls-begin 之外重新翻（幂等，但更慢）")
     ap.add_argument("--cninfo-sleep", default=0.4, type=float,
                     help="巨潮增减持每次请求间隔秒数（不给间隔会被服务端 RST）")
+    ap.add_argument("--table-retries", default=3, type=int,
+                    help="单表失败重试次数（默认 3；Netwtw14 网卡瞬时掉线的表级自救）")
+    ap.add_argument("--retry-sleep", default=20, type=float,
+                    help="重试基础间隔秒数（默认 20，按尝试次数线性退避 20s/40s…）")
     ap.add_argument("--loop", default=None, type=int, metavar="SECONDS",
                     help="常驻模式：每 N 秒跑一次（仅建议配合 --tables news）")
     ap.add_argument("--install-task", nargs="?", const="18:00", default=None,
@@ -356,10 +376,13 @@ def main() -> None:
                 res = run_once(args)
                 print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
                 time.sleep(args.loop)
-        else:
-            res = run_once(args)
-            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            return 0
+        res = run_once(args)
+        print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+        #: 失败表置非零退出码（2026-11-29）：doctor 读任务结果码，恒 0 会让
+        #: 「表静默缺失」永远体检不出来。逐表已落 error 明细与重试记录。
+        return int(res.get("n_failed", 0) > 0)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

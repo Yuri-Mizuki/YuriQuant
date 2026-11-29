@@ -1,4 +1,4 @@
-"""「过热降仓」overlay 的落地实现（2026-11-26 建）。
+"""「过热降仓」overlay 的落地实现（2026-11-26 建，2026-11-29 晋升库层）。
 
 规则（R2，参数全部从 ``config/baselines.yaml`` 的 ``overlays.topping-guard`` 读）
 ------------------------------------------------------------------------------
@@ -24,13 +24,12 @@ regime 反转时正好追在顶部。风格自身 12 月收益的历史高位，
 边界
 ----
 - 只表达**事前已知**规则；断路器（依赖自身已实现超额）不能用本模块，须事后路径。
-- 风格收益来自 ``style_attribution.style_monthly()``（Barra WLS 月频，已行业中性；
-  周频走 ``style_weekly()``，日频因子收益→周内复利）。
+- 风格收益来自 ``research.style_returns``（Barra WLS 月/周频，已行业中性）。
 
 用法::
 
-    python -m scripts.portfolio.topping_overlay --weights      # 打印月度倍率
-    python -m scripts.portfolio.topping_overlay --weekly       # 打印周频倍率（研究用）
+    python -m research.topping_overlay --weights      # 打印月度倍率
+    python -m research.topping_overlay --weekly       # 打印周频倍率（研究用）
 """
 from __future__ import annotations
 
@@ -41,18 +40,16 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtest.calendar import rebalance_days  # noqa: E402
 from config import load_baselines  # noqa: E402
-from research.barra import (  # noqa: E402
-    STYLE_VARS, load_barra_inputs, run_factor_returns)
-from scripts.portfolio.style_attribution import style_monthly  # noqa: E402
+from research.style_returns import style_monthly, style_weekly, week_last  # noqa: E402
 from strategy.overlay import WeightScaleOverlay  # noqa: E402
 
 DEFAULT_ID = "topping-guard"
-FR_WEEKLY = ROOT / "reports" / "topping_risk" / "factor_returns_weekly.csv"
 
 
 def overlay_spec(overlay_id: str = DEFAULT_ID) -> dict:
@@ -101,41 +98,6 @@ def monthly_weights(overlay_id: str = DEFAULT_ID) -> pd.Series:
     return w
 
 
-def week_last(idx: pd.DatetimeIndex) -> pd.Series:
-    """每个自然周（``W-FRI``）的**实际最后交易日**（节假日短周也对齐到真实末日）。"""
-    per = idx.to_period("W-FRI")
-    return pd.Series(idx, index=per).groupby(level=0).last()
-
-
-def to_weekly(daily: pd.Series) -> pd.Series:
-    """日收益 → 周收益（周内复利），索引换成该周实际最后交易日。"""
-    per = daily.index.to_period("W-FRI")
-    w = (1 + daily.fillna(0.0)).groupby(per).prod() - 1
-    w.index = pd.DatetimeIndex(week_last(daily.index).reindex(w.index).to_numpy())
-    return w
-
-
-def style_weekly(rebuild: bool = False) -> pd.DataFrame:
-    """13 个风格的**周频**组合收益（Barra WLS 日频因子收益 → 周内复利）。
-
-    与 :func:`style_attribution.style_monthly` 同源（逐日 WLS、已行业中性），只换
-    聚合频率。缓存 ``reports/topping_risk/factor_returns_weekly.csv``（重算约 3~5 分钟）。
-    """
-    if FR_WEEKLY.exists() and not rebuild:
-        return pd.read_csv(FR_WEEKLY, index_col=0, parse_dates=True)
-
-    inputs = load_barra_inputs()
-    fr = run_factor_returns(inputs, begin="2018-12-01")
-    sty = [c for c in fr.columns if c.startswith("sty:")]
-    if len(sty) != len(STYLE_VARS):
-        raise RuntimeError(
-            f"风格因子列缺失：{set(STYLE_VARS) - {c[4:] for c in sty}}")
-    out = pd.DataFrame({c[4:]: to_weekly(fr[c]) for c in sty})
-    FR_WEEKLY.parent.mkdir(parents=True, exist_ok=True)
-    out.to_csv(FR_WEEKLY)
-    return out
-
-
 def weekly_weights(overlay_id: str = DEFAULT_ID) -> pd.Series:
     """t 周（周五收盘）过热 ⇒ t+1 周倍率。返回 ``PeriodIndex(freq="W-FRI")``。
 
@@ -167,10 +129,8 @@ def overlay_plan(index: pd.DatetimeIndex, freq: str = "M",
 
     月频 overlay 时 ``signal_days`` 就等于选股日，行为与旧版一致。
     """
-    from scripts.evaluation.caliber import rebalance_dates  # 延迟导入避免循环
-
     idx = pd.DatetimeIndex(index)
-    msig = pd.DatetimeIndex(rebalance_dates(idx, freq=freq))
+    msig = pd.DatetimeIndex(rebalance_days(idx, freq=freq))
     pos = {d: i for i, d in enumerate(idx)}
     if execution == "close":
         inner = set(msig)

@@ -43,7 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from scripts.common.alla_common import ds_root  # noqa: E402
+from research.alla_common import ds_root  # noqa: E402
 
 #: 被点名扫描的文档/代码根（相对仓库根）
 SCAN_GLOBS = (

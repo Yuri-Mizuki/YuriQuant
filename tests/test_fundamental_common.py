@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from scripts.common.fundamental_common import add_single_quarter, add_ttm_yoy
+from data.fundamental import add_single_quarter, add_ttm_yoy
 
 
 def _quarterly_frame() -> pd.DataFrame:

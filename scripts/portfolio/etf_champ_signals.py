@@ -54,13 +54,20 @@ import pandas as pd
 
 from data.cache import DataCache
 from data.datasource import create_datasource
-from research.html_report import page
-from scripts.portfolio.etf_contest_spec import (
+from research.etf_contest_spec import (
     DEFAULT_EXEC_CALIBER,
     EXEC_NOTE,
     RETIRED_CORE,
 )
-from scripts.portfolio.etf_rotation_panels import (
+from research.etf_rotation_engine import (
+    BENCH,
+    MIN_AMOUNT,
+    WARMUP_BEGIN,
+    build_panels,
+    load_bundle,
+    run_variant,
+)
+from research.etf_rotation_panels import (
     CHAMP_BASE,
     DEF_TREND_MA,
     build_defense,
@@ -69,14 +76,7 @@ from scripts.portfolio.etf_rotation_panels import (
     level_from_returns,
     month_rebalance_union,
 )
-from scripts.portfolio.etf_rotation_engine import (
-    BENCH,
-    MIN_AMOUNT,
-    WARMUP_BEGIN,
-    build_panels,
-    load_bundle,
-    run_variant,
-)
+from research.html_report import page
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "reports" / "etf_champ"

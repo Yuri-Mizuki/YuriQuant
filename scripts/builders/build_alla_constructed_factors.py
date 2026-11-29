@@ -46,8 +46,11 @@ from scripts.builders import common  # noqa: E402
 
 DATASET = "all_a_2018_2026"
 
-from scripts.builders.build_alla_fundamental_factors import (  # noqa: E402
-    load_panels, add_ttm_yoy, add_single_quarter, sq_growth_long,
+from data.fundamental import (  # noqa: E402
+    add_single_quarter,
+    add_ttm_yoy,
+    load_panels,
+    sq_growth_long,
 )
 
 _CFO_FIELD = "NET_CASH_FLOWS_OPERA_ACT"

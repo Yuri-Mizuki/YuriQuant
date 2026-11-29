@@ -37,7 +37,6 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from data.atomic_io import write_parquet_atomic  # noqa: E402
-
 from scripts.common.cli_common import setup_logging  # noqa: E402
 
 log = setup_logging("build_alla_p5")
@@ -50,15 +49,15 @@ DATASET = "all_a_2018_2026"
 #: 365）——沿用既有因子值，避免静默改变 920 因子库；改口径须重建面板并重跑。
 DAYS_PER_YEAR_BIZ = 244.0
 
+from data.fundamental import (  # noqa: E402
+    add_single_quarter,
+    add_ttm_yoy,
+    load_panels,
+)
 from scripts.builders.build_alla_constructed_factors import (  # noqa: E402
     pit,
     safe,
     year_offset,
-)
-from scripts.builders.build_alla_fundamental_factors import (  # noqa: E402
-    add_single_quarter,
-    add_ttm_yoy,
-    load_panels,
 )
 
 

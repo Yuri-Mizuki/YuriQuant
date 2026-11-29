@@ -47,7 +47,7 @@ FEAT_NAMES = ["open/close", "high/close", "low/close", "close_ret", "vwap/close"
 
 def agg_one(panel: pd.DataFrame, ctx: dict) -> pd.DataFrame:
     """个股面板 → 行业因子（行业内自由流通市值加权 + 1/99 winsorize）。"""
-    from scripts.builders.industry_context import agg_industry as _agg
+    from research.industry_context import agg_industry as _agg
 
     rows = []
     for i, dt in enumerate(ctx["dates"]):

@@ -33,8 +33,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from config import Config  # noqa: E402
+from evaluation import caliber as cal  # noqa: E402
 from research.barra import STYLE_VARS, standardize_exposures  # noqa: E402
-from scripts.evaluation import caliber as cal  # noqa: E402
 from strategy.registry import get_tier  # noqa: E402
 
 END = 20260907

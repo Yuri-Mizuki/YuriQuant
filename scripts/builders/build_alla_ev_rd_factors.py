@@ -51,13 +51,12 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from data.atomic_io import write_parquet_atomic  # noqa: E402
-
 from config import Config  # noqa: E402
+from data.atomic_io import write_parquet_atomic  # noqa: E402
 from data.financials import build_pit_panel  # noqa: E402
+from data.fundamental import add_ttm_yoy  # noqa: E402
 from scripts.builders.common import load_close_adj  # noqa: E402
 from scripts.common.cli_common import setup_logging  # noqa: E402
-from scripts.common.fundamental_common import add_ttm_yoy  # noqa: E402
 
 log = setup_logging("build_ev_rd")
 

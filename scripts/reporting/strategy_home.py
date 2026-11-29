@@ -62,6 +62,16 @@ from backtest.metrics import drawdown_series
 from config import Config
 from data.cache import DataCache
 from data.datasource import create_datasource
+from research.etf_rotation_engine import (
+    WARMUP_BEGIN,
+    build_panels,
+    load_bundle,
+    run_variant,
+)
+from research.etf_rotation_panels import (
+    build_extra_panels,
+    level_from_returns,
+)
 from research.html_report import CHROME_CSS, page, site_nav
 from scripts.portfolio.etf_champ_signals import (
     CASH_CODES,
@@ -73,16 +83,6 @@ from scripts.portfolio.etf_champ_signals import (
     sleeve_target,
 )
 from scripts.portfolio.etf_contest5_eval import two_month_windows, yearly
-from scripts.portfolio.etf_rotation_panels import (
-    build_extra_panels,
-    level_from_returns,
-)
-from scripts.portfolio.etf_rotation_engine import (
-    WARMUP_BEGIN,
-    build_panels,
-    load_bundle,
-    run_variant,
-)
 from scripts.reporting import yqcore_dashboard as yd
 from strategy import event_driven as evd
 from strategy.catalog import CATALOG, cards

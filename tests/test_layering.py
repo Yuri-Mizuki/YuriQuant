@@ -45,9 +45,30 @@ def _imports_of(path: Path) -> set[str]:
 
 
 BUSINESS_PKGS = {
-    "config", "data", "factor", "model", "optimize",
+    "config", "data", "evaluation", "factor", "model", "optimize",
     "backtest", "research", "monitoring", "strategy", "scripts",
 }
+
+#: 库层包（入口层 ``scripts`` 之外的业务包）；库层一律不得反向 import 入口层。
+LIBRARY_PKGS = BUSINESS_PKGS - {"scripts"}
+
+
+def test_library_packages_do_not_import_scripts():
+    """库层不得反向依赖入口层（2026-11-29 架构收口）。
+
+    ``evaluation`` 曾从 ``scripts.common.alla_common`` / ``scripts.common.cli_common``
+    / ``scripts.portfolio.topping_overlay`` 取件，形成「库 → 入口」倒挂。
+    2026-11-29 把这三类共享件晋升到 ``research.alla_common`` /
+    ``config.log`` / ``research.topping_overlay``（风格收益同名收敛到
+    ``research.style_returns``），本守卫防止回潮。
+    """
+    offenders = []
+    for pkg in LIBRARY_PKGS:
+        for f in (ROOT / pkg).rglob("*.py"):
+            bad = _imports_of(f) & {"scripts"}
+            if bad:
+                offenders.append(f"{f.relative_to(ROOT)} -> {sorted(bad)}")
+    assert not offenders, "库层反向 import 了入口层 scripts:\n" + "\n".join(offenders)
 
 
 def test_factor_does_not_import_research():
@@ -156,7 +177,6 @@ def test_compat_shims_point_to_stats():
     import stats.ic
     import stats.monitor
     import stats.robust_stats
-
     from research import factor_analysis as fa
 
     assert fa.calc_ic_series is stats.ic.calc_ic_series
@@ -240,7 +260,8 @@ def test_experiment_entry_scripts_are_not_imported_by_other_scripts():
 
     2026-10-19 架构清理：``rolling_grid_alla`` 原先被 25 个脚本反向 import
     （``load_base`` / ``res_metrics`` / ``FeatureStore`` / ``_rank_average`` …）。
-    共享件已下沉 :mod:`scripts.common.alla_common`，本守卫钉住该入口"只进不出"；
+    共享件已下沉 :mod:`research.alla_common`（2026-11-29 由 ``scripts/common``
+    晋升库层），本守卫钉住该入口"只进不出"；
     ``run_model_portfolio`` 已随 ``scripts/archive/`` 于 2026-11-18 整体删除（legacy）。
     """
     entry_mods = {"scripts.pipelines.rolling_grid_alla"}
@@ -276,8 +297,8 @@ def test_periods_per_year_single_source():
 # 私有名跨模块引用守卫（2026-09-11 P1#3 / 第四批 / P0+P1 收口）
 # ---------------------------------------------------------------------------
 #: 业务包根（这些包内的私有名不得被跨模块 import）
-_PRIV_GUARD_PKGS = {"config", "data", "factor", "model", "research", "stats",
-                    "strategy", "optimize", "backtest", "monitoring", "scripts"}
+_PRIV_GUARD_PKGS = {"config", "data", "evaluation", "factor", "model", "research",
+                    "stats", "strategy", "optimize", "backtest", "monitoring", "scripts"}
 
 #: tests 白盒例外：允许测试引用的 (模块, 私有名)。这些名**仍为私有**、未对外承诺，
 #: 只是测试需要直接驱动内部实现（构造边界输入、逐位对拍）。新增例外请写进这里并

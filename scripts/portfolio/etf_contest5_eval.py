@@ -35,18 +35,18 @@ from backtest import calendar as CAL
 from backtest.engine import build_execution_split
 from data.cache import DataCache
 from data.datasource import create_datasource
-from scripts.portfolio.etf_champ_signals import PROFILES, defense_level
-from scripts.portfolio.etf_contest_spec import EXCLUDED_5, RETIRED_CORE
-from scripts.portfolio.etf_rotation_panels import (
-    build_extra_panels,
-    level_from_returns,
-)
-from scripts.portfolio.etf_rotation_engine import (
+from research.etf_contest_spec import EXCLUDED_5, RETIRED_CORE
+from research.etf_rotation_engine import (
     WARMUP_BEGIN,
     build_panels,
     load_bundle,
     run_variant,
 )
+from research.etf_rotation_panels import (
+    build_extra_panels,
+    level_from_returns,
+)
+from scripts.portfolio.etf_champ_signals import PROFILES, defense_level
 from stats.significance import mean_t
 
 BEGIN = 20200101
@@ -228,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
                          "池外代码全部 mask=False。🚨 仅用于池结构实验，非对外口径")
     args = ap.parse_args(argv)
     if args.legacy_no_pit:
-        import scripts.portfolio.etf_rotation_engine as _RP
+        import research.etf_rotation_engine as _RP
         _RP._pit_shift = lambda df: df
         print("⚠️ --legacy-no-pit：权重层 PIT 修正已关闭，结果仅为历史对照", flush=True)
     names = list(VARIANTS) if not args.only else [s.strip() for s in args.only.split(",")]

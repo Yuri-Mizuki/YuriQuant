@@ -49,15 +49,26 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from data.atomic_io import write_parquet_atomic  # noqa: E402
-
 from backtest import calendar as CAL  # noqa: E402
 from config import Config  # noqa: E402
+from data.atomic_io import write_parquet_atomic  # noqa: E402
 from data.tradability import apply_execution_mask  # noqa: E402
-from scripts.common.alla_common import (  # noqa: E402
-    FUNDAMENTAL_FAMILY_SETS, FeatureStore, ann, ds_root,
-    existence_mask, fundind_dirs, load_base, load_same_day_mask,
-    rank_average as _rank_average, res_metrics, yearly_rows as _yearly_rows,
+from research.alla_common import (  # noqa: E402
+    FUNDAMENTAL_FAMILY_SETS,
+    FeatureStore,
+    ann,
+    ds_root,
+    existence_mask,
+    fundind_dirs,
+    load_base,
+    load_same_day_mask,
+    res_metrics,
+)
+from research.alla_common import (  # noqa: E402
+    rank_average as _rank_average,
+)
+from research.alla_common import (  # noqa: E402
+    yearly_rows as _yearly_rows,
 )
 from scripts.common.cli_common import setup_logging  # noqa: E402
 from stats.ic import calc_ir, ic_stats  # noqa: E402
@@ -714,7 +725,8 @@ def check_panels_existence(names: list[str], *, horizon: int | None = None,
     return missing
 
 
-def stage_select(quick: bool = False):
+def stage_select(quick: bool = False,
+                 only_horizons: list[int] | None = None):
     t0 = time.time()
     root = ds_root()
     registry = pd.read_csv(root / "registry.csv")
@@ -724,7 +736,7 @@ def stage_select(quick: bool = False):
     sel_dir = OUT / "selection"
     sel_dir.mkdir(parents=True, exist_ok=True)
 
-    horizons = [1] if quick else HORIZONS
+    horizons = [1] if quick else (only_horizons or HORIZONS)
     years = [2019] if quick else YEARS
     sfp = _selection_fp()
     for h in horizons:
@@ -1116,11 +1128,13 @@ def _predict_fp(years: list[int]) -> str:
         "roll": [N_FOLDS, N_FOLDS_LONG, MIN_TRAIN],
         "years": list(years),
         # 市场状态特征臂：开关 + 指数清单 + 特征集版本（改特征定义时
-        # model/index_features.MARKET_FEAT_VERSION 须 +1，此处自动失配重训）
-        "index_features": (MARKET_FEATURES_ON, list(MARKET_FEATURE_INDICES),
+        # model/index_features.MARKET_FEAT_VERSION 须 +1，此处自动失配重训）。
+        # key 名保持 857df0a 改名前原样：payload 入指纹哈希，key 一变全部存量
+        # pred 指纹失配 ⇒ 全量重训，故模块改名不连带改这里。
+        "market_features": (MARKET_FEATURES_ON, list(MARKET_FEATURE_INDICES),
                             _market_feat_version()),
         # 宏观市场状态特征臂（altf P1）：开关 + 特征集版本
-        "calendar_features": (MACRO_FEATURES_ON, _macro_feat_version()),
+        "macro_features": (MACRO_FEATURES_ON, _macro_feat_version()),
         # 快讯情绪特征臂（altf P1）：开关 + 面板清单 + 版本
         "news_features": (NEWS_FEATURES_ON, list(NEWS_FEATURE_PANELS),
                           NEWS_FEAT_VERSION),
@@ -1593,7 +1607,9 @@ def main():
                              "ensemble", "all"])
     ap.add_argument("--quick", action="store_true", help="冒烟模式（1年×h1×gbdt×M）")
     ap.add_argument("--horizons", default=None,
-                    help="predict 阶段限定 horizon，逗号分隔")
+                    help="select/predict 阶段限定 horizon，逗号分隔（2026-11-29 起 "
+                         "select 同样生效：特征选择按 (年, horizon) 逐个落盘，限定 "
+                         "horizon 可省掉不需要的扫描；已落盘的按指纹跳过）")
     ap.add_argument("--ablation", action="store_true",
                     help="消融对照组：排除 A+B 基本面族，输出到 alla_rolling_nofund")
     ap.add_argument("--preproc", default=None,
@@ -1672,7 +1688,7 @@ def main():
         SC_MODEL = args.sc_model
         log.info("+++ smallcap 信号模型 -> %s（产物加 __%s 后缀）",
                  SC_MODEL, SC_MODEL)
-    if args.index_features:
+    if args.market_features:
         if not args.out_tag:
             ap.error("--market-features 须配 --out-tag：否则 pred 产物与主实验"
                      "同目录同名，exists-skip 不会重跑（静默混口径；指纹 "
@@ -1682,7 +1698,7 @@ def main():
         log.info("+++ 市场状态特征臂（国金19）：指数 %s -> %d 面板广播特征旁路"
                  "并入", MARKET_FEATURE_INDICES,
                  len(MARKET_FEATURE_INDICES) * len(FEATURES_PER_INDEX))
-    if args.calendar_features:
+    if args.macro_features:
         if not args.out_tag:
             ap.error("--macro-features 须配 --out-tag：否则 pred 产物与主实验"
                      "同目录同名（静默混口径；指纹 sidecar 只保护后续运行）")
@@ -1828,7 +1844,7 @@ def main():
         if st == "prep":
             stage_prep()
         elif st == "select":
-            stage_select(args.quick)
+            stage_select(args.quick, only_h)
         elif st == "predict":
             stage_predict(args.quick, only_h)
         elif st == "backtest":

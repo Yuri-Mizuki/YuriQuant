@@ -6,7 +6,7 @@ naive 24.50%/66.1%）。信号构造与执行口径逐行对齐 ``horizon_mix.py
 （ens_h1h5h10h20 秩平均、T+1 open 可执行、mask 预掩码）。
 
 用法:
-    python -m scripts.evaluation.signal_ensemble --pred-dir reports/alla_rolling_ortho920tl \
+    python -m evaluation.signal_ensemble --pred-dir reports/alla_rolling_ortho920tl \
         --out reports/signal_ensemble
 """
 from __future__ import annotations
@@ -18,13 +18,12 @@ from pathlib import Path
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from data.atomic_io import write_parquet_atomic  # noqa: E402
-
 from backtest import calendar as CAL  # noqa: E402
-from scripts.common.cli_common import setup_logging  # noqa: E402
+from config.log import setup_logging  # noqa: E402
+from data.atomic_io import write_parquet_atomic  # noqa: E402
 
 log = setup_logging("signal_ensemble")
 
@@ -38,9 +37,11 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--execution", default="open", choices=["close", "open", "vwap"])
     ap.add_argument("--freq", default="M", choices=["M", "W"],
                     help="调仓频率（P2 扫描用）")
-    ap.add_argument("--variant", default="h1020", choices=["h1020", "defv"],
+    ap.add_argument("--variant", default="h1020", choices=["h1020", "defv", "h1h5"],
                     help="h1020=四 horizon 秩平均；defv=定版 h1020⊕s0.5"
-                         "（0.5·rank(h1020)+0.5·rank(slow)，E3 口径复刻）")
+                         "（0.5·rank(h1020)+0.5·rank(slow)，E3 口径复刻）；"
+                         "h1h5=gbdt h1+h5 等权秩平均（ens_h1h5 同构造，"
+                         "单模型 A/B 臂只训 h1/h5 时用，2026-11-29 加）")
     ap.add_argument("--save-sig", default="",
                     help="把构造出的信号面板落盘（caliber 的 SIGNALS 路径用）。"
                          "慢信号随 panels_neu 重建而变 ⇒ 重建后必须重构造，"
@@ -52,8 +53,8 @@ def main(argv: list[str] | None = None) -> None:
     from backtest.costs import default_costs
     from backtest.engine import VectorBacktest, build_execution_split
     from data.tradability import apply_execution_mask
-    from scripts.common import alla_common as AC
-    from scripts.evaluation.horizon_mix import load
+    from evaluation.horizon_mix import load
+    from research import alla_common as AC
     from strategy.cross_section import BufferedTopFracLongOnly, TopFracLongOnly
 
     pred_dir, dest = Path(args.pred_dir), Path(args.out)
@@ -61,14 +62,20 @@ def main(argv: list[str] | None = None) -> None:
     t0 = time.time()
 
     h1, h5 = load(pred_dir, "gbdt__h1"), load(pred_dir, "gbdt__h5")
-    h10, h20 = load(pred_dir, "gbdt__h10"), load(pred_dir, "gbdt__h20")
-    sig = AC.rank_average([h1, h5, h10, h20])
+    if args.variant == "h1h5":
+        # ens_h1h5 同口径（rolling_grid_alla stage_ensemble L1500）：gbdt h1+h5
+        # 等权秩平均。单模型 A/B 臂（--models gbdt --horizons 1,5）没有
+        # ridge/ranker，走不了 --stage ensemble ⇒ 在此复刻同一构造。
+        sig = AC.rank_average([h1, h5])
+    else:
+        h10, h20 = load(pred_dir, "gbdt__h10"), load(pred_dir, "gbdt__h20")
+        sig = AC.rank_average([h1, h5, h10, h20])
 
     base = AC.load_base()
     if args.variant == "defv":
         # 定版 h1020⊕s0.5：0.5·rank(h1020) + 0.5·rank(slow)（fundamental_blend 同口径：
         # trailing 24 月 ICIR、embargo 2 月末、min_cov 0.5、min_months 12）
-        from scripts.evaluation.fundamental_blend import build_slow_panel
+        from evaluation.fundamental_blend import build_slow_panel
         slow, _slow_max, _w = build_slow_panel(
             base, sig.index, 24, 2, 0.5, 12, log=print)
         sig = 0.5 * sig.rank(axis=1, pct=True) + 0.5 * slow.rank(axis=1, pct=True)

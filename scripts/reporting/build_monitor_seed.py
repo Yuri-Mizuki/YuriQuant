@@ -8,8 +8,9 @@
     fast(w) = w·rank(h1) + (1−w)·mean(rank(h5), rank(h10), rank(h20))
     slow   = build_slow_panel(trailing 24 月 ICIR, embargo 2 月末, min_cov 0.5)
 
-与 ``scripts/evaluation/cheap_lever_revalidate_920.py`` **同口径**（直接复用其
-``wrank_avg``）。快信号基座 = ``reports/alla_rolling_ortho920fundind/pred``
+与生产 dingban 的同口径加权秩平均（2026-11-29 起复用
+``stats.rank_average.weighted_rank_average``；原 ``cheap_lever_revalidate_920``
+已下线）。快信号基座 = ``reports/alla_rolling_ortho920fundind/pred``
 （v2 数据态冻结面板）。默认 w=0.25 = **现行生产 dingban** 形态；v1w2-cheap
 （切换 2026-10-17 搁置）通过后以 ``--h1-weight 0.125
 --out reports/monitoring/seed_v1w2_h1020slow.parquet`` 重建。
@@ -29,11 +30,12 @@ import sys
 import time
 from pathlib import Path
 
+import pandas as pd
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from data.atomic_io import write_parquet_atomic  # noqa: E402
-
 from scripts.common.cli_common import setup_logging  # noqa: E402
 
 log = setup_logging("seed_prod")
@@ -52,19 +54,19 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--out", default=str(OUT))
     args = ap.parse_args(argv)
 
-    from scripts.evaluation.cheap_lever_revalidate_920 import wrank_avg
-    from scripts.evaluation.fundamental_blend import build_slow_panel
-    from scripts.evaluation.horizon_mix import load
-    from scripts.common import alla_common as AC
+    from evaluation.fundamental_blend import build_slow_panel
+    from research import alla_common as AC
+    from stats.rank_average import weighted_rank_average
 
     t0 = time.time()
     pred_dir = Path(args.pred_dir)
     w = float(args.h1_weight)
 
-    h = {k: load(pred_dir, f"gbdt__h{k}") for k in (1, 5, 10, 20)}
-    ranked = {k: p.rank(axis=1, pct=True) for k, p in h.items()}
+    h = {k: pd.read_parquet(pred_dir / "pred" / f"gbdt__h{k}.parquet")
+         for k in (1, 5, 10, 20)}
     rest = (1.0 - w) / 3.0
-    fast = wrank_avg(ranked, {1: w, 5: rest, 10: rest, 20: rest})
+    fast = weighted_rank_average([h[k] for k in (1, 5, 10, 20)],
+                                 [w, rest, rest, rest])
 
     base = AC.load_base()
     slow, _mx, _wt = build_slow_panel(base, fast.index, 24, 2, 0.5, 12, log=print)

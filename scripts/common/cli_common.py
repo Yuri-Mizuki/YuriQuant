@@ -36,7 +36,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import logging
-import os
 import sys
 import tempfile
 from pathlib import Path
@@ -47,8 +46,9 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
-LOG_DATEFMT = "%H:%M:%S"
+# 日志初始化真源在 config/log.py（库层不得反向依赖入口层）；
+# 此处转出以保持 60 个入口脚本的既有导入面不变。
+from config.log import LOG_DATEFMT, LOG_FORMAT, setup_logging  # noqa: E402,F401
 
 log = logging.getLogger("cli_common")
 
@@ -60,26 +60,6 @@ DEFAULT_RANGES = {
     "offline": (20250101, 20251231, "all_a_2018_2026"),
     "real": (20250101, 20251231, "all_a_2018_2026"),
 }
-
-
-def setup_logging(name: str, level: int = logging.INFO,
-                  file: str | Path | None = None) -> logging.Logger:
-    """统一日志配置（全 scripts 同一格式），返回以 ``name`` 命名的 logger。
-
-    ``file`` 非空时把该 logger 的日志同时写入文件（textmining 训练日志等场景；
-    main() 解析参数后二次调用即可挂上文件句柄，重复调用不重复挂）。
-    """
-    if not logging.getLogger().handlers:
-        logging.basicConfig(level=level, format=LOG_FORMAT, datefmt=LOG_DATEFMT)
-    log = logging.getLogger(name)
-    if file is not None and not any(
-        isinstance(h, logging.FileHandler) and h.baseFilename == os.path.abspath(str(file))
-        for h in log.handlers
-    ):
-        fh = logging.FileHandler(file, encoding="utf-8")
-        fh.setFormatter(logging.Formatter(LOG_FORMAT, LOG_DATEFMT))
-        log.addHandler(fh)
-    return log
 
 
 def add_real_mock_args(

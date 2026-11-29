@@ -44,7 +44,6 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from data.atomic_io import write_parquet_atomic  # noqa: E402
-
 from scripts.common.cli_common import setup_logging  # noqa: E402
 
 log = setup_logging("build_alla_style")
@@ -54,8 +53,9 @@ from scripts.builders.common import HORIZONS, IC_CODE_STRIDE  # noqa: E402
 DATASET = "all_a_2018_2026"
 BASE_DIR = Path("reports") / "alla_rolling" / "_base"
 
-from scripts.builders.build_alla_fundamental_factors import (  # noqa: E402
-    load_panels, add_ttm_yoy,
+from data.fundamental import (  # noqa: E402
+    add_ttm_yoy,
+    load_panels,
 )
 
 _CFO_FIELD = "NET_CASH_FLOWS_OPERA_ACT"

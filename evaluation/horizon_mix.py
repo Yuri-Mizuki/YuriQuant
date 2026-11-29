@@ -13,56 +13,27 @@ frac 默认 0.10 / 结算 horizon=1），成交价口径默认 open=T+1 可执�
 blend_h20_l40、gbdt_h20_only。
 
 用法：
-    python -m scripts.evaluation.horizon_mix \
+    python -m evaluation.horizon_mix \
         --pred-dir reports/alla_rolling_ortho --out reports/horizon_mix
 """
 import argparse
 import time
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
-from scripts.common import alla_common as AC
 from backtest import calendar as CAL
 from backtest.costs import default_costs
 from backtest.engine import VectorBacktest, build_execution_split
 from data.tradability import apply_execution_mask
+from research import alla_common as AC
 from stats.ic import calc_ic_series
+from stats.rank_average import weighted_rank_average
 from strategy.cross_section import TopFracLongOnly
 
 
 def load(pred_dir: Path, name: str) -> pd.DataFrame:
     return pd.read_parquet(pred_dir / "pred" / f"{name}.parquet")
-
-
-def weighted_rank_average(panels: list, weights: list) -> pd.DataFrame:
-    """与 AC.rank_average 同构的加权版（逐日截面百分位秩的加权和）。"""
-    out = pd.DataFrame(np.nan, index=panels[0].index, columns=panels[0].columns)
-    wv = np.asarray(weights, dtype=float)
-    for d in panels[0].index:
-        rows = []
-        for p in panels:
-            if d not in p.index:
-                continue
-            row = p.loc[d]
-            r = row.rank(pct=True)
-            rows.append(r[~row.isna()])
-        if len(rows) < 2:
-            continue
-        valid = rows[0].index
-        for r in rows[1:]:
-            valid = valid.intersection(r.index)
-        if len(valid) < 1:
-            continue
-        sub = [r.reindex(valid) for r in rows]
-        ok = pd.concat(sub, axis=1).dropna(axis=0)
-        w = wv[: len(rows)]
-        if len(ok) < 30:
-            out.loc[d, valid] = (pd.concat(sub, axis=1) * w).sum(axis=1) / w.sum()
-            continue
-        out.loc[d, ok.index] = ((ok * w).sum(axis=1) / w.sum()).astype(np.float32)
-    return out
 
 
 def main():

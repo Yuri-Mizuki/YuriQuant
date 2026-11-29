@@ -16,7 +16,7 @@
 本脚本把**回测用的同一个策略类**接到出榜链的排名上：不另写一套选股逻辑，
 所以「回测口径」与「今日持仓」走同一条代码路径。
 
-口径（与 ``scripts/evaluation/caliber.run_once`` 逐条对齐）
+口径（与 ``evaluation.caliber.run_once`` 逐条对齐）
 ----------------------------------------------------------
 - 信号日 T = 每月第一个交易日；**成交 T+1 开盘**（production profile）。
 - 整手股数 ``trunc(w·capital/close_T/lot)·lot`` —— 与引擎

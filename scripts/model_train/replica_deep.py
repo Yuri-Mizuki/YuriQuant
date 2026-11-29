@@ -52,8 +52,8 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from config import Config  # noqa: E402
-from model.seq_deep import DailyCrossSectionTrainer  # noqa: E402
 from data.atomic_io import write_parquet_atomic
+from model.seq_deep import DailyCrossSectionTrainer  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT / "reports" / "report_replica"
@@ -129,7 +129,7 @@ def build_arrays(cache: bool = True, descale: str = "close") -> dict:
                 base["feat"] = _features_from_raw(base["raw"], base["tradable"], descale)
             return base
 
-    from scripts.builders.industry_context import float_share_panel
+    from research.industry_context import float_share_panel
 
     t0 = time.time()
     d = pd.read_parquet(PQ / "daily_all_a.parquet",

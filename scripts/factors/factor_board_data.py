@@ -48,7 +48,7 @@ from backtest.engine import VectorBacktest, build_execution_split  # noqa: E402
 from backtest.metrics import drawdown_series, sharpe_arithmetic  # noqa: E402
 from config import Config  # noqa: E402
 from data.tradability import apply_execution_mask  # noqa: E402
-from scripts.evaluation.caliber import next_day_rebalance, rebalance_dates  # noqa: E402
+from evaluation.caliber import next_day_rebalance, rebalance_dates  # noqa: E402
 from stats import PERIODS_PER_YEAR  # noqa: E402
 from stats.ic import calc_ic_series, ic_stats  # noqa: E402
 from strategy.base import Strategy  # noqa: E402

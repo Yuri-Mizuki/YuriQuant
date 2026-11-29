@@ -15,7 +15,7 @@
 用法::
 
     python -m scripts.data_tools.new_experiment my_probe --desc "我的假设一句话"
-    python -m scripts.data_tools.new_experiment my_probe --script scripts/evaluation/my_probe.py
+    python -m scripts.data_tools.new_experiment my_probe --script scripts/factors/my_probe.py
 
 建完立刻可跑 ``python -m scripts.data_tools.docs_lint --check`` 确认是绿的。
 """

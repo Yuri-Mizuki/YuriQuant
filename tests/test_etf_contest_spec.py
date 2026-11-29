@@ -21,8 +21,7 @@ import numpy as np
 import pandas as pd
 
 from data.etf_universe import ETF_CANDIDATES
-from scripts.portfolio.etf_champ_signals import PROFILES
-from scripts.portfolio.etf_contest_spec import (
+from research.etf_contest_spec import (
     EXCLUDED_5,
     FINAL,
     POOL,
@@ -30,7 +29,8 @@ from scripts.portfolio.etf_contest_spec import (
     POOL_SIZE,
     RETIRED_CORE,
 )
-from scripts.portfolio.etf_rotation_engine import build_exit_schedule
+from research.etf_rotation_engine import build_exit_schedule
+from scripts.portfolio.etf_champ_signals import PROFILES
 
 
 def _strip_name(d: dict) -> dict:

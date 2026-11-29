@@ -59,12 +59,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from scripts.common.alla_common import (
+from data.atomic_io import write_parquet_atomic
+from research.alla_common import (
     FUNDAMENTAL_FAMILY_SETS,
     FUNDIND_BASE_SUBDIR,
     FUNDIND_SUBDIR,
 )
-from data.atomic_io import write_parquet_atomic
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -119,7 +119,7 @@ def _transform(panel: pd.DataFrame, mode: str, mc: pd.DataFrame, ind: pd.DataFra
     else:
         winsorize = None if mode == "zero_inflated" else "mad"
         # fundind 变体：基本面/股东族只剥行业（与 build_alla_factor_neutralized_fundind 同口径）
-        from scripts.common.alla_common import FUNDAMENTAL_FAMILY_SETS
+        from research.alla_common import FUNDAMENTAL_FAMILY_SETS
         if fundind and name in FUNDAMENTAL_FAMILY_SETS:
             x = preprocess_factor(p, industry_panel=g, winsorize=winsorize)
         else:

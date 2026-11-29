@@ -30,7 +30,7 @@ def _make_base(tmp_path):
 
 
 def test_yearly_metrics_basic():
-    from scripts.common.alla_common import yearly_metrics
+    from research.alla_common import yearly_metrics
     idx = pd.bdate_range("2019-01-01", "2020-12-31")
     rng = np.random.default_rng(0)
     dr = pd.Series(rng.normal(0.0005, 0.01, len(idx)), index=idx)
@@ -123,7 +123,7 @@ def test_res_metrics_matches_manual():
 
 
 def test_load_base_guard(tmp_path, monkeypatch):
-    from scripts.common import alla_common as AC
+    from research import alla_common as AC
     from scripts.pipelines import rolling_grid_alla as R
     # load_base 已下沉 common：默认目录由 AC.BASE_DIR 决定（不再随入口 OUT 变）
     monkeypatch.setattr(AC, "BASE_DIR", tmp_path / "_base")

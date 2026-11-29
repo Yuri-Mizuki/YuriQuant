@@ -200,7 +200,7 @@ def test_build_returns_runnable_signal_and_fresh_instance():
 
 def test_wide_signal_is_registered_and_readable():
     """breadth 的信号键必须已登记且本机可读（无代理键回落）。"""
-    from scripts.evaluation.caliber import SIGNALS
+    from evaluation.caliber import SIGNALS
 
     sig, _ = build("yqcore-breadth")
     assert sig == get_tier("yqcore-breadth").signal_key == "dingban_f50"

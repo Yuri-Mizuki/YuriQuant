@@ -129,7 +129,7 @@ def test_caliber_run_once_buys_at_next_open():
 
     from backtest.costs import TransactionCosts
     from backtest.engine import VectorBacktest
-    from scripts.evaluation import caliber
+    from evaluation import caliber
 
     close, open_ = _panels()
     days = close.index
@@ -167,7 +167,7 @@ def test_run_once_close_uses_same_day_mask():
 
     from backtest.costs import TransactionCosts
     from backtest.engine import VectorBacktest
-    from scripts.evaluation import caliber
+    from evaluation import caliber
 
     days = pd.bdate_range("2024-01-01", periods=3)
     close = pd.DataFrame({"A": [10.0, 11.0, 11.0]}, index=days)

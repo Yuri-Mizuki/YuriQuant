@@ -61,7 +61,7 @@ BASE_DISP = 0.204
 BASE_MAXW = 0.807
 
 #: 比赛屏蔽的 5 只：**从 spec 导入，不在此重列**（曾凭记忆重列写错 5 个代码）
-from scripts.portfolio.etf_contest_spec import EXCLUDED_5  # noqa: E402
+from research.etf_contest_spec import EXCLUDED_5  # noqa: E402
 
 THRESH = {
     "avg_corr": {"warn": 0.40, "alert": FAIL_ZONE_CORR, "higher_is_worse": True,

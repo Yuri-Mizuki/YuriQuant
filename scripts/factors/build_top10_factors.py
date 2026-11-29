@@ -47,16 +47,22 @@ if str(ROOT) not in sys.path:
 
 from data.cache_helpers import load_daily, load_financial_tables  # noqa: E402
 from data.financials import build_pit_panel  # noqa: E402
+from data.fundamental import add_single_quarter  # noqa: E402
 from factor.paper_factors import (  # noqa: E402
-    PaperData, month_end_panel, to_daily, pap_mom_residual,
+    PaperData,
+    month_end_panel,
+    pap_mom_residual,
+    to_daily,
 )
 from research.factor_library import FactorLibrary  # noqa: E402
 from scripts.builders.common import load_close_adj  # noqa: E402
 from scripts.common.cli_common import (  # noqa: E402
-    add_build_args, make_data_context, print_no_save, record_experiment_safe,
+    add_build_args,
+    make_data_context,
+    print_no_save,
+    record_experiment_safe,
     setup_logging,
 )
-from scripts.common.fundamental_common import add_single_quarter  # noqa: E402
 
 log = setup_logging("build_top10_factors")
 

@@ -6,5 +6,8 @@
 2026-11-18：``archive/`` 整体下线 —— 其中唯一还活的 ``select_features`` 与 ``im_*``
 分别落到 ``feature_funnel.py`` / ``im_features.py``，其余（HS300 绑定的数据装载/
 中性化）删除。本包从此不含任何 archive 依赖。
+2026-11-29：``feature_funnel.py`` 因 0 消费者删除（实验链已自带特征选择）；
+``alla_common.py`` 晋升库层（``research/alla_common.py``）——库层不得
+反向依赖入口层；脚本统一从 ``research.alla_common`` 导入。
 调用方式：`python -m scripts.common.<script>`（或 `python scripts/common/<script>.py`）。
 """

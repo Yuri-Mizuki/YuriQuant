@@ -1,4 +1,4 @@
-"""行业上下文（`scripts/builders/industry_context.py`）单元测试
+"""行业上下文（`research/industry_context.py`）单元测试
 ================================================================
 
 只测**不依赖真实数据**的两个纯函数：`agg_industry`（个股截面 → 行业截面）
@@ -17,7 +17,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from scripts.builders.industry_context import agg_industry, rebal_dates
+from research.industry_context import agg_industry, rebal_dates
 
 
 def _bincount_ref(v, lbl, w, n_ind: int = 31, min_n: int = 5) -> np.ndarray:
@@ -110,7 +110,7 @@ class TestFreeFloat:
     @staticmethod
     def _patch(monkeypatch, holder, float_shares):
         """把股本桩做成**和真实现一样的前向填充**（否则 PIT 断言会测到桩的 bug）。"""
-        from scripts.builders import industry_context as ic
+        from research import industry_context as ic
 
         def fake_share_panel(dates, codes, **kw):
             want = pd.DatetimeIndex(dates)

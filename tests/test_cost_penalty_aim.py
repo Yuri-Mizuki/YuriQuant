@@ -182,7 +182,7 @@ def test_sharpe_pair_matches_production_convention():
     """``_sharpe_pair`` 的 ``sharpe`` 必须与生产同源（``backtest.metrics.sharpe_ratio``），
     且**恒 ≤ 算术口径** —— 初版误用算术口径使所有对比虚高 0.05~0.13。"""
     from backtest.metrics import sharpe_ratio
-    from scripts.evaluation.caliber import sharpe_pair as _sharpe_pair
+    from evaluation.caliber import sharpe_pair as _sharpe_pair
 
     rng = np.random.default_rng(7)
     dr = pd.Series(rng.normal(0.0008, 0.012, 900),
@@ -194,7 +194,7 @@ def test_sharpe_pair_matches_production_convention():
 
 
 def test_sharpe_pair_degenerate_is_nan():
-    from scripts.evaluation.caliber import sharpe_pair as _sharpe_pair
+    from evaluation.caliber import sharpe_pair as _sharpe_pair
 
     dr = pd.Series([0.0] * 50, index=pd.bdate_range("2021-01-04", periods=50))
     out = _sharpe_pair(dr)

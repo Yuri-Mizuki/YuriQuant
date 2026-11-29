@@ -4,7 +4,7 @@
 实现装配见 ``strategy/registry.py``（股票线三档的信号 key + 策略类 + 参数组装），
 参数真源仍在各自模块：
 
-- ETF：``scripts/portfolio/etf_contest_spec.py``（``PROFILES`` / ``RETIRED_CORE``）
+- ETF：``research/etf_contest_spec.py``（``PROFILES`` / ``RETIRED_CORE``）
 - 股票线：``strategy/registry.py``（``TIERS``）+ ``config/baselines.yaml``
 - 事件驱动：``strategy/event_driven.py``（事件定义 + 日频组合回测）
 

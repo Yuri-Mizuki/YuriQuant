@@ -27,11 +27,11 @@ from config import Config
 from data.etf_universe import ETFUniverse, classify_theme
 from stats import PERIODS_PER_YEAR
 from strategy.base import Strategy
-from strategy.etf_rotation import EtfRotation
 from strategy.etf_multi_signal import compose_signals
+from strategy.etf_rotation import EtfRotation
 
 BENCH = Config.benchmarks()["etf"]          # 沪深300
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 MIN_AMOUNT = 3e7        # 近 60 日均成交额下限（元）
 SEGMENTS = [(2020, 2021), (2022, 2023), (2024, 2026)]
 WARMUP_BEGIN = 20180101  # 12-1 动量需要 ~273 个交易日暖机
@@ -359,7 +359,7 @@ def run_variant(bundle, panels: dict, spec: dict, w0: int | None = None,
     （略乐观口径，见 ``etf_contest_spec.EXEC_NOTE``）。
 
     ⚠️ ``execution_split`` 必须与 ``execution_shift=True`` 一起用，二者是同一件事的两半
-    （口径同 ``scripts/evaluation/caliber.py::run_once``）：
+    （口径同 ``evaluation/caliber.py::run_once``）：
       - 信号面板 ``shift(1)`` → 执行日 E 取信号日 T 的因子；
       - 调仓日传 **E = T+1**（而非 T）；
       - split 面板由**信号日 T** 构造（``build_execution_split(fill, close, rb_signal)``）。
