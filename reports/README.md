@@ -9,6 +9,17 @@
 - 判定口径：`采纳`（进生产/定版）/ `判负`（实测无增量或被证伪）/ `归档`（有结论但无后续动作）/ `工具保留`（脚本或表仍有读取方）/ `事故记录`。
 - **成本口径分水岭**：2026-11-11 起 27bp 往返时变成本；36bp / 10bp 旧口径数字一律不可相减、不可引用。
 - **复现命令多为失效存档**：历史实验脚本随结论固化陆续清理，报告里的 `python -m scripts.*` 命令多数已跑不了，仅保留「当时怎么算」的记录。可运行的入口只以 [`scripts/README.md`](../scripts/README.md) 为准。
+- **产物治理（2026-11-29）**：收口实验臂的可再生重物（`_base`/`pred`/`equity`）已移
+  `_recycle/`（2.9 GB；同日 `_rebuild_logs/` 336 个运行日志并入）。**可恢复**；确认不回滚后
+  手动清空才真正释放磁盘。各目录保留 README/metrics/selection/登记 JSON 等结论件；
+  `_base` 可 `rolling_grid_alla --stage prep` 约 70s 再生，pred 重训为小时级。
+  数据侧同日：registry 快照 8 → 2（留 `bak-20261122-212016`＝backfill 引用件与
+  `bak_20261124`）。活线与登记件（`alla_rolling_ab_f50`、
+  `alla_rolling_ortho920fundind/pred`、`alla_rolling`（`_base`＝caliber 评估底座）、
+  `alla_rolling_ortho/pred`）**未动**。判负/收口线结论汇编 → `docs/digests/`：
+  [模型实验臂](docs/digests/模型实验臂_汇编_2026-11-29.md) ·
+  [择时与事件探针](docs/digests/择时与事件探针_汇编_2026-11-29.md) ·
+  [研报复现与数据治理](docs/digests/研报复现与数据治理_汇编_2026-11-29.md)。
 
 ## 一、目录地图（按功能分区）
 
@@ -314,13 +325,13 @@
 
 | 代号 | 含义 | 定义/登记处 |
 |---|---|---|
-| `alla` / `all_a` | 全A 股票域。`alla` = **实验线/脚本前缀**（alla_daily_rank、rolling_grid_alla），`all_a` = **数据集名**（all_a_2018_2026）——两层语义，两套拼法并存是约定不是漂移 | `scripts/common/alla_common.py` |
+| `alla` / `all_a` | 全A 股票域。`alla` = **实验线/脚本前缀**（alla_daily_rank、rolling_grid_alla），`all_a` = **数据集名**（all_a_2018_2026）——两层语义，两套拼法并存是约定不是漂移 | `research/alla_common.py` |
 | `dingban` | 定版口径（出榜 preset key，拼音）：快信号 h1020 ⊕ 慢信号 s0.5 + buffer(15/40) | `scripts/pipelines/alla_daily_rank.py` `PRESETS` |
-| `defv` | **dingban 的产物侧别名**（out_tag）⇒ 目录 `alla_daily_defv/`、信号文件 `defv__h*.parquet`、variant 名 | 同上 `PRESETS['dingban']['out_tag']`；`scripts/evaluation/signal_ensemble.py` |
-| `h1020` | 快信号 = h1/h5/h10/h20 四 horizon 秩平均（ens_h1020） | `scripts/evaluation/signal_ensemble.py` + `caliber.py` |
+| `defv` | **dingban 的产物侧别名**（out_tag）⇒ 目录 `alla_daily_defv/`、信号文件 `defv__h*.parquet`、variant 名 | 同上 `PRESETS['dingban']['out_tag']`；`evaluation/signal_ensemble.py` |
+| `h1020` | 快信号 = h1/h5/h10/h20 四 horizon 秩平均（ens_h1020） | `evaluation/signal_ensemble.py` + `caliber.py` |
 | `s0.5` | 慢信号融合权重 λ=0.5（0.5·rank(h1020) + 0.5·rank(slow)） | 同上 `slow_blend` |
-| `slow` / 慢信号 | 基本面族中性化面板合成的低频信号（`fundamental_blend::build_slow_panel`） | `scripts/evaluation/fundamental_blend.py` |
-| `f50` / `f80` | 特征预算 50/80 席（入模因子数）；f50 为现行定版 | `scripts/evaluation/caliber.py` + `config/baselines.yaml` |
+| `slow` / 慢信号 | 基本面族中性化面板合成的低频信号（`fundamental_blend::build_slow_panel`） | `evaluation/fundamental_blend.py` |
+| `f50` / `f80` | 特征预算 50/80 席（入模因子数）；f50 为现行定版 | `evaluation/caliber.py` + `config/baselines.yaml` |
 | `ab_f50` / `ab_f80` | A/B 对照臂（ab = A/B 对照）：f50/f80 特征预算的滚动 pred 产物族 | `caliber.SIGNALS` + `reports/alla_rolling_ab_f50/` |
 | `920` / `882` | 因子库口径代号：920 = 现行定版库（对照旧 882 ortho 口径）；见到的 `*_920` 脚本/目录由此来 | `caliber.py` + `TODO_ARCHIVE` 册Ⅰ |
 | `panels` / `panels_neu` / `panels_neu_fundind` | 因子库三层面板：原始 → 中性化（neu = neutralized）→ 基本面族只剥行业覆盖层（fundind = fundamental-industry）。顺序敏感：重建必须 _base→panels→neu→fundind | `scripts/builders/build_alla_factor_neutralized*.py` + `rebuild_panel_library.py` |
@@ -328,10 +339,10 @@
 | `k8` / `k15` | 股票线集中档位：TopK 持仓数 8/15（k8 另加每申万一级 ≤1 只） | `strategy/registry.py` `TIERS` |
 | `breadth` | 广度档：Top-Frac 全宽（约 Top15% 带 buffer），与 k8/k15 同属三档 | 同上 |
 | `buffer(15/40)` | 缓冲带参数：建仓分位 0.15 / 保留分位 0.40（`BufferedTopFracLongOnly`） | `strategy/cross_section.py` |
-| `etf_monthly` / `balanced` | ETF 轮动两档：月频 Top3（生产）/ 周频 ERC（2026-11-28 从看板退役，参数保留） | `scripts/portfolio/etf_contest_spec.py`（参数真源）+ `RETIRED_PROFILES` |
-| `mom_crowd_f20` | ETF 生产信号：20 日动量 ∧ 份额拥挤分位 ≤0.80 掩码 | `scripts/portfolio/etf_rotation_panels.py` |
+| `etf_monthly` / `balanced` | ETF 轮动两档：月频 Top3（生产）/ 周频 ERC（2026-11-28 从看板退役，参数保留） | `research/etf_contest_spec.py`（参数真源）+ `RETIRED_PROFILES` |
+| `mom_crowd_f20` | ETF 生产信号：20 日动量 ∧ 份额拥挤分位 ≤0.80 掩码 | `research/etf_rotation_panels.py` |
 | `inc_pure` | 董监高**增持**纯事件线（H=20） | `strategy/event_driven.py` |
-| `topping(-guard)` | 过热降仓 overlay（周频 R2 规则） | `scripts/portfolio/topping_overlay.py` + `baselines.yaml overlays` |
+| `topping(-guard)` | 过热降仓 overlay（周频 R2 规则） | `research/topping_overlay.py` + `baselines.yaml overlays` |
 | `pit` | point-in-time（时点正确性）；因子名尾缀 `_pit` = 按披露日取当期值 | `data/point_in_time.py` |
 | `sdk` | 商业数据源 SDK（银河 AmazingData） | `data/datasource.py` + 根 README |
 | `solo` | 单策略纸面账户链（yqcore-K8 的榜单走 `alla_daily_solo*` 出榜、`solo_live` 重估） | `scripts/live/solo_live.py` |

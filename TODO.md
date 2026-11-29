@@ -12,27 +12,55 @@
   ⚠️ 口径仍不齐：breadth/k15 的生产数是 uniform（1e6 无整手），k8 是 native（1e5 + 整手）⇒
   不可相减。`reports/yqcore/report_native.json` 已按 overlay 重跑（`--overlay topping-guard`），
   策略站点四页与登记表同步到该读数。
-- ETF 两档：`monthly` 默认、`balanced` 备选，`core` 已退役；对外一律引 5 相位均值
-  （`reports/etf_contest5/README.md`）。
+- ETF 两档：`monthly` 默认（**2026-11-28 起持仓 Top5→Top3**）、`balanced` 备选，`core` 已退役；
+  对外一律引 5 相位均值。Top3 采纳证据 `reports/etf_pool/README.md`（12.12% / SR 1.04，5 相位
+  T+1）；champ 信号板已生产化（monthly Top3 + 同主题上限 + 黄金趋势过滤，`reports/etf_champ/`）。
+  ⚠️ 口径真源 `reports/etf_contest5/README.md` 本机无——reports/ 不进 git，行业轮动线证据目录
+  同为他机产物。
 - `inc_pure`（董监高增持，H=20）：毛超额 +14.53%、扣费 +11.95%、t 3.23；必须开盘集合竞价成交
   （操作手册见 `TODO_ARCHIVE.md` ⑨·补·12，出单器 `scripts/live/inc_pure_live.py`）。
 - 估值定仓位规则已交付，只作个人纪律件，参数冻结、不入生产。
-- 研报 DL / 行业选因子 / 纯择时三线均已判负或收线，只剩 `sue_low`（行业）与 79 个 H=1
-  单因子候选待验。
+- 研报 DL / 行业选因子 / 纯择时三线均已判负或收线；`sue_low` 亦已于 2026-11-29 按 ③ 判据
+  判负（前视修复后反转为负），只剩 79 个 H=1 单因子候选待验。
 
 ## P0
 
-- **② 行业轮动补「合法基线」（阻塞）**：`baselines.yaml` 无行业基线，`sue_low +10.82pp` 只能
-  线内比较；建「31 行业等权买入持有」+「行业 `mom12_1`」并落指纹。
-  → `reports/industry_rotation/README.md`
-- **③ `sue_low` 可信化三连**：行业原生 SUE 代理 / 45% 静态成分检验 / 倒 U 中间组；判据 =
-  过 ② 的基线且净超额 ≥+2pp，否则降级为「风格」不立项。
-- **⑨·补·5 前视修复残余（阻断级）**：P0-B 行业轮动主表 / `report_factors` 57 因子 /
-  `industry_factor_lib` 全库扫描未重跑；P0-H pred 停在 737/970（续跑清单 `logs/stale_all.txt`，
-  alpha 上限 4 进程）；P0-F 三个计划任务需手工 `task_scheduler install`。
-  → `reports/industry_rotation/oos_validation.md`
-- **⑨·补·13 `inc_pure` H=10 / H=20 纸面双轨 A/B 40 日**：单边 <30bp 切 H=10（净额高 5.67pp），
-  >48bp 维持 H=20。→ `TODO_ARCHIVE.md` ⑨·补·13
+- **② 行业合法基线（**已完成 2026-11-29**）**：`baselines.yaml` 新增 `ind-eqw-hold`
+  （等权买入持有 −0.13% / MDD 34.8%）与 `ind-mom12_1`（+1.40%，超额 +0.98pp 仅前半段为正），
+  面板与指纹落 `reports/industry_rotation/{panels/,baselines.json}`，`test_caliber` schema
+  24 过。行业数据 `sw_industry_daily` 补到 11-27（修 akshare 1.20.45 改名
+  `index_first_info_sw`；该生产者仍不在调度表，需手工月更）。
+- **③ `sue_low` 按 ② 判据判负（**2026-11-29，三连不再需要**）**：前视修复后的当前数据态，
+  sue_low 超额 **−0.35pp**（2018 窗，前后半 −4.7%/+4.2% 反号）/ **−1.53pp**（2014 窗），
+  两窗口均未过等权基线、更无 ≥+2pp ⇒ 预注册判据触发，**降级不立项**。
+  🚨 +7.8~10.8pp 旧读数属前视污染面板（⑨·补·5 修复重建 `sue_q` 后反转）——行业线唯一
+  幸存信号已死，行业选因子线整体收口。
+  → `reports/industry_rotation/{README.md,metrics.csv,baselines.json}`
+- **⑨·补·5 前视修复残余（**2026-11-29 大幅缩水**）**：
+  - ✅ 已解除：面板库 2026-11-25 已手工全量重建到 **11-20**（alpha 798/798 到齐），
+    原「737/970、alpha 剩 120」进度账作废，`stale_all.txt` 不再需要；rebuild_panels 链
+    11-29 晨 `args.index_features` 改名残留已修（含 pred 指纹 payload 两 key 还原）；
+    P0-F 三任务 doctor 实证装齐（`altdata_daily` 7/7 表 @11-27；`sdk_events_daily`
+    待今日 17:45 首跑）。
+  - ⏳ 剩余：20 个 `cf_*`/`fe_*` 面板 neu(11-20)<raw(11-27) ⇒ **明晨 06:00 全链自动修复**，
+    验证点 = `logs/rebuild_panels_task_20261130.log` 无 ERROR 且覆盖体检三值一致；
+    P0-B 行业主表已重跑（今日，即 ③ 判负证据）；57 因子 / 全库扫描随 ③ 判负失去动机，
+    不再单独立项。920 臂 pred 刷新降为 P1 残余（归档老四步链已过时，现行 =
+    ① 确认全链重建跑通 → ② `rolling_grid_alla --preproc ortho_fundind --out-tag
+    ortho920fundind --stage predict --models gbdt --horizons 1,5,10,20 --years 2026`
+    （**必须带 --years 2026**，指纹不含数据末端日期否则静默跳过）→ ③
+    `signal_ensemble --pred-dir reports/alla_rolling_ortho920fundind --variant defv
+    --save-sig <路径> --sig-only` → ④ `caliber --window prod --profile production
+    --signal-path <同路径>`）。
+  - 链外孤儿：15 个 `e4_*` + 14 个 `llm_*`（停 09-23，无链内生产者）+ 42 个哈希名退役
+    面板 ⇒ 挂 ⑫ 处置；y2026 出榜 selection（h1）50 特征不含它们，不阻塞生产。
+  证据 `logs/rebuild_panels_task_20261129.log`
+- **⑨·补·13 `inc_pure` H=10/H=20 纸面双轨 A/B 40 日（**2026-11-29 启动**）**：
+  `inc_pure_live.py --hold N` 已支持（H≠20 自动落 `reports/inc_pure_live_h<N>/` 并对齐
+  生产轨本金）；H=10 轨账本已建（6 只、11-30 建仓、卖 12-14，本金 400 万）。
+  ⚠️ A/B 有效前提 = **每日与 H=20 轨同步跑** `signal --asof <T> --hold 10 --commit`。
+  判据不变：实测单边 <30bp 切 H=10（净额高 5.67pp），>48bp 维持 H=20。
+  → `TODO_ARCHIVE.md` ⑨·补·13
 - **`keep_system_awake` 本机无效（P0 运维）**：应用层 API 压不住待机；唯一真解是系统层
   `PlatformAoAcOverride=0`（需管理员 + 重启）。
 
@@ -102,17 +130,38 @@
   —— 回填合并行是后续 TTM 口径重试的前提。⚠️ 基线 pred 指纹在当前代码态不可复算
   （11-25 跑时有临时 MAX_FEATURES 切换逻辑），臂级数字保留标签口径不确定度。
   → `reports/f50-fundfresh-cf/README.md`
-- **④ 模型层唯一未启动线索：反转 / 低位类欠拟合**：`alpha191_046` / `alpha360_LOW7` 在生产
-  `panels_neu` 上 resfac t 7.7 / 8.1；做法 = 残差空间加两族或 gbdt 加单调约束，
-  对照 `v1w-ortho882` 走 `caliber`。
-- **⑥ 研报表 1 的 `week30` 四配置**：日线重采样周线后重跑（12 因子里 4 个是周频）。
-- **⑫ 库内去重残余**：12 个新 `pap_*` 缺 neu 面板 + ic 列、进不了定版；冗余索引仍为 950 快照，
-  需重建纳入新 pap。→ `reports/library_governance/dedup_execution.md`
-- **因子库全A指标批量回填（另一台机器）**：`formula` / `family` 已回填，`annual_return_ls_M` /
-  `significant` / `panel_path` 仍待跑 `scripts/factors/backfill_library_metrics.py`。
+- **④ 反转 / 低位类欠拟合（**2026-11-29 判负收口**）**：resforce 特征注入臂（`alpha191_046`
+  候选池入选 + `alpha360_LOW7` 强制入模，gbdt h1+h5）vs 同数据态对照臂
+  `ortho_ctrl_20261129`（同代码、同窗口 20190101..20260907、生产口径、--end 对齐）：
+  top10pct 20.87% vs 20.70%（**Δ+0.17pp / Sharpe +0.006**）、buffer 22.37% vs 22.16%
+  （**Δ+0.21pp / +0.007**），换手几乎相同 ⇒ resfac t 7.7/8.1 的残差信息在组合层
+  **无经济增量**（噪声级），与 im15「信息有、经济无」同型；「gbdt 单调约束」第二臂
+  同一假设、先验同墙，不另启动。
+  ⚠️ 顺带：对照臂比登记 `v1w-ortho882-2019`（27bp 复算 buffer 23.89%/1.006）低 **~1.7pp**
+  ⇒ 882 登记基线在当前数据态已整体下移（与 ⑭「登记 k15 30.13% 复现不出」同型），
+  引用 882 旧数须注明数据态。**882 对照锚已同日退役**（v1w-ortho882* → superseded，
+  caliver 默认信号改 `dingban_f50`）；④ 原文指定 882 对照（resfac 证据所在臂），
+  A/B 为臂内对照不受影响；如需 f50 口径复核再立项。
+  证据 `reports/caliber/{resforce,ortho_ctrl}_prod.json`、
+  `logs/{resforce_arm,ortho_ctrl}_20261129.log`
+- **⑥ `week30` 四配置（**改判搁置，2026-11-29**）**：该 DL 线判负机制全在执行/成本层
+  （周换手 0.664×10bp 成本墙、容量上界 ≤1 亿、周一相位），week30 只换输入窗口不换执行
+  假设 ⇒ 先验撞同一堵墙；且 Stage-2 已有「期望收益不覆盖算力」预注册搁置决议（week30
+  在搁置清单点名）。如只为补记录：M1 层单年筛（~20 分钟/配置），IC ≥0.054 才升级全量。
+  → `reports/report_replica/README.md` §H.1/§三、`TODO_ARCHIVE.md` §研报七维复现线 ①
+- **⑫ 库内去重（半收口，2026-11-29 复核）**：冗余索引已 2026-11-25 全库重建——1116 因子、
+  168 簇覆盖 651、被吸收冗余 483、[0.95,1.01) 实质同档 453，→ `reports/library_governance/dup_audit.md`
+  （旧指针 `dedup_execution.md` 本机无）；12 个 `pap_*` 从未进定版库（registry pap=0，各备份同），
+  pap 线 2026-10-13 已封底，按废弃处理、不再补面板。残余二：其后新入库 26 个 ingested 因子
+  未评估回填 + 9 行缺 `panel_path`；链外孤儿（15 `e4_*` + 14 `llm_*` 停 09-23、42 哈希名退役）
+  待挂链或回收——均不阻塞出榜链。
+- **因子库全A指标批量回填（**已完成 2026-11-22，另一台机器**）**：`annual_return_ls_M`
+  1110/1136、`significant` 1022、`panel_path` 1101（残余归 ⑫）。
   → `reports/library_governance/backfill_summary.json`
-- **无线网卡 `Netwtw14` 7021 掉线**：≥11 次/天则 altdata 必缺表；只能在脚本内做表级重试 /
-  断点续跑（任务计划器重启条件对此无效）。
+- **无线网卡 `Netwtw14` 7021 掉线（**2026-11-29 已止血**）**：`fetch_altdata_daily` 表级
+  重试 3 次（20s/40s 退避）+ 失败表置非零退出码（doctor 结果码可见），逐表增量水位支持
+  次日续跑；单表冒烟 PASS。持续掉线仍会缺表，属硬件层，脚本侧已尽力。
+  → `scripts/pipelines/fetch_altdata_daily.py`
 
 ## P2 / 墙后 / 可选
 
@@ -121,7 +170,8 @@
 - **⑧ 资源墙不变**：分钟扩容仍卡全 A 分钟特征 / 华泰3128 / e2e 分钟链；本批 P0 不依赖分钟数据。
 - **纯择时研究线（活跃）**：待在有数据的机器按 T+1（含周一修正）重跑改写 `multisrc` /
   `hf_minagg` / `frontier` 三份 README；新信息源只剩情绪面板与期权历史；
-  唯一采纳候选 = `rev_shell@000001` 独立腿。
+  唯一采纳候选 = `rev_shell@000001` 独立腿。⚠️ 三份探针脚本与 `scripts/timing/shell.py`
+  已于 2026-11-29 回收（commit e6b1cd9，git 可恢复），重跑前先取回。
 - **赛后残余三件**：账户层仓位分配（待拍板）/ 模式 B 双轨影子（先只落 14:50 快照）/
   相位分散（周一三五三子账户）。
 - **H 扫描 v2 后续**：全库画像已出（fast 170 / mid 20 / slow 920），79 个过双门槛候选全部
@@ -165,6 +215,9 @@
 - ⑨·补·8 事件当滤网：六族全负；⑨·补·14 L3 事件链 / L4 行业密度全负，四层探完不再开第五层。
 - ⑨·补·9/10/11/12 `inc_pure`：策略成立、无可调参数、必须开盘集合竞价买；
   是第二条 alpha 来源而非独立风险腿。
+- ③ `sue_low`（行业低 SUE 反向）：+7.8~10.8pp 属前视污染面板读数，⑨·补·5 修复重建
+  `sue_q` 后两窗口反转为负（−0.35pp / −1.53pp）、前后半反号、未过 `ind-eqw-hold` 基线
+  ⇒ 降级不立项，行业选因子线收口（`reports/industry_rotation/{metrics.csv,baselines.json}`）。
 - ⑩ RAFT 式样本加权：负增量（`TODO_ARCHIVE.md` 册Ⅱ ⑩）。
 - ⑪ EV 分母 / 研发加回：`bp_ev` +3.63pp 有效、研发加回与合成判负
   （`reports/factor_ev_rd/README.md`）。
