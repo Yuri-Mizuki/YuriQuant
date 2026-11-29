@@ -43,7 +43,11 @@
     # 补跑：从上次 asof 的次日起，一次补齐多天事件
     python -m scripts.live.inc_pure_live signal --asof 20260925
 
-    # 看当前持仓与到期日
+    # ⑨·补·13 纸面双轨 A/B（40 日）：H=10 轨产物自动落 reports/inc_pure_live_h10/
+    #（本金自动对齐 H=20 生产轨；判据 = 实测单边 <30bp 切 H=10，>48bp 维持 H=20）
+    python -m scripts.live.inc_pure_live signal --asof 20261201 --hold 10
+
+    # 看当前持仓与到期日（H=10 轨加 --out reports/inc_pure_live_h10）
     python -m scripts.live.inc_pure_live check
 
 ⚠️ 数据前置：`alt_cninfo_holder.parquet` 的 `ann_date` 必须已推到 **T 日当晚**，
@@ -201,6 +205,15 @@ def listed_days(mk: pd.DataFrame, code: str, asof: pd.Timestamp) -> int:
 
 # ============================================================ 主流程
 def cmd_signal(args: argparse.Namespace) -> int:
+    #: 持有期：生产口径 = 策略层 HOLD(20)；`--hold` 仅用于 ⑨·补·13 纸面双轨 A/B，
+    #: H≠20 强制落独立目录，防止混进 H=20 生产账本。
+    hold_days = int(args.hold) if getattr(args, "hold", None) else HOLD
+    if hold_days < 1:
+        _die(f"--hold 必须 ≥1，收到 {hold_days}")
+    if hold_days != HOLD and args.out == str(DEFAULT_OUT):
+        args.out = str(ROOT / "reports" / f"inc_pure_live_h{hold_days}")
+        print(f"[info] --hold={hold_days} ≠ 生产口径 {HOLD} ⇒ 产物目录自动切到 "
+              f"{args.out}（⑨·补·13 纸面双轨 A/B）")
     out = Path(args.out)
     orders, state_p = out / "orders", out / "state.json"
     cal = load_cal()
@@ -218,9 +231,9 @@ def cmd_signal(args: argparse.Namespace) -> int:
     if asof not in cal:
         _die(f"{asof.date()} 不是交易日（日历里没有）")
 
-    # 尾部外推：卖出日需要「买入日 + HOLD 个交易日」，而日历只到最近已交易日
+    # 尾部外推：卖出日需要「买入日 + hold_days 个交易日」，而日历只到最近已交易日
     real_last = cal.max()
-    cal, extrapolated = _extend_forward(cal, asof, HOLD + 1)
+    cal, extrapolated = _extend_forward(cal, asof, hold_days + 1)
     if extrapolated:
         print(f"[warn] 交易日历止于 {real_last.date()}，已按「跳过周末」外推未来交易日"
               f"（仅用于卖出日标签；法定节假日以交易所公告为准）")
@@ -229,6 +242,16 @@ def cmd_signal(args: argparse.Namespace) -> int:
     i_t1 = i_asof + 1
 
     st = load_state(state_p)
+    # ⑨·补·13 双轨 A/B：H≠20 轨首次运行且未显式给 --capital 时，本金自动对齐
+    # H=20 生产轨——两条轨同信号同本金，A/B 才可比。
+    if (st.get("asof") is None and not (args.capital and args.capital > 0)
+            and hold_days != HOLD):
+        prod = load_state(DEFAULT_OUT / "state.json")
+        if prod.get("capital"):
+            st["capital"] = float(prod["capital"])
+            st["cash"] = float(prod["capital"])
+            print(f"[info] 双轨 A/B：本金对齐 H={HOLD} 生产轨 "
+                  f"{prod['capital']:,.0f}（读自 {DEFAULT_OUT / 'state.json'}）")
     # 本金只在**从未初始化**时写入；已运行过的账户一律以 state 里的 cash 为准，
     # 否则一次误传 --capital 就会把现金余额悄悄改掉。
     if args.capital and args.capital > 0 and st.get("asof") is None:
@@ -274,11 +297,11 @@ def cmd_signal(args: argparse.Namespace) -> int:
 
     # ---- 3. 买入候选：逐条过闸门
     open_codes = {p["code"] for p in keep}
-    #: 本批新事件对应的卖出日（建仓日 t1 + HOLD 个交易日）；日历不够长则不出单
-    if i_t1 + HOLD < len(cal):
-        new_sell = cal[i_t1 + HOLD]
+    #: 本批新事件对应的卖出日（建仓日 t1 + hold_days 个交易日）；日历不够长则不出单
+    if i_t1 + hold_days < len(cal):
+        new_sell = cal[i_t1 + hold_days]
     else:
-        print(f"[warn] 日历只剩 {len(cal) - i_t1} 个交易日 < HOLD={HOLD}，"
+        print(f"[warn] 日历只剩 {len(cal) - i_t1} 个交易日 < hold={hold_days}，"
               f"无法确定卖出日 ⇒ 本次不建新仓（先补日历）")
         new_sell = None
 
@@ -351,6 +374,7 @@ def cmd_signal(args: argparse.Namespace) -> int:
         for b in buys
     ]
     new_state = {"asof": str(asof.date()), "capital": capital,
+                 "hold": hold_days,
                  "cash": round(cash, 2), "positions": new_pos}
 
     SELL_COLS = ["code", "name", "side", "shares", "px_ref", "buy_date", "note"]
@@ -369,7 +393,7 @@ def cmd_signal(args: argparse.Namespace) -> int:
         "note": "9:15–9:25 挂开盘集合竞价限价单，价格挂涨停价保成交",
     } for b in buys]).reindex(columns=BUY_COLS)
 
-    print(f"\n=== inc_pure 出单  asof={asof.date()}  成交日={t1.date()} ===")
+    print(f"\n=== inc_pure 出单(H={hold_days})  asof={asof.date()}  成交日={t1.date()} ===")
     print(f"本金 {capital:,.0f}  可用现金 {cash:,.0f}  当前持仓 {len(new_pos)} 只"
           f"（上限 {args.max_open}）")
     if frozen:
@@ -458,6 +482,10 @@ def main() -> int:
     s.add_argument("--gate-status", action="store_true", default=True,
                    help="启用 ST/停牌闸门（默认开）")
     s.add_argument("--no-gate-status", dest="gate_status", action="store_false")
+    s.add_argument("--hold", type=int, default=None,
+                   help="持有期（交易日）。默认不传 = 生产口径 HOLD=20；传非 20 值"
+                        "（⑨·补·13 双轨 A/B，如 --hold 10）会自动把产物目录切到 "
+                        "reports/inc_pure_live_h<hold>/ 并对齐生产轨本金")
     s.add_argument("--commit", action="store_true", help="落盘（默认 dry-run）")
     s.add_argument("--out", default=str(DEFAULT_OUT), help="产物目录（默认 reports/inc_pure_live）")
     s.set_defaults(func=cmd_signal)
