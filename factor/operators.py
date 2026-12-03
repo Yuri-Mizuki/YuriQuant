@@ -530,13 +530,18 @@ def ht_dcphase(x: pd.DataFrame) -> pd.DataFrame:
     W = 64
     out = pd.DataFrame(np.nan, index=x.index, columns=x.columns)
     for col in x.columns:
-        s = x[col].ffill().fillna(0.0).values
+        # 缺数据不得补 0 后参与希尔伯特（价格 0 是虚构极值，会把上市前窗口算歪）；
+        # 窗口内只要有一格原始缺失，该日相位就记 NaN。
+        sf = x[col].ffill()
+        s = sf.to_numpy(dtype=float)
         if len(s) < W:
             continue
         sw = np.lib.stride_tricks.sliding_window_view(s, W)   # (T-W+1, W)
+        ok = np.lib.stride_tricks.sliding_window_view(
+            sf.notna().to_numpy(), W).all(axis=1)
         ph = np.angle(hilbert(sw, axis=1)[:, -1], deg=True)
         arr = np.full(len(s), np.nan)
-        arr[W - 1:] = ph
+        arr[W - 1:] = np.where(ok, ph, np.nan)
         out[col] = arr
     return out
 

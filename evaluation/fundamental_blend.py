@@ -27,7 +27,6 @@ import pandas as pd
 from backtest import calendar as CAL
 from backtest.costs import default_costs
 from backtest.engine import VectorBacktest, build_execution_split
-from data.tradability import apply_execution_mask
 from research import alla_common as AC
 from strategy.cross_section import TopFracLongOnly
 
@@ -59,6 +58,7 @@ def load_family_slices(names: set, dates: pd.DatetimeIndex, root: Path,
 def build_slow_panel(base: dict, oos_days: pd.DatetimeIndex, ic_months: int,
                      embargo_months: int, min_cov: float, min_months: int,
                      extra_family: set | None = None,
+                     exclude_family: set | None = None,
                      panels_subdir: str = "panels_neu",
                      log=print) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """返回 (ICIR 慢信号面板, max-ICIR 慢信号面板, 末月权重表)。
@@ -75,7 +75,7 @@ def build_slow_panel(base: dict, oos_days: pd.DatetimeIndex, ic_months: int,
     fwd20 = close.pct_change(20, fill_method=None).shift(-20)
 
     needed = pd.DatetimeIndex(sorted(set(t0_days) | set(ic_days_all)))
-    family = set(AC.FUNDAMENTAL_FAMILY_SETS) | set(extra_family or ())
+    family = (set(AC.FUNDAMENTAL_FAMILY_SETS) | set(extra_family or ())) - set(exclude_family or ())
     panels = load_family_slices(family, needed, AC.ds_root(), panels_subdir)
     names = sorted(panels)
     log(f"[slow] 家族因子 {len(family)} 个、面板就绪 "
@@ -183,11 +183,12 @@ def main():
 
     base = AC.load_base()
     close = base["close"]
-    mask = base["mask"].astype(bool)
     costs = default_costs()
     oos_days = h1.index
     fwd = close.pct_change(fill_method=None).reindex(close.index).loc[oos_days]
-    mask_oos = mask.reindex(index=oos_days, columns=close.columns).fillna(True)
+    buy_same, sell_same = AC.load_same_day_masks()
+    buy_oos = buy_same.reindex(index=oos_days, columns=close.columns).fillna(True)
+    sell_oos = sell_same.reindex(index=oos_days, columns=close.columns).fillna(True)
     bench_idx = base["bench_index"].reindex(oos_days).fillna(0.0)
     bench_eqw = base["bench_eqw"].reindex(oos_days).fillna(0.0)
 
@@ -220,12 +221,6 @@ def main():
     variants[f"h1020_s{float(args.lambdas.split(',')[1]):.1f}"] = (
         0.5 * fast1020_r + float(args.lambdas.split(",")[1]) * slow_r)
 
-    mask_same_oos = None
-    if args.execution == "close":
-        # T 日收盘成交 ⇒ 同日掩码（base["mask"] 是 T+1 口径，会拿未来状态剔股）
-        mask_same_oos = AC.load_same_day_mask().reindex(
-            index=oos_days, columns=close.columns).fillna(True)
-
     exec_split, rb_exec = None, None
     if args.execution != "close":
         fp = pred_dir / "_base" / f"{args.execution}_adj.parquet"
@@ -248,12 +243,13 @@ def main():
         bt = VectorBacktest(strategy=strat, rebalance_freq="M",
                             initial_capital=1_000_000.0, costs=costs)
         if exec_split is not None:
-            # mask[T] 含 T 与 T+1 两天 ⇒ 先掩码再位移；引擎 executable_mask 会
-            # 重归一多头、抹掉执行价分段
-            res = bt.run(apply_execution_mask(sig, mask_oos), fwd, horizon=1,
+            # 信号只 shift(1)；可交易性交给引擎按方向掩码单边约束
+            res = bt.run(sig.shift(1), fwd, horizon=1,
+                         buyable_mask=buy_oos, sellable_mask=sell_oos,
                          rebalance_days=rb_exec, execution_split=exec_split)
         else:
-            res = bt.run(sig, fwd, executable_mask=mask_same_oos, horizon=1,
+            res = bt.run(sig, fwd, horizon=1,
+                         buyable_mask=buy_oos, sellable_mask=sell_oos,
                          rebalance_days=None)
         dr = res.daily_returns
         m = AC.res_metrics(dr, bench_idx, res.turnover_series)

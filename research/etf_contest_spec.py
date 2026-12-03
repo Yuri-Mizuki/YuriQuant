@@ -44,6 +44,7 @@ Sharpe 0.79 / MDD −38.5%），`open` 口径未单独复跑 ⇒ 不要跨口径
 from __future__ import annotations
 
 from data.etf_universe import ETF_CANDIDATES
+from research.etf_rotation_panels import CHAMP_BASE
 
 # 比赛指定池不含的 5 只（酒 / 国债 / 转债 / 豆粕 / 能化）。
 # 🚨 2026-11-19 起**只在历史复现时使用**：生产默认不再屏蔽（见 ``POOL``）。
@@ -230,3 +231,20 @@ PHASE_NOTE = "W 相位 = 每周首个交易日（周一）；相位极差 15.5pp
 #: 「k≥3 追月初大阳线」方向相反（k=1 选中标的前 5 日涨幅中位 0.64% > k=3 的 0.10%）。
 #: ⇒ 与周频同一处置：**调仓日维持每月首个交易日不动**，K 值不改。
 CHAMP_PHASE_NOTE = "M 相位 = 每月首个交易日；月内相位极差 3.76pp，见 §五"
+
+#: 生产月频默认档（Top3 + 同主题上限 1 + buffer + 防御腿 mix）。
+MONTHLY = {
+    **CHAMP_BASE,
+    "name": "monthly",
+    "signal": "mom_crowd_f20",
+    "defense": "mix",
+    "dedup_corr": 0.90,
+    "top_k": 3,
+    "enter_rank": 15,
+    "exit_rank": 40,
+    "theme_cap": 1,
+}
+#: 生产均衡中间档（Top5 + ERC 等风险贡献）。
+BALANCED = {**RETIRED_CORE, "name": "balanced", "top_k": 5, "weighting": "erc"}
+#: 生产方案唯一真源（2026-11-19 起两档：monthly 默认、balanced 中间档；core 已退役）。
+PROFILES = {"balanced": BALANCED, "monthly": MONTHLY}

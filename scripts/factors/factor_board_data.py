@@ -47,10 +47,10 @@ from backtest.costs import default_costs  # noqa: E402
 from backtest.engine import VectorBacktest, build_execution_split  # noqa: E402
 from backtest.metrics import drawdown_series, sharpe_arithmetic  # noqa: E402
 from config import Config  # noqa: E402
-from data.tradability import apply_execution_mask  # noqa: E402
 from evaluation.caliber import next_day_rebalance, rebalance_dates  # noqa: E402
 from stats import PERIODS_PER_YEAR  # noqa: E402
 from stats.ic import calc_ic_series, ic_stats  # noqa: E402
+from research.factor_criteria import panel_coverage  # noqa: E402
 from strategy.base import Strategy  # noqa: E402
 from data.atomic_io import write_parquet_atomic  # noqa: E402
 
@@ -114,12 +114,22 @@ def _init(lib_root: str, dataset: str, base: Path, panel_dir: Path) -> None:
     if fill is None:
         raise RuntimeError("复权开盘不可用（T+1 开盘执行口径需要 open×后复权）")
     fill = fill.reindex(index=close.index, columns=close.columns)
-    # 信号日 T 收盘出信号、T+1 开盘成交 ⇒ 掩码取执行日状态（execution_lag=1）
+    # 信号日 T 收盘出信号、T+1 开盘成交 ⇒ 对称掩码取执行日状态（execution_lag=1），
+    # 只用于 IC / 标签过滤；回测执行约束用同日方向掩码（lag=0，引擎在成交日读取）。
     mask = lib.tradable_mask(1)
     if mask is None:
         mask = pd.DataFrame(True, index=close.index, columns=close.columns)
     else:
         mask = mask.reindex(index=close.index, columns=close.columns).fillna(True)
+    dir_masks = lib.tradable_masks(0)
+    if dir_masks is None:
+        buyable = pd.DataFrame(True, index=close.index, columns=close.columns)
+        sellable = pd.DataFrame(True, index=close.index, columns=close.columns)
+    else:
+        buyable = dir_masks[0].reindex(
+            index=close.index, columns=close.columns).fillna(True)
+        sellable = dir_masks[1].reindex(
+            index=close.index, columns=close.columns).fillna(True)
     ind = pd.read_parquet(base / "industry.parquet").reindex(
         index=close.index, columns=close.columns)
     # 价格指数口径（T 行 = T-1→T），与画基准净值同向
@@ -142,7 +152,9 @@ def _init(lib_root: str, dataset: str, base: Path, panel_dir: Path) -> None:
     def _clean(df: pd.DataFrame) -> pd.DataFrame:
         return _raw(df).fillna(0.0)
 
-    CTX.update(close=close, fill=fill, mask=mask, ind=ind, panel_dir=str(panel_dir),
+    CTX.update(close=close, fill=fill, mask=mask,
+               buyable=buyable, sellable=sellable,
+               ind=ind, panel_dir=str(panel_dir),
                panel_paths=panel_paths,
                bench_ret=bench, bench_nav=bench_nav,
                rcc=_clean(close.pct_change(fill_method=None)),
@@ -267,6 +279,11 @@ def compute_one(name: str) -> dict | None:
     codes = panel.columns.intersection(close.columns)
     if len(codes) < MIN_NAMES:
         return None
+    # 覆盖率只统计因子自己的生命周期（raw index），不被 reindex 到全历史后
+    # 的「尚未开始」空档拉低
+    covd = panel_coverage(
+        panel.reindex(columns=codes),
+        mask.reindex(index=panel.index, columns=codes).fillna(True))
     panel = panel.reindex(index=close.index, columns=codes)
     if panel.notna().sum(axis=1).max() < MIN_NAMES:
         return None
@@ -281,6 +298,7 @@ def compute_one(name: str) -> dict | None:
     base = {"name": name, "start": str(panel.index[0].date()),
             "end": str(panel.index[-1].date()), "n_days": int(len(panel)),
             "unique_levels": n_uniq, "degenerate": bool(n_uniq < MIN_UNIQUE),
+            "coverage": covd,
             "ic": _ic_metrics(ic), "industry_ic": ind_ic}
 
     if base["degenerate"]:
@@ -289,10 +307,11 @@ def compute_one(name: str) -> dict | None:
         return {"name": name, "nav": pd.DataFrame({"ic": ic.reindex(panel.index)}),
                 "meta": base}
 
-    # 2026-11-25 口径修复：mask[T] 已含「T 日 + 执行日 T+1」；执行日 E=T+1 应读 mask[T]，
-    # 故先掩码再位移（引擎在 E 行取 sig 与 executable_mask，两者必须同源同一天）。
-    sig = apply_execution_mask(panel, m)
-    m_exec = m.shift(1)
+    # 信号只位移到执行日（E=T+1）：可交易性不再预掩码（预掩码会把已持有但
+    # 当日买不进的票踢出目标，随后被当成卖出），改由引擎按方向掩码单边约束。
+    sig = panel.shift(1)
+    buy_exec = CTX["buyable"].reindex(columns=codes)
+    sell_exec = CTX["sellable"].reindex(columns=codes)
     rcc = CTX["rcc"].reindex(columns=codes)
     sp = (CTX["split"][0].reindex(columns=codes),
           CTX["split"][1].reindex(columns=codes))
@@ -301,7 +320,9 @@ def compute_one(name: str) -> dict | None:
         for tag, costs in (("net", CTX["costs"]), ("gross", CTX["costs_off"])):
             bt = VectorBacktest(_Group(side), rebalance_freq="M", costs=costs)
             res[(side, tag)] = bt.run(sig, rcc, horizon=1, rebalance_days=CTX["rb_exec"],
-                                      execution_split=sp, executable_mask=m_exec)
+                                      execution_split=sp,
+                                      buyable_mask=buy_exec,
+                                      sellable_mask=sell_exec)
 
     nav = pd.DataFrame({
         "nav_q1_net": (1 + res[("bottom", "net")].daily_returns).cumprod(),
@@ -339,6 +360,11 @@ def _summary_row(meta: dict, reg: pd.Series) -> dict:
            "label": reg.get("label"), "formula": reg.get("formula"),
            "coverage": reg.get("coverage"), "n_days": meta["n_days"],
            "start": meta["start"], "end": meta["end"]}
+    covd = meta.get("coverage") or {}
+    for k in ("cov_p10", "cov_p50", "cov_p90", "cov_mean", "cov_min",
+              "n_valid_med", "n_tradable_med"):
+        row[k] = covd.get(k)
+    row["cov_days"] = covd.get("n_days")
     for key, block in meta["metrics"].items():
         for w, m in block.items():
             for k, v in m.items():

@@ -55,8 +55,12 @@ import pandas as pd
 from data.cache import DataCache
 from data.datasource import create_datasource
 from research.etf_contest_spec import (
+    BALANCED,
     DEFAULT_EXEC_CALIBER,
     EXEC_NOTE,
+    MONTHLY,
+    POOL,
+    PROFILES,
     RETIRED_CORE,
 )
 from research.etf_rotation_engine import (
@@ -68,69 +72,17 @@ from research.etf_rotation_engine import (
     run_variant,
 )
 from research.etf_rotation_panels import (
-    CHAMP_BASE,
     DEF_TREND_MA,
-    build_defense,
     build_extra_panels,
+    defense_level,
     gold_trend_mask,
     level_from_returns,
-    month_rebalance_union,
 )
 from research.html_report import page
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "reports" / "etf_champ"
 
-MONTHLY = {**CHAMP_BASE, "name": "monthly", "signal": "mom_crowd_f20", "defense": "mix",
-           "dedup_corr": 0.90, "top_k": 3,
-           # 2026-11-28：默认档 Top5 → **Top3**（用户拍板）。改进池（上市满 3 年）上
-           # 5 相位均值 10.22%→11.22%、SR 0.91→0.92、MDD 22.23%→21.83%、换手
-           # 25.8%→21.8%；5 相位年化全部更高，去重 0.85/0.95、目标波动 15%、
-           # 成本 ×2 下优势仍在。代价是单只权重上限 ~30%→45%、2023 年跑输 3~4pp。
-           # 证据见 `reports/etf_pool/README.md` §5。
-           # A3（2026-10-27 邻域检验）：去重后每个调仓日的有效候选清单很短，
-           # 两个缓冲区宽度都不 binding，规则退化为「已持有且仍在清单里就不卖」。
-           # 月换手 39.8%→32.1%（−19%）、成本 1.01%→0.80%/年，Sharpe +0.019。
-           # 2026-11-28：`build_panels` 按 `etf_meta.list_day` 补施加「上市满 3 年」
-           # （入池规则的另一半此前缺失）。同 50 只 5 相位均值 9.81%→10.22%、
-           # SR 0.86→0.91、MDD 22.23% 不变；全市场扩池/家族配额均更差，
-           # 见 `reports/etf_pool/README.md`。
-           # 2026-11-28：加**同主题上限 1 只**（`etf_meta.theme`，有色期货 vs 有色金属
-           # 这类同标的双持）。5 相位均值 12.12%→12.79%、SR 1.04→1.12、
-           # MDD 15.22%→14.20%；Top5 上收益持平、MDD −2.9pp。去重阈值 0.90 不动
-           # （降到 0.75/0.70 持仓不变、收益反降，非单调 ⇒ 噪声）。见 README §4。
-           "enter_rank": 15, "exit_rank": 40, "theme_cap": 1}
-# 集中轮动（原默认档「三锋」/ contest3）：🚨 **2026-11-19 退役**，不再进 PROFILES。
-# 退役依据：50 只池 5 相位均值 14.27%/SR 0.52/MDD 39.2%、最差相位 MDD 46.7%、Calmar 0.36；
-# 24.20% 的 k=1 是五个相位里唯一的正偏（其余 10.14%~13.31%）。参数见
-# ``etf_contest_spec.RETIRED_CORE``（历史复现与探针基准仍用，不得删改）。
-# 均衡轮动（原 contest5h「五衡」）：同选标、Top5 + **ERC 等风险贡献**（60 日协方差）。
-#   🚨 2026-11-19 由 ``hrp`` 改 ``erc``：HRP 在 5 只波动 12%~57% 的标的上给出
-#   69.5% / 0.18% 这类极端权重（碎仓 + 单只过度集中）；ERC 把最大单只压到 34.7%、
-#   碎仓归零、换手 −28%，相位平均年化 +0.80pp、MDD −1.4pp。见 README §14.11。
-# 50 只池 5 相位（ERC）：13.33%/SR 0.64/MDD 29.89%（最差相位 34.25%）、相位极差 5.06pp，
-# 比 core 的 14.06pp 稳得多 ⇒ 现在的中间档。
-# 🚨 2026-10-29 PIT 修复后：五衡 20.65% / SR 0.89 / MDD 33.27%，
-# 三锋的收益、p10、最差窗口、MDD **四项全优**，配对差 −1.36%/窗（t=−1.97）
-# **显著落后**。原「降档预案」用途已于 **2026-10-30 拍板取消**（处置 A）：
-# 全样本 −9.98pp/年、贴近触发线 −2.62pp、**触发之后 −3.46pp（胜率仅 16.7%）**，
-# 连"深跌时换防守"这个最后理由也不成立（README §8.2）⇒ 保留仅为对照。
-# 🚨 同日 buffer 档位经**三轮修正**（见 README §4.1–4.2）：
-# ① `enter_rank` 是死参数（3/5/8/10/15 净值逐位相同），buffer 只有 `exit_rank`
-#    一个自由度；
-# ② 非重叠 41 期下 `exit=20` 尾部确实更好（p10 −4.86% vs −7.54%、胜率 70.7%
-#    vs 63.4%），但 **PIT 修复后年化不再打平**：25.43% vs 30.63%（落后 5.2pp），
-#    期 Sharpe 0.46 vs 0.45 几乎相同；日 Sharpe 1.30 含 √252 对低换手的高估。
-# ③ **样本外验证失败**：前 20 期 buffer +52.4% vs 三锋 +131.2%，优势只在 2024 之后，
-#    逐年滚动选档 6 年出手 1 次亏 40pp ⇒ 事前不可识别，是付费的降波选项。
-# ⇒ 保留为**对照档**。见 reports/etf_contest5/README.md §4.1、§8.1、§8.2。
-BALANCED = {**RETIRED_CORE, "name": "balanced", "top_k": 5, "weighting": "erc"}
-#: 生产方案（2026-11-19 起两档）：``monthly`` 默认，``balanced`` 中间档。
-#: 原 ``core`` 已退役，参数保留在 ``etf_contest_spec.RETIRED_CORE``。
-PROFILES = {"balanced": BALANCED, "monthly": MONTHLY}
-#: 两档合并（60% monthly + 40% balanced）**未采纳**（2026-11-19）：两腿调仓日不同步
-#: （M / W），合并只等价于两个独立账户；而 §14.9.3 的 0.79 Calmar 是**日频再平衡**口径，
-#: 实现不出来。判否记录见 `reports/etf_contest5/README.md` §14.10。
 DEF_PARTS = {"511010.SH": 0.5, "518880.SH": 0.5}
 PARTICIPATION = 0.05      # 单只单边下单 / 60 日均成交额
 PREMIUM_WARN = 0.01       # 20 日折溢价告警线
@@ -154,12 +106,6 @@ _CSS = """
   .note { margin:.8rem 0; padding:.7rem .9rem; border-left:4px solid #b45309;
           background:#eef2f7; font-size:.84rem; }
 """
-
-
-def defense_level(close: pd.DataFrame, trend_ma: int = DEF_TREND_MA) -> pd.Series:
-    """生产防御腿净值：黄金在均线上 → 债金 50/50，跌破 → 当期纯债；月末定格。"""
-    return build_defense(close, trend_ma=trend_ma,
-                         rebal_days=month_rebalance_union(close.index))["mix_trend"]
 
 
 def def_parts(close: pd.DataFrame, asof: pd.Timestamp,

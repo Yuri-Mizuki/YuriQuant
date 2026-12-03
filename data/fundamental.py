@@ -28,6 +28,46 @@ from config.log import setup_logging
 log = setup_logging("fundamental_common")
 
 
+def select_consolidated_cumulative(df: pd.DataFrame) -> pd.DataFrame:
+    """从含多报表类型的财报长表中筛选**合并累计**主序列（防口径混杂与 st=4 前视）。
+
+    AmazingData 财报表 ``statement_type`` 含义：
+    ``1`` = 合并本期累计、``5`` = 合并更正前、``6`` = 母公司累计、
+    ``2/7`` = 单季、``3/4/8/9`` = 次年同期披露的上年调整数（带 1 年后公告日）。
+    若不过滤直接按 ``(code, report_period)`` 取最新 ``ann_date``：
+    ① 会在 TTM/单季减法里混入母公司与单季行；② ``st=4`` 会把上年原始值覆盖为
+    次年重述值（隐性前视）。
+
+    规则：
+    - 无 ``statement_type`` 列时原样返回（兼容 mock / 合成测试表）；
+    - 对存在任意 ``st in {'1','5'}`` 的公司只保留合并累计 ``{'1','5'}``；
+      极少数从不披露合并报表的公司回退到 ``st == '6'``（绝不跨口径相减）。
+    """
+    if "statement_type" not in df.columns or df.empty:
+        return df
+    st = (df["statement_type"].astype(str).str.strip()
+          .str.replace(r"\.0$", "", regex=True))
+    is_cons = st.isin({"1", "5"})
+    has_cons_codes = set(df.loc[is_cons, "code"].unique())
+    keep = is_cons | (~df["code"].isin(has_cons_codes) & (st == "6"))
+    if not keep.any():
+        return df
+    return df.loc[keep].copy()
+
+
+def _dedup_period_rows(d: pd.DataFrame) -> pd.DataFrame:
+    """同一 (code, report_period) 去重：优先合并正式(1) > 更正前(5) > 母公司(6)，再按 ann_date 最新。"""
+    if "statement_type" in d.columns:
+        st = (d["statement_type"].astype(str).str.strip()
+              .str.replace(r"\.0$", "", regex=True))
+        d = d.assign(_st_rank=st.map({"1": 3, "5": 2, "6": 1}).fillna(0).astype(int))
+        d = d.sort_values(["code", "report_period", "_st_rank", "ann_date"])
+        d = d.drop_duplicates(subset=["code", "report_period"], keep="last")
+        return d.drop(columns=["_st_rank"])
+    d = d.sort_values(["code", "report_period", "ann_date"])
+    return d.drop_duplicates(subset=["code", "report_period"], keep="last")
+
+
 def add_ttm_yoy(df: pd.DataFrame, field: str, ttm_col: str, yoy_col: str | None) -> pd.DataFrame:
     """给财报长表加 TTM 列（和可选同比列）。
 
@@ -41,7 +81,10 @@ def add_ttm_yoy(df: pd.DataFrame, field: str, ttm_col: str, yoy_col: str | None)
         log.warning("字段 %s 不在财报表中，跳过 TTM（可用: %s...）",
                     field, list(df.columns)[:6])
         return df
-    d = df[["code", "ann_date", "report_period", field]].copy()
+    src = select_consolidated_cumulative(df)
+    cols = ["code", "ann_date", "report_period", field] + (
+        ["statement_type"] if "statement_type" in src.columns else [])
+    d = src[cols].copy()
     d = d.dropna(subset=["report_period", field])
     d["year"] = d["report_period"].dt.year
     d["quarter"] = d["report_period"].dt.quarter
@@ -49,9 +92,8 @@ def add_ttm_yoy(df: pd.DataFrame, field: str, ttm_col: str, yoy_col: str | None)
     d["_prev_annual_key"] = d["code"].astype(str) + "_" + (d["year"] - 1).astype(str) + "_4"
     d["_prev_yoy_key"] = d["code"].astype(str) + "_" + (d["year"] - 1).astype(str) + "_" + d["quarter"].astype(str)
 
-    # 按 code 取最新报告期值（同一 (code, period) 多报表类型时保留 ann_date 最新）
-    d = d.sort_values(["code", "report_period", "ann_date"])
-    d = d.drop_duplicates(subset=["code", "report_period"], keep="last")
+    # 同一 (code, period) 优先合并正式(1)，再取 ann_date 最新（已排除 st=4 次年重述）
+    d = _dedup_period_rows(d)
     val_map = dict(zip(d["_key"], d[field]))
 
     def _lookup(key):
@@ -64,10 +106,12 @@ def add_ttm_yoy(df: pd.DataFrame, field: str, ttm_col: str, yoy_col: str | None)
     if yoy_col:
         d[yoy_col] = d[field] / d["_prev_yoy"].replace(0.0, np.nan) - 1.0
     out = df.copy()
-    keep = ["code", "ann_date", "report_period", ttm_col] + ([yoy_col] if yoy_col else [])
+    merge_keys = ["code", "ann_date", "report_period"] + (
+        ["statement_type"] if "statement_type" in out.columns and "statement_type" in d.columns else [])
+    keep = merge_keys + [ttm_col] + ([yoy_col] if yoy_col else [])
     extra = d[keep]
-    # 同一 (code, ann_date) 可能对应多个报告期，必须带 report_period 一起 merge
-    return out.merge(extra, on=["code", "ann_date", "report_period"], how="left")
+    # 同一 (code, ann_date) 可能对应多个报告期/报表类型，必须按完整键 merge
+    return out.merge(extra, on=merge_keys, how="left")
 
 
 def add_single_quarter(df: pd.DataFrame, field: str, sq_col: str) -> pd.DataFrame:
@@ -79,12 +123,14 @@ def add_single_quarter(df: pd.DataFrame, field: str, sq_col: str) -> pd.DataFram
     if field not in df.columns:
         log.warning("字段 %s 不在财报表中，跳过单季拆解", field)
         return df
-    d = df[["code", "ann_date", "report_period", field]].copy()
+    src = select_consolidated_cumulative(df)
+    cols = ["code", "ann_date", "report_period", field] + (
+        ["statement_type"] if "statement_type" in src.columns else [])
+    d = src[cols].copy()
     d = d.dropna(subset=["report_period", field])
     d["year"] = d["report_period"].dt.year
     d["quarter"] = d["report_period"].dt.quarter
-    d = d.sort_values(["code", "report_period", "ann_date"])
-    d = d.drop_duplicates(subset=["code", "report_period"], keep="last")
+    d = _dedup_period_rows(d)
     d["_key"] = d["code"].astype(str) + "_" + d["year"].astype(str) + "_" + d["quarter"].astype(str)
     # 上季度 key（Q1 的上季为上年 Q4）—— 在去重后的 d 上重算，避免索引错位
     prev_q = (d["quarter"] - 2) % 4 + 1          # 1->4, 2->1, 3->2, 4->3
@@ -100,9 +146,11 @@ def add_single_quarter(df: pd.DataFrame, field: str, sq_col: str) -> pd.DataFram
     # 当年 Q2+ 才扣上季累计；Q1 单季 = 累计本身（_prev_cum 是上年 Q4，不扣）
     d["sq"] = d["sq"].where(~same_year | (d["quarter"] == 1), d[field] - d["_prev_cum"])
     out = df.copy()
-    keep = ["code", "ann_date", "report_period", "sq"]
+    merge_keys = ["code", "ann_date", "report_period"] + (
+        ["statement_type"] if "statement_type" in out.columns and "statement_type" in d.columns else [])
+    keep = merge_keys + ["sq"]
     out = out.merge(d[keep].rename(columns={"sq": sq_col}),
-                    on=["code", "ann_date", "report_period"], how="left")
+                    on=merge_keys, how="left")
     return out
 
 
@@ -143,7 +191,10 @@ LEVEL_FACTORS = frozenset({"float_mktcap"})
 # TTM / 同比 / 单季（长表维度，逻辑与 build_fundamental_factors 一致）
 # ---------------------------------------------------------------------------
 def sq_growth_long(df, sq_col, yoy_col, qoq_col):
-    d = df[["code", "ann_date", "report_period", sq_col]].copy()
+    src = select_consolidated_cumulative(df)
+    cols = ["code", "ann_date", "report_period", sq_col] + (
+        ["statement_type"] if "statement_type" in src.columns else [])
+    d = src[cols].copy()
     d = d.dropna(subset=["report_period", sq_col])
     d["year"] = d["report_period"].dt.year
     d["quarter"] = d["report_period"].dt.quarter
@@ -155,19 +206,26 @@ def sq_growth_long(df, sq_col, yoy_col, qoq_col):
     prev_y = d["year"] - (d["quarter"] == 1).astype(int)
     d["_qoq_key"] = (d["code"].astype(str) + "_" + prev_y.astype(str)
                      + "_" + prev_q.astype(str))
-    d = d.sort_values(["code", "report_period", "ann_date"])
-    d = d.drop_duplicates(subset=["code", "report_period"], keep="last")
+    d = _dedup_period_rows(d)
     val_map = dict(zip(d["_key"], d[sq_col]))
     base_yoy = d["_yoy_key"].map(lambda k: val_map.get(k, np.nan))
     base_qoq = d["_qoq_key"].map(lambda k: val_map.get(k, np.nan))
     d[yoy_col] = d[sq_col] / base_yoy.replace(0.0, np.nan) - 1.0
     d[qoq_col] = d[sq_col] / base_qoq.replace(0.0, np.nan) - 1.0
-    return df.merge(d[["code", "ann_date", "report_period", yoy_col, qoq_col]],
-                    on=["code", "ann_date", "report_period"], how="left")
+    merge_keys = ["code", "ann_date", "report_period"] + (
+        ["statement_type"] if "statement_type" in df.columns and "statement_type" in d.columns else [])
+    return df.merge(d[merge_keys + [yoy_col, qoq_col]],
+                    on=merge_keys, how="left")
 
 
-def load_panels():
-    """加载全A复权价/未复权价 + 财务四表 + 股本结构。返回 tuple。"""
+def load_panels(consolidated_only: bool = True):
+    """加载全A复权价/未复权价 + 财务四表 + 股本结构。返回 tuple。
+
+    ``consolidated_only=True``（默认）：在加载入口过滤为合并累计主序列
+    （``st in {'1','5'}``，纯母公司回退 ``'6'``），防止多报表类型回补后
+    ``build_alla_{fundamental,constructed,p5,style,pledge}_factors`` 混入
+    单季(2/7)、母公司(6)或次年重述(4)行。
+    """
     from config import Config
     from data.panels import load_close_adj
 
@@ -176,6 +234,10 @@ def load_panels():
     income = pd.read_parquet(cache_root / "income.parquet")
     balance = pd.read_parquet(cache_root / "balance_sheet.parquet")
     cashflow = pd.read_parquet(cache_root / "cash_flow.parquet")
+    if consolidated_only:
+        income = select_consolidated_cumulative(income)
+        balance = select_consolidated_cumulative(balance)
+        cashflow = select_consolidated_cumulative(cashflow)
     equity = pd.read_parquet(cache_root / "equity_structure.parquet")
     dividend = pd.read_parquet(cache_root / "dividend.parquet")
     return close_adj, close_raw, income, balance, cashflow, equity, dividend
@@ -196,7 +258,10 @@ def _equity_float_pit(equity, cal_idx, codes) -> pd.DataFrame:
               .drop_duplicates(subset="change_date", keep="last"))
         s = g.set_index("change_date")["float_share"]
         out[code] = s.reindex(cal_idx, method="ffill").values
-    return out
+    from data.in_market import in_market_mask
+
+    m = in_market_mask(cal_idx, out.columns)
+    return out if m is None else out.where(m)
 
 
 def build_fundamental_panels(close_raw, cal_idx, codes, income, balance, cashflow,
@@ -210,8 +275,8 @@ def build_fundamental_panels(close_raw, cal_idx, codes, income, balance, cashflo
         return build_pit_panel(report_df, cal_idx, field).reindex(
             index=cal_idx, columns=codes)
 
-    # ---- 长表加 TTM / 同比 / 单季列 ----
-    inc = income.copy()
+    # ---- 长表先过滤到合并累计口径，再加 TTM / 同比 / 单季列 ----
+    inc = select_consolidated_cumulative(income)
     inc = add_ttm_yoy(inc, "OPERA_REV", "OPERA_REV_TTM", "REV_YOY")
     inc = add_ttm_yoy(inc, "LESS_OPERA_COST", "LESS_OPERA_COST_TTM", None)
     inc = add_ttm_yoy(inc, "NET_PRO_INCL_MIN_INT_INC", "NET_PRO_TTM", "NP_YOY")
@@ -223,7 +288,8 @@ def build_fundamental_panels(close_raw, cal_idx, codes, income, balance, cashflo
     inc = add_single_quarter(inc, "OPERA_PROFIT", "OPPROF_SQ")
     inc = add_ttm_yoy(inc, "EBIT", "EBIT_TTM", None)
 
-    cf = cashflow.copy()
+    bal = select_consolidated_cumulative(balance)
+    cf = select_consolidated_cumulative(cashflow)
     cf = add_ttm_yoy(cf, _CFO_FIELD, "CFO_TTM", "CFO_YOY")
     cf = add_ttm_yoy(cf, _FREE_CF_FIELD, "FREE_CF_TTM", None)
     cf = add_ttm_yoy(cf, _NET_CF_FIELD, "NET_CF_TTM", None)
@@ -244,8 +310,8 @@ def build_fundamental_panels(close_raw, cal_idx, codes, income, balance, cashflo
     for f in ("TOTAL_ASSETS", "TOT_SHARE_EQUITY_EXCL_MIN_INT", "TOT_SHARE",
               "INV", "ACC_RECEIVABLE", "NOTES_RECEIVABLE", "ST_BORROWING",
               "LT_LOAN", "BONDS_PAYABLE", "NONCUR_LIAB_DUE_WITHIN_1Y"):
-        if f in balance.columns:
-            pit[f] = _pit(balance, f)
+        if f in bal.columns:
+            pit[f] = _pit(bal, f)
     for f in ("CFO_TTM", "CFO_YOY", "FREE_CF_TTM", "NET_CF_TTM", _CFO_FIELD):
         if f in cf.columns:
             pit[f] = _pit(cf, f)
@@ -317,12 +383,16 @@ def build_fundamental_panels(close_raw, cal_idx, codes, income, balance, cashflo
     div_p = _dividend_factors(dividend, cal_idx, codes, close, cap, np_ttm)
     panels.update(div_p)
 
-    # 移除空面板 + 统一对齐
+    # 移除空面板 + 统一对齐 + 在市截断（PIT ffill 不越退市/上市边界）
+    from data.in_market import in_market_mask
+
+    m = in_market_mask(cal_idx, codes)
     out = {}
     for n, p in panels.items():
         if p is None:
             continue
-        out[n] = p.reindex(index=cal_idx, columns=codes)
+        q = p.reindex(index=cal_idx, columns=codes)
+        out[n] = q if m is None else q.where(m)
     return out
 
 
@@ -358,11 +428,14 @@ def _dividend_factors(dividend, cal_idx, codes, close, cap, np_ttm):
         if code not in codes or code not in cap.columns:
             continue
         amt = (g["cash_per_share_pre_tax"].values * base_share.reindex(g.index).fillna(1.0).values)
+        acc = pd.Series(0.0, index=cal_idx, dtype=float)
         for r, a in zip(g["payout_date"].values, amt):
             win = cal_idx[(cal_idx >= r) & (cal_idx <= r + pd.Timedelta(days=365))]
             if len(win):
-                col = out["div_yield_ttm"][code]
-                col.loc[win] = col.loc[win].fillna(0.0) + a
+                acc.loc[win] += a
+        # pandas 3 Copy-on-Write：任何链式赋值（col.loc / df[col][code]）都不回写，
+        # 必须用单步 .loc[行, 列] 落到原表，否则整张 div_yield_ttm 保持全 NaN
+        out["div_yield_ttm"].loc[:, code] = (acc.where(acc != 0.0)).to_numpy()
     out["div_yield_ttm"] = (out["div_yield_ttm"] / cap.replace(0.0, np.nan))
 
     # 3) div_payout_ratio：每股分红×基准股本 / 对应报告期净利（PIT ann_date）

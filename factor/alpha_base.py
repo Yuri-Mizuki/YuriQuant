@@ -209,20 +209,29 @@ def scale_wq(x: pd.DataFrame) -> pd.DataFrame:
 def ind_neutralize(x: pd.DataFrame, industry: pd.DataFrame | None) -> pd.DataFrame:
     """行业中性化：按日行业组内去均值；industry 为 None 时恒等返回。
 
-    industry 为 date×code → 行业代码面板；无行业归属（NaN）的股票归为
-    同一"未知"组，避免被误去均值成 0。
+    industry 为 date×code → 行业代码面板；无行业归属（NaN）的股票返回 NaN
+    （与旧版逐日 ``groupby(dropna=True).transform('mean')`` 逐位一致）。
+    向量化实现：按唯一行业数（~31）循环 numpy 掩码，替代逐日 iterrows(~2500)。
     """
     if industry is None or industry.empty:
         return x
     ind = industry.reindex(index=x.index, columns=x.columns)
-    parts = []
-    for dt, row in x.iterrows():
-        g = ind.loc[dt]
-        vals = row.astype(float)
-        grp = g.where(vals.notna())
-        demeaned = vals - vals.groupby(grp).transform("mean")
-        parts.append(demeaned)
-    return pd.DataFrame(parts, index=x.index, columns=x.columns)
+    vals = x.to_numpy(dtype=np.float64, copy=False)
+    valid = np.isfinite(vals)
+    flat_codes, uniques = pd.factorize(ind.to_numpy().ravel(), sort=False)
+    codes_2d = flat_codes.reshape(vals.shape)
+
+    out = np.full_like(vals, np.nan, dtype=np.float64)
+    for k in range(len(uniques)):
+        m = (codes_2d == k) & valid
+        if not m.any():
+            continue
+        cnt = m.sum(axis=1, keepdims=True)
+        row_sum = np.where(m, vals, 0.0).sum(axis=1, keepdims=True)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            grp_mean = np.where(cnt > 0, row_sum / cnt, np.nan)
+        out = np.where(m, vals - grp_mean, out)
+    return pd.DataFrame(out, index=x.index, columns=x.columns)
 
 
 # ---------------------------------------------------------------------------
@@ -326,3 +335,33 @@ def load_alpha_panels(cache, uni, index_code: str, warmup: int, end: int):
     panels = {"open": o, "high": h, "low": l, "close": c,
               "volume": v, "amount": amt, "vwap": vwap}
     return panels, industry, c
+
+
+def collect_factor_fns() -> dict[str, tuple[str, str]]:
+    """{name: (setname, 注册名)}——函数对象按名解析（多进程 spawn 安全）。"""
+    from factor.alpha101 import ALPHA101, SKIPPED_101
+    from factor.alpha158 import ALPHA158, ALPHA360
+    from factor.alpha191 import ALPHA191, SKIPPED_191
+
+    out: dict[str, tuple[str, str]] = {}
+    for name in ALPHA101:
+        if name not in SKIPPED_101:
+            out[name] = ("alpha101", name)
+    for name in ALPHA191:
+        if name not in SKIPPED_191:
+            out[name] = ("alpha191", name)
+    for name in ALPHA158:
+        out[name] = ("alpha158", name)
+    for name in ALPHA360:
+        out[name] = ("alpha360", name)
+    return out
+
+
+def registry_lookup(setname: str, name: str):
+    """按 (因子集, 注册名) 解析量价因子函数。"""
+    from factor.alpha101 import ALPHA101
+    from factor.alpha158 import ALPHA158, ALPHA360
+    from factor.alpha191 import ALPHA191
+    table = {"alpha101": ALPHA101, "alpha191": ALPHA191,
+             "alpha158": ALPHA158, "alpha360": ALPHA360}[setname]
+    return table[name]

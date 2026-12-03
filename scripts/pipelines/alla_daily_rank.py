@@ -98,7 +98,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.common.cli_common import setup_logging  # noqa: E402
-from scripts.common.power import keep_system_awake  # noqa: E402
 
 if TYPE_CHECKING:  # 仅用于类型标注；运行时在 train_and_predict 内延迟导入
     from model.predictor import LGBMPredictor
@@ -144,8 +143,11 @@ EXCLUDE_FEATURES: tuple[str, ...] = ("limit_pos",)
 # （reports/limit_pos/tradable_p0/report.md）。掩码在尾部面板上实时构建 ——
 # ``tail`` 已含 ``bwd``（后复权因子）与 ``close_adj``，无需离线面板。
 DEFAULT_TRADABLE_LABELS = False
-DEFAULT_WINDOW = 500           # gbdt 滚动训练窗（--window 750 = gbdt_w750 变体）
-MIN_TRAIN = 250                # 最少训练日（同实验）
+from config import Config as _Config  # noqa: E402
+_MP_CFG = _Config.get().get("model_portfolio") or {}
+
+DEFAULT_WINDOW = int(_MP_CFG.get("train_window", 500))  # gbdt 滚动训练窗（真源=settings.yaml）
+MIN_TRAIN = int(_MP_CFG.get("min_train", 250))          # 最少训练日（真源=settings.yaml）
 WARMUP = 260                   # alpha 公式最大回看 250 日 + 缓冲
 TAIL_BUFFER = 40               # 停牌缺口/月末等额外缓冲
 DEFAULT_FRAC = 0.10            # Top10% 持仓候选口径
@@ -251,64 +253,16 @@ TASK_NAME = "YuriQuant AllaDailyRank"
 # 计划任务用的解释器/脚本/参数一律以 config/schedule.yaml 为唯一真源
 # （2026-10-10 收口：脚本内不再自持一份，避免与登记表漂移）。
 
-_ALPHA_PREFIXES = ("alpha101_", "alpha158_", "alpha191_", "alpha360_")
-# 股东族因子名（scripts/builders/build_alla_holder_factors 的两组输出键）
-_HOLDER_NUM_KEYS = {"holder_num_chg", "holder_num_yoy"}
-_HOLDER_TOP_KEYS = {"top1_holding", "top5_holding", "top10_holding",
-                    "top10_hhi", "inst_holding"}
-# 商誉/质押/业绩预告快报族（build_alla_pledge_factors 输出键）
-_PLEDGE_KEYS = {"goodwill_ratio", "pledge_ratio", "pledge_holder_ratio",
-                "frozen_ratio", "profit_notice_chg", "profit_express_np_yoy",
-                "profit_express_rev_yoy"}
-# 构造型基本面族（build_alla_constructed_factors.build_panels 输出键）
-_CONSTRUCTED_KEYS = {"np_ded_ratio", "main_profit_ratio", "ebit_margin",
-                     "altman_zscore", "debt_to_ebitda", "interest_coverage",
-                     "np_rev_gap", "rev_recv_gap", "cfo_to_np",
-                     "margin_delta_ttm", "np_accel_sq", "roe_vol_pit",
-                     "risky_asset_ratio", "div_growth_yoy",
-                     "div_consecutive_years"}
-# P5 补缺基本面族（build_alla_p5_factors.build_panels 输出键，2026-09-22 入库）。
-# 属实验链 FUNDAMENTAL_SETS（rolling_grid_alla §B5），故 fundind 面板对其做「只剥
-# 行业、保市值」处理，DPP 也会把它选进清单；2026-10-09 首次出榜实测被选中，
-# 但出榜链此前无对应现算路径 → 兜底进基本面路径后 KeyError（本次补接线）。
-_P5_KEYS = {"sue_q", "asset_growth_yoy", "capex_intensity", "spsr",
-            "bonus_freq_3y", "ccc", "report_delay", "piotroski_f",
-            "inv_rev_gap"}
-
-# ---------------------------------------------------------------------------
-# 另类数据族输出键（2026-09-12 接入日频主链）
-# 每组 = 对应 builders 的 build_panels() 产出键集合，是 compute_features 分派
-# 白名单的单一真源：构建器新增因子必须同步登记，否则分派直接报「未知来源」。
-# 未登记因子不再被兜底塞进基本面路径（旧行为会在深层 KeyError，指向性差）。
-# ---------------------------------------------------------------------------
-# 风格族（build_alla_style_factors.build_panels）
-_STYLE_KEYS = {"rd_exp_ratio_ttm", "current_ratio", "cfo_to_rev_ttm",
-               "rd_to_assets_ttm", "selling_exp_ratio_ttm",
-               "admin_exp_ratio_ttm", "debt_to_assets", "noncur_liab_ratio",
-               "quick_ratio", "cash_ratio", "ebitda_margin_ttm",
-               "op_income_margin_ttm", "goodwill_to_equity",
-               "tangible_asset_ratio", "intangible_ratio",
-               "cfo_to_assets_ttm", "cfo_to_debt_ttm"}
-# 事件族（build_alla_event_factors.build_panels）
-_EVENT_KEYS = {"notice_sue", "notice_profit_ttm", "notice_forecast_hit",
-               "express_profit_yoy", "express_rev_yoy", "express_reporting",
-               "unlock_ratio_20d"}
-# SUE 意外 + 质押深度（build_alla_sue_pledge_factors.build_panels）
-_SUE_PLEDGE_KEYS = {"sue_notice_cs", "sue_notice_20d", "sue_express_cs",
-                    "sue_express_20d", "pledge_chg_20d", "pledge_frn_density",
-                    "pledge_holder_density"}
-# 两融族（build_alla_margin_factors.build_panels）
-_MARGIN_KEYS = {"margin_bal_chg_5d", "margin_bal_chg_20d",
-                "financing_chg_1d", "securities_chg_1d"}
-# 龙虎榜/大宗额量族（build_alla_moneyflow_factors.build_panels）
-_MONEYFLOW_KEYS = {"lhb_net_buy", "lhb_count_20d", "lhb_net_20d",
-                   "block_amt_20d", "block_vol_20d"}
-# 大宗折溢价 + 股东动态（build_alla_disc_holder_dyn.build_panels）
-_DISC_HOLDER_DYN_KEYS = {"block_disc_1d", "block_disc_20d", "block_prem_20d",
-                         "top10_hold_chg", "holder_stability"}
-# 停牌/ST 状态族（build_alla_status_factors.build_panels）
-_STATUS_KEYS = {"suspend_ratio_60d", "suspend_count_60d", "is_st", "st_days",
-                "limit_pos"}
+from scripts.builders.registry import (  # noqa: E402
+    ALPHA_PREFIXES as _ALPHA_PREFIXES,
+    CONSTRUCTED_KEYS as _CONSTRUCTED_KEYS,
+    HOLDER_NUM_KEYS as _HOLDER_NUM_KEYS,
+    HOLDER_TOP_KEYS as _HOLDER_TOP_KEYS,
+    P5_KEYS as _P5_KEYS,
+    PLEDGE_KEYS as _PLEDGE_KEYS,
+    compute_tail_features,
+    load_long_tables as _load_long_tables,
+)
 
 # ---------------------------------------------------------------------------
 # 因子释义（选股解释用：特征名 → (中文名, 释义)）
@@ -599,133 +553,7 @@ def load_panel_pred(pred_dir: Path, predict_date: pd.Timestamp,
     return panel.loc[d], meta
 
 
-def _limit_from_daily(close_raw: pd.DataFrame, predict_date: pd.Timestamp,
-                      cache_root: str | None = None):
-    """状态表缺失时用日线行情估算涨跌停价（降级守卫）。
-
-    规则：北交所 ±30%、创业板/科创板 ±20%、主板 ±10%（ST 无法识别，按板块估）。
-    停牌：当日成交量为 0/NaN。返回 (high_limited, low_limited, suspended)。
-    行情也无预测日时返回 None（调用方无法判断则放行）。
-    """
-    from config import Config
-
-    root = Path(cache_root or str(Config.cache()["root"]))
-    daily = pd.read_parquet(root / "daily_all_a.parquet")
-    daily.index = daily.index.set_levels(
-        daily.index.levels[0].normalize(), level=0)
-    dates = daily.index.get_level_values(0).unique().sort_values()
-    if predict_date not in dates:
-        return None
-    codes = close_raw.columns
-    prev_dates = dates[dates < predict_date]
-    if len(prev_dates) == 0:
-        return None
-    cur = daily.xs(predict_date, level="date").reindex(codes)
-    pre = daily.xs(prev_dates[-1], level="date").reindex(codes)
-    pct = pd.Series(
-        [0.30 if c.startswith(("8", "4", "92"))
-         else 0.20 if c.startswith(("300", "301", "688"))
-         else 0.10 for c in codes], index=codes)
-    pre_close = pre["close"].astype(float)
-    hi = (pre_close * (1 + pct)).round(2)
-    lo = (pre_close * (1 - pct)).round(2)
-    suspended = cur["volume"].fillna(0) <= 0
-    return hi, lo, suspended
-
-
-def _latest_state_flag(st: pd.DataFrame, col: str,
-                       codes: pd.Index) -> pd.Series:
-    """每只股票**最近一个可得状态日**的布尔标记（状态表断更时的托底）。
-
-    ST / 停牌是持续状态：状态表停在 10-22 而信号日是 11-02 时，「10-22 仍是 ST」
-    已经是当日最优信息，按 ``False`` 丢弃等价于无条件放行（2026-11-10 事故）。
-    状态表里查不到的股票记 ``False``（不臆造风险）。
-
-    Args:
-        st: ``history_stock_status`` 原始长表（MultiIndex: date × code）。
-        col: 列名（``is_st`` / ``is_suspended``）。
-        codes: 输出索引（信号面板的列）。
-
-    Returns:
-        ``pd.Series(bool)``，index = ``codes``。
-    """
-    if col not in st.columns:
-        return pd.Series(False, index=codes, dtype=bool)
-    last = (st[col].groupby(level="code").last()
-            .reindex(codes).fillna(False))
-    return last.astype(bool)
-
-
-def signal_day_tradable(close_raw: pd.DataFrame, predict_date: pd.Timestamp,
-                        cache_root: str | None = None) -> pd.Series:
-    """信号日（T 日）已知状态的可交易性估计：非停牌/非ST/收盘未封板。
-
-    区别于回测用的 ``data.tradability.build_tradable_mask``（行 T 取 T+1 状态，
-    「T 日信号 → T+1 成交」口径）：实时排名
-    发布时 T+1 未知，只能用 T 日状态做保守标注——T 日收盘封板的股票 T+1 大概率
-    一字板买不进；T+1 才停牌/封板的极端情形无法预知，如实披露。
-
-    状态表（history_stock_status）缺失预测日时**降级用日线行情推断**涨跌停
-    （2026-09-08 实测：状态表停在 09-02 时此前版本全部放行，一字板漏标进 picks）。
-    """
-    from config import Config
-    from data.tradability import SEALED_TOL
-
-    codes = close_raw.columns
-    p = Path(cache_root or str(Config.cache()["root"])) / "history_stock_status.parquet"
-    if not p.exists():
-        return pd.Series(True, index=codes, dtype=bool)
-    st = pd.read_parquet(p)
-    st = st[st.index.get_level_values("code").isin(codes)]
-    if st.empty:
-        return pd.Series(True, index=codes, dtype=bool)
-    try:
-        st_t = st.xs(predict_date, level="date")
-    except KeyError:
-        # 🚨 2026-11-10 修：降级分支原来只判「涨跌停 + 停牌」，**完全丢掉 ST**，
-        # 而 `_limit_from_daily` 按板块估涨跌停（主板一律 10%）也不认 ST 的 5%。
-        # 状态表一断（本次断在 2026-10-22，连续 2.5 周）ST 股就被整批放行：
-        # 2026-11-02 的 Top10 里 5 只是 ST、Top60 里 15 只（基线 3.67%）。
-        # ST 是**持续状态**，不需要当日精确值 —— 用最近可得状态托底即可。
-        from data.status_guard import check_status_freshness
-
-        fresh = check_status_freshness(predict_date, cache_root=cache_root,
-                                       logger=log)
-        log.warning("状态表无 %s（最新 %s，缺 %d 个交易日/%s），"
-                    "降级用日线行情推断涨跌停 + 最近可得 ST",
-                    predict_date.date(),
-                    st.index.get_level_values("date").max().date(),
-                    fresh.missing_days, fresh.severity)
-        stale_st = _latest_state_flag(st, "is_st", codes)
-        stale_susp = _latest_state_flag(st, "is_suspended", codes)
-        est = _limit_from_daily(close_raw, predict_date, cache_root)
-        if est is None:
-            # 当日行情也取不到 ⇒ 涨跌停无从推断，但**停牌与 ST 都是持续状态**，
-            # 最近可得值已是当日最优信息（见 data.tradability 的同一约定）。
-            return (~(stale_st | stale_susp)).fillna(True).astype(bool)
-        hi, lo, susp = est
-        raw = pd.to_numeric(close_raw.loc[predict_date],
-                            errors="coerce").reindex(codes)
-        tol = SEALED_TOL
-        sealed_up = (raw >= hi * (1 - tol)) & hi.notna()
-        sealed_dn = (raw <= lo * (1 + tol)) & lo.notna()
-        bad = susp | sealed_up | sealed_dn | stale_st
-        return (~bad).fillna(True).astype(bool)
-
-    def _row(col: str, default=None):
-        if col not in st_t.columns:
-            return pd.Series(default, index=codes)
-        return pd.to_numeric(st_t[col], errors="coerce").reindex(codes)
-
-    susp = _row("is_suspended").fillna(False).astype(bool)
-    is_st = _row("is_st").fillna(False).astype(bool)
-    hi, lo = _row("high_limited"), _row("low_limited")
-    raw = pd.to_numeric(close_raw.loc[predict_date], errors="coerce").reindex(codes)
-    tol = SEALED_TOL
-    sealed_up = (raw >= hi * (1 - tol)) & hi.notna()
-    sealed_dn = (raw <= lo * (1 + tol)) & lo.notna()
-    bad = susp | is_st | sealed_up | sealed_dn
-    return (~bad).fillna(True).astype(bool)
+from data.tradability import signal_day_tradable
 
 
 def load_stock_names(codes: pd.Index, cache_root: str | None = None) -> pd.Series:
@@ -829,8 +657,9 @@ def build_ranking(scores: pd.Series, tradable: pd.Series, frac: float,
         df["name"] = names.reindex(df.index).fillna("")
     if industry is not None:
         if isinstance(industry, pd.DataFrame):
-            df["industry_l2"] = industry["industry_l2"].reindex(df.index) \
-                .fillna("").replace("", "二级未知")
+            l2_s = industry["industry_l2"].reindex(df.index).fillna("")
+            # 无二级行业数据时保持空串，避免全表填成伪行业「二级未知」并屏蔽一级回退
+            df["industry_l2"] = l2_s.replace("", "二级未知") if (l2_s != "").any() else l2_s
             df["industry_l1"] = industry["industry_l1"].reindex(df.index) \
                 .fillna("未知").replace("", "未知")
         else:
@@ -898,8 +727,8 @@ def apply_buffer(scores: pd.Series, tradable: pd.Series, prev: set,
 
     与回测同规则：旧仓排名仍在前 ``frac_exit`` 分位内则保留，空缺席位由前
     ``frac_entry`` 分位内排名最高的非持仓补足。**信号先按可交易性掩码** ——
-    回测中引擎在调用策略前已完成 executable_mask，此处对齐同一口径，否则
-    会把信号日封板/停牌的股票排进持仓（实盘买不进）。
+    回测引擎在调用策略前同样把「买不进且当前未持有」的标的剔出选股集合，
+    此处对齐同一口径，否则会把信号日封板/停牌的股票排进持仓（实盘买不进）。
     """
     from strategy.cross_section import BufferedTopFracLongOnly
 
@@ -1262,75 +1091,6 @@ def load_tail(predict_date: pd.Timestamp | None, n_days: int) -> dict:
             "predict_date": predict_date}
 
 
-def compute_alpha_features(names: list[str], px: dict,
-                           industry: pd.DataFrame | None) -> dict[str, pd.DataFrame]:
-    """量价因子：factor.alphaXXX 注册表 + AlphaData（与实验面板构建同一路径）。"""
-    from factor.alpha_base import AlphaData
-    from scripts.builders.build_alla_alpha_panels import collect_factor_fns, registry_lookup
-
-    fns = collect_factor_fns()
-    missing = [n for n in names if n not in fns]
-    if missing:
-        raise KeyError(f"选择文件包含未知量价因子: {missing}")
-    data = AlphaData(px, industry=industry)
-    out: dict[str, pd.DataFrame] = {}
-    for i, n in enumerate(names, 1):
-        setname, reg_name = fns[n]
-        p = registry_lookup(setname, reg_name)(data)
-        out[n] = preprocess_panel(p, n)
-        if i % 10 == 0:
-            log.info("量价因子 %d/%d（最近 %s）", i, len(names), n)
-    return out
-
-
-_LONG_TABLE_FILES = {
-    "income": "income.parquet",
-    "balance": "balance_sheet.parquet",
-    "cashflow": "cash_flow.parquet",
-    "equity": "equity_structure.parquet",
-    "dividend": "dividend.parquet",
-    "pledge": "equity_pledge_freeze.parquet",
-    "notice": "profit_notice.parquet",
-    "express": "profit_express.parquet",
-    # ---- 另类数据族源表（2026-09-12 接入日频主链）----
-    "restricted": "equity_restricted.parquet",
-    "margin": "margin_detail.parquet",
-    "long_hu_bang": "long_hu_bang.parquet",
-    "block_trading": "block_trading.parquet",
-    "stock_status": "history_stock_status.parquet",
-    "share_holder": "share_holder.parquet",
-}
-
-
-def _load_long_tables(need: list[str]) -> dict[str, pd.DataFrame]:
-    """按需加载财务/股东/质押长表（多个基本面构建路径共用一次 IO）。"""
-    from config import Config
-
-    cache_root = Path(str(Config.cache()["root"]))
-    out = {}
-    for key in need:
-        p = cache_root / _LONG_TABLE_FILES[key]
-        out[key] = pd.read_parquet(p) if p.exists() else pd.DataFrame()
-    return out
-
-
-def compute_fundamental_features(
-        names: list[str], close_raw: pd.DataFrame,
-        tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """基本面/分红因子（B族）：复用 build_alla_fundamental_factors 构建器（PIT）。"""
-    from data.fundamental import build_fundamental_panels
-
-    panels = build_fundamental_panels(
-        close_raw, close_raw.index, close_raw.columns,
-        tables["income"], tables["balance"], tables["cashflow"],
-        tables["equity"], tables["dividend"])
-    missing = [n for n in names if n not in panels]
-    if missing:
-        raise KeyError(f"选择文件包含基本面构建器不产出的因子: {missing}")
-    log.info("基本面因子(B族): %d 个（构建器产出 %d 个）", len(names), len(panels))
-    return {n: preprocess_panel(panels[n], n) for n in names}
-
-
 def compute_market_cap(close_raw: pd.DataFrame,
                        long_tables: dict[str, pd.DataFrame] | None = None,
                        ) -> pd.DataFrame:
@@ -1343,8 +1103,7 @@ def compute_market_cap(close_raw: pd.DataFrame,
     from data.financials import build_pit_panel
 
     need = ["income", "balance", "cashflow", "equity", "dividend"]
-    tables = long_tables if long_tables is not None \
-        else _load_long_tables(need)
+    tables = long_tables if long_tables is not None else _load_long_tables(need)
     balance = tables.get("balance")
     if balance is None or "TOT_SHARE" not in balance.columns:
         return pd.DataFrame(np.nan, index=close_raw.index, columns=close_raw.columns)
@@ -1356,261 +1115,13 @@ def compute_market_cap(close_raw: pd.DataFrame,
     return cap / 1e8  # 元 → 亿元
 
 
-def compute_constructed_features(
-        names: list[str], close_adj: pd.DataFrame, close_raw: pd.DataFrame,
-        tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """构造型基本面（B++族）：复用 build_alla_constructed_factors 构建器（PIT）。"""
-    from scripts.builders.build_alla_constructed_factors import build_panels
-
-    panels = build_panels(close_adj, close_raw, tables["income"],
-                           tables["balance"], tables["cashflow"],
-                           tables["dividend"])
-    missing = [n for n in names if n not in panels]
-    if missing:
-        raise KeyError(f"选择文件包含构造型基本面不产出的因子: {missing}")
-    log.info("构造型基本面(B++族): %d 个", len(names))
-    return {n: preprocess_panel(panels[n], n) for n in names}
-
-
-def compute_p5_features(
-        names: list[str], close_adj: pd.DataFrame, close_raw: pd.DataFrame,
-        tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """P5 补缺基本面（B5族）：复用 build_alla_p5_factors 构建器（PIT）。
-
-    与 builder main() 同口径：先把宽表（income 95 列 / balance 176 列）瘦身成
-    所需列再传入——build_panels 会就地增列（add_single_quarter / year_offset /
-    add_ttm_yoy），直接传缓存长表既改共享表又撑内存。见
-    build_alla_p5_factors.main() 的同等处理。
-    """
-    from scripts.builders.build_alla_p5_factors import build_panels
-
-    income = tables["income"][[
-        "code", "ann_date", "report_period", "OPERA_REV", "LESS_OPERA_COST",
-        "NET_PRO_INCL_MIN_INT_INC", "NET_PRO_AFTER_DED_NR_GL"]].reset_index(
-        drop=True)
-    balance = tables["balance"][[
-        "code", "ann_date", "report_period", "TOTAL_ASSETS", "TOTAL_LIAB",
-        "TOTAL_CUR_ASSETS", "TOTAL_CUR_LIAB", "ACC_RECEIVABLE", "INV",
-        "ACCT_PAYABLE", "CAP_RESV", "TOT_SHARE"]].reset_index(drop=True)
-    panels = build_panels(close_adj, close_raw, income, balance,
-                          tables["cashflow"], tables["dividend"])
-    missing = [n for n in names if n not in panels]
-    if missing:
-        raise KeyError(f"选择文件包含 P5 补缺基本面不产出的因子: {missing}")
-    log.info("P5 补缺基本面(B5族): %d 个", len(names))
-    return {n: preprocess_panel(panels[n], n) for n in names}
-
-
-def compute_pledge_features(
-        names: list[str], close_adj: pd.DataFrame, close_raw: pd.DataFrame,
-        tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """商誉/质押/业绩预告快报（B+族）：复用 build_alla_pledge_factors 构建器。"""
-    from scripts.builders.build_alla_pledge_factors import build_pledge_factors
-
-    panels = build_pledge_factors(close_adj, close_raw, tables["balance"],
-                                  pledge=tables.get("pledge"),
-                                  notice=tables.get("notice"),
-                                  express=tables.get("express"))
-    missing = [n for n in names if n not in panels]
-    if missing:
-        raise KeyError(f"选择文件包含 B+ 族构建器不产出的因子: {missing}")
-    log.info("B+族(商誉/质押/业绩): %d 个", len(names))
-    return {n: preprocess_panel(panels[n], n) for n in names}
-
-
-def compute_holder_features(names: list[str],
-                            index: pd.DatetimeIndex,
-                            columns: pd.Index) -> dict[str, pd.DataFrame]:
-    """股东族因子（A族）：复用 build_alla_holder_factors 的 PIT 构建器。"""
-    from config import Config
-    from scripts.builders.build_alla_holder_factors import pit_holder_num, pit_share_holder
-
-    cache_root = Path(str(Config.cache()["root"]))
-    out: dict[str, pd.DataFrame] = {}
-    need_num = [n for n in names if n in _HOLDER_NUM_KEYS]
-    need_top = [n for n in names if n in _HOLDER_TOP_KEYS]
-    if need_num:
-        p = cache_root / "holder_num.parquet"
-        hn = pd.read_parquet(p) if p.exists() else pd.DataFrame()
-        out.update(pit_holder_num(hn, index, columns))
-    if need_top:
-        p = cache_root / "share_holder.parquet"
-        sh = pd.read_parquet(p) if p.exists() else pd.DataFrame()
-        out.update(pit_share_holder(sh, index, columns))
-    missing = [n for n in names if n not in out]
-    if missing:
-        raise KeyError(f"选择文件包含未知股东族因子: {missing}")
-    log.info("股东族因子(A族): %d 个", len(names))
-    return {n: preprocess_panel(out[n], n) for n in names}
-
-
-def _check_missing(names: list[str], panels: dict, tag: str) -> None:
-    """构建器产出覆盖校验：选择文件里的因子必须有对应构建路径。"""
-    missing = [n for n in names if n not in panels]
-    if missing:
-        raise KeyError(f"选择文件包含{tag}构建器不产出的因子: {missing}")
-
-
-def compute_style_features(names: list[str], close_adj: pd.DataFrame,
-                           close_raw: pd.DataFrame,
-                           tables: dict[str, pd.DataFrame]
-                           ) -> dict[str, pd.DataFrame]:
-    """风格族财务比率（17 个）：复用 build_alla_style_factors.build_panels（PIT）。"""
-    from scripts.builders.build_alla_style_factors import build_panels
-
-    panels = build_panels(close_adj, close_raw, tables["income"],
-                          tables["balance"], tables["cashflow"],
-                          tables["dividend"])
-    _check_missing(names, panels, "风格族")
-    log.info("风格族(财务比率): %d 个", len(names))
-    return {n: preprocess_panel(panels[n], n) for n in names}
-
-
-def compute_alt_extra_features(
-        groups: dict[str, list[str]], close_adj: pd.DataFrame,
-        close_raw: pd.DataFrame, tables: dict[str, pd.DataFrame]
-        ) -> dict[str, pd.DataFrame]:
-    """另类数据族统一分派：事件/SUE质押/两融/资金流/折价股东动态/状态。
-
-    groups: {构建器标识: 该路径下的因子名列表}，标识取
-    ``event``/``sue_pledge``/``margin``/``moneyflow``/``disc_dyn``/``status``。
-    每个路径都复用对应 builders 的 ``build_panels``（与全量构建同一代码路径），
-    只对尾部 (cal_idx, codes) 重算。
-    """
-    cal_idx, codes = close_adj.index, close_adj.columns
-    out: dict[str, pd.DataFrame] = {}
-    for key, names in groups.items():
-        if not names:
-            continue
-        if key == "event":
-            from scripts.builders.build_alla_event_factors import build_panels as _bp
-            panels = _bp(cal_idx, codes, tables={
-                k: tables.get(k) for k in ("notice", "express", "restricted")})
-        elif key == "sue_pledge":
-            from scripts.builders.build_alla_sue_pledge_factors import build_panels as _bp
-            panels = _bp(cal_idx, codes, close_raw=close_raw, tables={
-                k: tables.get(k) for k in ("notice", "express", "pledge")})
-        elif key == "margin":
-            from scripts.builders.build_alla_margin_factors import build_panels as _bp
-            panels = _bp(cal_idx, codes, margin=tables.get("margin"))
-        elif key == "moneyflow":
-            from scripts.builders.build_alla_moneyflow_factors import build_panels as _bp
-            panels = _bp(cal_idx, codes, tables={
-                k: tables.get(k) for k in ("long_hu_bang", "block_trading")})
-        elif key == "disc_dyn":
-            from scripts.builders.build_alla_disc_holder_dyn import build_panels as _bp
-            panels = _bp(cal_idx, codes, close_raw=close_raw, tables={
-                "block": tables.get("block_trading"),
-                "holder": tables.get("share_holder")})
-        elif key == "status":
-            from scripts.builders.build_alla_status_factors import build_panels as _bp
-            panels = _bp(cal_idx, codes, status=tables.get("stock_status"),
-                         close_raw=close_raw)
-        else:
-            raise ValueError(f"未知另类数据族: {key}")
-        _check_missing(names, panels, key)
-        out.update({n: preprocess_panel(panels[n], n) for n in names})
-        log.info("另类族(%s): %d 个", key, len(names))
-    return out
-
-
 def compute_features(names: list[str], tail: dict,
                      long_tables: dict[str, pd.DataFrame] | None = None
                      ) -> dict[str, pd.DataFrame]:
-    """按因子名分派到 13 条构建路径（与实验同一代码路径）。
-
-    路径：量价 / 基本面 / 风格 / 质押(B+) / 构造(B++) / P5(B5) / 股东(A) / 事件 /
-    SUE+质押深度 / 两融 / 资金流 / 折价+股东动态 / 停牌状态。
-    未登记因子直接抛 KeyError，不再兜底塞进基本面路径（旧行为会在构建器
-    深处报错，指向性差且掩盖「因子库新增来源未接线」的真实问题）。
-
-    long_tables 可由调用方预先加载（_load_long_tables）供多个构建路径复用，
-    避免重复 IO；不传或不全时按需补齐。
-    """
-    def _pick(keys: set[str]) -> list[str]:
-        return [n for n in names if n in keys]
-
-    alpha = [n for n in names if n.startswith(_ALPHA_PREFIXES)]
-    holder = _pick(_HOLDER_NUM_KEYS | _HOLDER_TOP_KEYS)
-    pledge = _pick(_PLEDGE_KEYS)
-    constructed = _pick(_CONSTRUCTED_KEYS)
-    p5 = _pick(_P5_KEYS)
-    style = _pick(_STYLE_KEYS)
-    event = _pick(_EVENT_KEYS)
-    sue_pledge = _pick(_SUE_PLEDGE_KEYS)
-    margin = _pick(_MARGIN_KEYS)
-    moneyflow = _pick(_MONEYFLOW_KEYS)
-    disc_dyn = _pick(_DISC_HOLDER_DYN_KEYS)
-    status = _pick(_STATUS_KEYS)
-    claimed = set(alpha) | set(holder) | set(pledge) | set(constructed) \
-        | set(p5) | set(style) | set(event) | set(sue_pledge) | set(margin) \
-        | set(moneyflow) | set(disc_dyn) | set(status)
-    fund = [n for n in names if n not in claimed]
-    log.info("特征分派: 量价 %d / 基本面 %d / 风格 %d / 质押 %d / 构造 %d / "
-             "P5 %d / 股东 %d / 事件 %d / SUE质押 %d / 两融 %d / 资金流 %d / "
-             "折价动态 %d / 状态 %d（共 %d）",
-             len(alpha), len(fund), len(style), len(pledge), len(constructed),
-             len(p5), len(holder), len(event), len(sue_pledge), len(margin),
-             len(moneyflow), len(disc_dyn), len(status), len(names))
-
-    long_keys: set[str] = set()
-    if fund:
-        long_keys |= {"income", "balance", "cashflow", "equity", "dividend"}
-    if style:
-        long_keys |= {"income", "balance", "cashflow", "dividend"}
-    if pledge:
-        long_keys |= {"balance", "pledge", "notice", "express"}
-    if constructed:
-        long_keys |= {"income", "balance", "cashflow", "dividend"}
-    if p5:
-        long_keys |= {"income", "balance", "cashflow", "dividend"}
-    if event:
-        long_keys |= {"notice", "express", "restricted"}
-    if sue_pledge:
-        long_keys |= {"notice", "express", "pledge"}
-    if margin:
-        long_keys |= {"margin"}
-    if moneyflow:
-        long_keys |= {"long_hu_bang", "block_trading"}
-    if disc_dyn:
-        long_keys |= {"block_trading", "share_holder"}
-    if status:
-        long_keys |= {"stock_status"}
-    # 预加载只作复用优化：缺的键在这里补齐，避免调用方漏传导致静默缺表
-    tables = dict(long_tables) if long_tables else {}
-    todo = sorted(k for k in long_keys if k not in tables)
-    if todo:
-        tables.update(_load_long_tables(todo))
-
-    feats: dict[str, pd.DataFrame] = {}
-    if alpha:
-        feats.update(compute_alpha_features(alpha, tail["px"], tail["industry"]))
-    if fund:
-        feats.update(compute_fundamental_features(
-            fund, tail["close_raw"], tables))
-    if style:
-        feats.update(compute_style_features(
-            style, tail["close_adj"], tail["close_raw"], tables))
-    if pledge:
-        feats.update(compute_pledge_features(
-            pledge, tail["close_adj"], tail["close_raw"], tables))
-    if constructed:
-        feats.update(compute_constructed_features(
-            constructed, tail["close_adj"], tail["close_raw"], tables))
-    if p5:
-        feats.update(compute_p5_features(
-            p5, tail["close_adj"], tail["close_raw"], tables))
-    if holder:
-        feats.update(compute_holder_features(holder, tail["close_adj"].index,
-                                             tail["close_adj"].columns))
-    feats.update(compute_alt_extra_features(
-        {"event": event, "sue_pledge": sue_pledge, "margin": margin,
-         "moneyflow": moneyflow, "disc_dyn": disc_dyn, "status": status},
-        tail["close_adj"], tail["close_raw"], tables))
-    got = set(feats)
-    if got != set(names):
-        raise RuntimeError(f"特征缺失: {sorted(set(names) - got)}")
-    return feats
+    """按声明式注册表分派计算尾部特征面板（13 个因子族统一走 scripts.builders.registry）。"""
+    return compute_tail_features(
+        names, tail, preprocess=preprocess_panel, long_tables=long_tables,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1629,7 +1140,6 @@ def _rank_average_single_day(panels: list[pd.DataFrame],
     from stats.rank_average import rank_average_single_day
 
     return rank_average_single_day(panels, min_panels=min_panels, weights=weights)
-
 
 def train_and_predict(feats: dict, close_adj: pd.DataFrame,
                       predict_date: pd.Timestamp, window: int,
@@ -2114,10 +1624,11 @@ def run(args) -> dict:
         log.info("缓冲带 picks: entry=%.2f exit=%.2f | 期初持仓 %d → 本期 %d 只"
                  "（naive top%.0f%% = %d 只）", _entry, _exit, len(_prev),
                  len(picks), args.frac * 100, int(ranking["top_frac"].sum()))
-    # 行业表：二级 + 一级合并为单文件（level 列区分），与 ranking 同源同口径
+    # 行业表：有二级数据时二级+一级合并；无二级数据时只出一级（避免全市场 5000 股归入单一伪行）
+    has_l2 = ("industry_l2" in ranking.columns
+              and (ranking["industry_l2"].fillna("") != "").any())
     ind_table = merge_industry_tables(
-        build_industry_table(ranking) if "industry_l2" in ranking.columns
-        else pd.DataFrame(),
+        build_industry_table(ranking) if has_l2 else pd.DataFrame(),
         build_industry_table_l1(ranking) if "industry_l1" in ranking.columns
         else pd.DataFrame())
 
@@ -2398,12 +1909,7 @@ def main() -> None:
         return
     if args.log_file:
         attach_file_log(args.log_file)
-    # 傍晚本机会进 S0 现代待机（2026-10-10 事故根因）——运行期间请求保持唤醒。
-    # 🚨 2026-10-29 实证：本机只有 S0 连接待机，SetThreadExecutionState **压不住**，
-    # 该请求仅"已提交"，不代表待机被阻止（详见 scripts/common/power.py 头部）。
-    with keep_system_awake() as _awake:
-        log.info("防待机：唤醒请求已提交=%s（S0 连接待机下无效，别当保险）", _awake)
-        run(args)
+    run(args)
 
 
 if __name__ == "__main__":

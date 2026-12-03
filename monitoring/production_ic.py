@@ -76,8 +76,8 @@ TOP_FRAC = 0.10
 #: 风格协变量键（与 ``_base/cov_*.parquet`` 对齐）
 STYLE_KEYS = ("size", "mom", "vol", "turn")
 INDUSTRY_KEY = "industry"
-#: 参与 IC 计算的最少股票数（低于此值当天记 NaN，避免小样本伪相关）
-MIN_SAMPLES = 30
+#: 参与 IC 计算的最少股票数——单一真源在 stats.ic（保留本名兼容旧调用）
+from stats.ic import MIN_IC_SAMPLES as MIN_SAMPLES  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -309,7 +309,7 @@ def collect_daily_holdings(
 # ---------------------------------------------------------------------------
 def run_production_ic(
     rank_dir: str | Path = "reports/alla_daily_defv",
-    hist_dir: str | Path = "reports/alla_rolling_ortho920fundind",
+    hist_dir: str | Path = "reports/alla_rolling",
     cache_root: str | Path | None = None,
     out_path: str | Path | None = None,
     live_begin: str = "20260601",
@@ -524,3 +524,175 @@ def summarize(df: pd.DataFrame, window: int = 60) -> dict:
                 int(y): round(float(v), 4)
                 for y, v in dr.groupby(dr.index.year).mean().items()}
     return out
+
+
+def _safe_num(v: Any, digits: int = 4) -> float | None:
+    if v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return None if (np.isnan(f) or np.isinf(f)) else round(f, digits)
+
+
+def evaluate_production_alerts(df: pd.DataFrame, window: int = 60) -> list[dict[str, str]]:
+    """对生产实盘 IC / 风格漂移生成红黄告警（供前端 Ops 页直接展示）。"""
+    if df.empty:
+        return [{"rule": "no_data", "level": "warning", "message": "暂无生产 IC 监控记录"}]
+    s = summarize(df, window=window)
+    alerts: list[dict[str, str]] = []
+
+    ic_full = s.get("ic_raw_full")
+    ic_rec = s.get("ic_raw_recent")
+    neu_full = s.get("ic_neutral_full")
+    neu_rec = s.get("ic_neutral_recent")
+
+    if ic_full is not None and ic_rec is not None and not np.isnan(ic_full) and not np.isnan(ic_rec):
+        if ic_full > 0.005 and ic_rec < 0:
+            if neu_rec is not None and not np.isnan(neu_rec) and neu_rec > 0.005:
+                alerts.append({
+                    "rule": "style_rotation",
+                    "level": "warning",
+                    "message": (
+                        f"近{window}日 raw IC 转负 ({ic_rec:+.4f})，但五风格中性化 IC 仍为正 "
+                        f"({neu_rec:+.4f}) ⇒ 偏向风格逆风，非纯 alpha 失效"
+                    ),
+                })
+            else:
+                alerts.append({
+                    "rule": "ic_decay",
+                    "level": "critical",
+                    "message": f"近{window}日生产 raw IC 转负 ({ic_rec:+.4f} vs 全期 {ic_full:+.4f})，信号显著退化",
+                })
+        elif ic_full > 0.005 and ic_rec < 0.5 * ic_full:
+            alerts.append({
+                "rule": "ic_decay",
+                "level": "warning",
+                "message": (
+                    f"近{window}日生产 raw IC 保留率 {ic_rec / ic_full:.0%}"
+                    f" ({ic_rec:+.4f} / {ic_full:+.4f})，低于 50% 预警线"
+                ),
+            })
+
+    if neu_full is not None and neu_rec is not None and not np.isnan(neu_full) and not np.isnan(neu_rec):
+        if neu_full > 0.005 and neu_rec < 0:
+            alerts.append({
+                "rule": "neutral_ic_decay",
+                "level": "critical",
+                "message": f"近{window}日中性化 IC 转负 ({neu_rec:+.4f} vs 全期 {neu_full:+.4f})，纯 alpha 衰减",
+            })
+
+    dr_full = s.get("mktcap_drift_full")
+    dr_rec = s.get("mktcap_drift_recent")
+    if dr_full is not None and dr_rec is not None and not np.isnan(dr_full) and not np.isnan(dr_rec):
+        if dr_rec < -0.25 or (dr_rec - dr_full) < -0.15:
+            alerts.append({
+                "rule": "mktcap_drift",
+                "level": "warning",
+                "message": (
+                    f"近{window}日信号-市值 Spearman={dr_rec:+.3f}（全期 {dr_full:+.3f}），"
+                    "小微盘暴露显著加深"
+                ),
+            })
+
+    ex_rec = s.get("top_excess_recent")
+    if ex_rec is not None and not np.isnan(ex_rec) and ex_rec < 0:
+        alerts.append({
+            "rule": "top_excess_negative",
+            "level": "warning",
+            "message": f"近{window}日日均组合超额为负 ({ex_rec * 100:+.2f}%/日)",
+        })
+    return alerts
+
+
+def build_production_ic_payload(
+    df: pd.DataFrame,
+    window: int = 60,
+    curve_days: int = 360,
+    recent_rows: int = 20,
+) -> dict[str, Any]:
+    """把 ``production_ic_daily.csv`` 打包为前端可直接绘图的紧凑 JSON 载荷。"""
+    if df.empty:
+        return {"available": False, "status": "warning", "alerts": evaluate_production_alerts(df, window)}
+
+    d = df.copy()
+    d["predict_date"] = pd.to_datetime(d["predict_date"])
+    d = d.sort_values("predict_date").reset_index(drop=True)
+    s = summarize(d, window=window)
+    alerts = evaluate_production_alerts(d, window=window)
+    status = (
+        "critical" if any(a["level"] == "critical" for a in alerts)
+        else ("warning" if alerts else "normal")
+    )
+
+    # 滚动 20d / 60d 曲线（仅保留近 curve_days 个交易日，轻量渲染）
+    d["ic_raw_ma20"] = d["ic_raw"].rolling(20, min_periods=5).mean()
+    d["ic_raw_ma60"] = d["ic_raw"].rolling(60, min_periods=15).mean()
+    d["ic_neu_ma20"] = d["ic_neutral"].rolling(20, min_periods=5).mean()
+    d["ic_neu_ma60"] = d["ic_neutral"].rolling(60, min_periods=15).mean()
+    d["drift_ma20"] = d["signal_mktcap_spearman"].rolling(20, min_periods=5).mean()
+    for k in STYLE_KEYS:
+        col = f"z_{k}"
+        if col in d.columns:
+            d[f"{col}_ma20"] = d[col].rolling(20, min_periods=5).mean()
+
+    tail_curve = d.tail(curve_days)
+    dates = [ts.strftime("%Y-%m-%d") for ts in tail_curve["predict_date"]]
+    series: dict[str, Any] = {
+        "dates": dates,
+        "ic_raw_ma20": [_safe_num(v) for v in tail_curve["ic_raw_ma20"]],
+        "ic_raw_ma60": [_safe_num(v) for v in tail_curve["ic_raw_ma60"]],
+        "ic_neu_ma20": [_safe_num(v) for v in tail_curve["ic_neu_ma20"]],
+        "ic_neu_ma60": [_safe_num(v) for v in tail_curve["ic_neu_ma60"]],
+        "mktcap_drift_ma20": [_safe_num(v) for v in tail_curve["drift_ma20"]],
+    }
+    for k in STYLE_KEYS:
+        c = f"z_{k}_ma20"
+        if c in tail_curve.columns:
+            series[f"z_{k}"] = [_safe_num(v, 3) for v in tail_curve[c]]
+
+    # 最近 N 个截面明细（倒序）
+    recent = []
+    for _, r in d.tail(recent_rows).iloc[::-1].iterrows():
+        recent.append({
+            "date": r["predict_date"].strftime("%Y-%m-%d"),
+            "source": str(r.get("source", "")),
+            "n_hold": int(r["n_hold"]) if pd.notna(r.get("n_hold")) else None,
+            "ic_raw": _safe_num(r.get("ic_raw")),
+            "ic_neutral": _safe_num(r.get("ic_neutral")),
+            "mktcap_spearman": _safe_num(r.get("signal_mktcap_spearman"), 3),
+            "top_excess": _safe_num(r.get("top_excess")),
+            "z_size": _safe_num(r.get("z_size"), 3),
+            "z_mom": _safe_num(r.get("z_mom"), 3),
+            "z_vol": _safe_num(r.get("z_vol"), 3),
+            "z_turn": _safe_num(r.get("z_turn"), 3),
+        })
+
+    last = d.iloc[-1]
+    n_live = int((d["source"] == "live").sum()) if "source" in d.columns else len(d)
+    return {
+        "available": True,
+        "status": status,
+        "window": window,
+        "latest_date": last["predict_date"].strftime("%Y-%m-%d"),
+        "latest_source": str(last.get("source", "")),
+        "n_days_total": int(len(d)),
+        "n_days_eval": int(s.get("n_days", 0)),
+        "n_days_live": n_live,
+        "kpis": {
+            "ic_raw_full": _safe_num(s.get("ic_raw_full")),
+            "ic_raw_recent": _safe_num(s.get("ic_raw_recent")),
+            "ic_raw_t_nw": _safe_num(s.get("ic_raw_t_nw"), 2),
+            "ic_neutral_full": _safe_num(s.get("ic_neutral_full")),
+            "ic_neutral_recent": _safe_num(s.get("ic_neutral_recent")),
+            "top_excess_full": _safe_num(s.get("top_excess_full")),
+            "top_excess_recent": _safe_num(s.get("top_excess_recent")),
+            "mktcap_drift_full": _safe_num(s.get("mktcap_drift_full"), 3),
+            "mktcap_drift_recent": _safe_num(s.get("mktcap_drift_recent"), 3),
+        },
+        "mktcap_drift_yearly": s.get("mktcap_drift_yearly", {}),
+        "alerts": alerts,
+        "series": series,
+        "recent": recent,
+    }

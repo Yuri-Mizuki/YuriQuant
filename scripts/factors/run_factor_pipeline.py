@@ -87,7 +87,7 @@ def build_commands(*, dataset: str, root: str, names: list[str] | None = None,
         cmds.append(("board_data", argv))
 
     if "board" in steps:
-        cmds.append(("board", [py, "-m", "scripts.reporting.factor_board"]))
+        cmds.append(("board", [py, "-m", "scripts.reporting.export_site_data"]))
 
     return cmds
 

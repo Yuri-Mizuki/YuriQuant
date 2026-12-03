@@ -974,12 +974,25 @@ class AmazingDataSource(DataSource):
 
         keep = [c for c in ("code", "ann_date", "report_period",
                             "statement_type", "report_type") if c in out.columns]
+        for c in ("statement_type", "report_type"):
+            if c in out.columns:
+                out[c] = out[c].map(
+                    lambda x: str(x).strip() if pd.notna(x) else None)
         numeric = [c for c in out.columns if c not in self._FINANCIAL_META_COLS]
         for c in numeric:
             out[c] = pd.to_numeric(out[c], errors="coerce")
-        # 同一 (code, ann_date) 多条记录（不同 statement_type）时保留最新报告期
-        out = out.sort_values(["code", "ann_date", "report_period"])
-        out = out.drop_duplicates(subset=["code", "ann_date"], keep="last")
+        # 保留全部财务身份键（与 data.cache._FINANCIAL_KEYS 对齐）：
+        # 同一 (code, ann_date) 可能同时包含不同报告期（如年报+一季报同日披露）
+        # 以及不同 statement_type（1=合并累计、2=合并单季、6=母公司累计等），
+        # 按 (code, ann_date) 去重会静默丢弃 st=1 合并累计行与年报行。
+        id_cols = [c for c in ("code", "report_period", "ann_date",
+                               "statement_type", "report_type") if c in out.columns]
+        sort_cols = [c for c in ("code", "ann_date", "report_period",
+                                 "statement_type") if c in out.columns]
+        if sort_cols:
+            out = out.sort_values(sort_cols, na_position="first")
+        if id_cols:
+            out = out.drop_duplicates(subset=id_cols, keep="last")
         return out[keep + numeric].reset_index(drop=True)
 
     def _financial_kwargs(self, begin_date: int | None,

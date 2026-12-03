@@ -53,7 +53,10 @@ from backtest.metrics import drawdown_series  # noqa: E402
 from evaluation import caliber as cal  # noqa: E402
 from strategy.registry import TIERS, describe, get_tier  # noqa: E402
 
-END_ALIGN = 20260907
+# 2026-12-02 P0-4：f50 四周期与 defv 面板全部已覆盖至 2026-11-20，
+# 三档统一对齐最新全量末日（旧 20260907 系退役 882 面板遗留截断点；
+# 需要复现旧窗可显式传 --end 20260907）。
+END_ALIGN = 20261120
 PROFILE = "production"
 LOT = 100
 
@@ -87,7 +90,8 @@ def panel_for(name: str, ctx: cal.CaliberContext) -> pd.DataFrame:
 
 
 def run_tier(name: str, cost, capital: float, lot_size: int | None,
-             want_curve: bool = True, overlay: str = "") -> tuple[dict, pd.Series | None]:
+             want_curve: bool = True, overlay: str = "",
+             end_align: int = END_ALIGN) -> tuple[dict, pd.Series | None]:
     """跑一个档位。返回 (指标记录, 日收益序列或 None)。
 
     ``overlay`` 非空时套 ``config/baselines.yaml::overlays.<id>`` 的组合层规则
@@ -96,7 +100,7 @@ def run_tier(name: str, cost, capital: float, lot_size: int | None,
     """
     spec = get_tier(name)
     ctx = cal.load_context(signal=spec.runnable_signal, window="prod",
-                           end=END_ALIGN, execution="open")
+                           end=end_align, execution="open")
     overrides = {}
     if spec.panel is not None:
         overrides[spec.panel] = panel_for(spec.panel, ctx)
@@ -163,7 +167,8 @@ def run_tier(name: str, cost, capital: float, lot_size: int | None,
     return rec, dr
 
 
-def run_grid(names: list[str], cost, capitals: list[float]) -> pd.DataFrame:
+def run_grid(names: list[str], cost, capitals: list[float],
+             end_align: int = END_ALIGN) -> pd.DataFrame:
     """资金 × 档位 交叉网格（**一律开整手**）—— 产品线分界的唯一硬证据。
 
     分界不能用「感觉够买」定：整手约束是**非线性**的（买不起一手的零头留现金），
@@ -178,7 +183,7 @@ def run_grid(names: list[str], cost, capitals: list[float]) -> pd.DataFrame:
             key = spec.runnable_signal
             if key not in ctxs:
                 ctxs[key] = cal.load_context(signal=key, window="prod",
-                                             end=END_ALIGN, execution="open")
+                                             end=end_align, execution="open")
             ctx = ctxs[key]
             if id(ctx) not in px_cache:
                 px_cache[id(ctx)] = price_panel(ctx)
@@ -210,7 +215,8 @@ def run_grid(names: list[str], cost, capitals: list[float]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def run_capacity(names: list[str], cost, adv_participation: float = 0.10) -> pd.DataFrame:
+def run_capacity(names: list[str], cost, adv_participation: float = 0.10,
+                 end_align: int = END_ALIGN) -> pd.DataFrame:
     """每档的**容量上限**（元）—— 产品线分界的主依据。
 
     收益上 ``solo`` 各资金档都最高，所以分界不能按收益定；真正卡住的是
@@ -223,7 +229,7 @@ def run_capacity(names: list[str], cost, adv_participation: float = 0.10) -> pd.
         spec = get_tier(name)
         cap0 = NATIVE_CAPITAL[name]
         ctx = cal.load_context(signal=spec.runnable_signal, window="prod",
-                               end=END_ALIGN, execution="open")
+                               end=end_align, execution="open")
         overrides = {}
         if spec.panel is not None:
             overrides[spec.panel] = panel_for(spec.panel, ctx)
@@ -276,7 +282,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--overlay", default="",
                     help="套组合层 overlay 后报数（参数在 config/baselines.yaml 的"
                          " overlays 段，如 topping-guard）")
+    ap.add_argument("--end", type=int, default=END_ALIGN,
+                    help=f"三档统一对齐末日 YYYYMMDD（默认 {END_ALIGN}）")
     args = ap.parse_args(argv)
+    end_align = int(args.end)
 
     names = ([x.strip() for x in args.tiers.split(",") if x.strip()]
              or list(TIERS))
@@ -293,8 +302,8 @@ def main(argv: list[str] | None = None) -> int:
         "native": "_native", "uniform": "", "stress": "_stress"}.get(args.view, "")
 
     if args.view == "capacity":
-        print(f"各档容量上限（单票 ≤ ADV 的 10%，整手 {LOT} 股）\n")
-        df = run_capacity(names, cost)
+        print(f"各档容量上限（单票 ≤ ADV 的 10%，整手 {LOT} 股，止 {end_align}）\n")
+        df = run_capacity(names, cost, end_align=end_align)
         p = outdir / f"capacity{suffix}.csv"
         df.to_csv(p, index=False, encoding="utf-8-sig")
         print(f"\n产物: {p}")
@@ -302,8 +311,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.view == "grid":
         caps = [5e4, 1e5, 2e5, 5e5, 1e6, 2e6, 5e6]
-        print(f"资金 × 档位网格（整手 {LOT} 股）：{', '.join(f'{c:,.0f}' for c in caps)}\n")
-        df = run_grid(names, cost, caps)
+        print(f"资金 × 档位网格（整手 {LOT} 股，止 {end_align}）：{', '.join(f'{c:,.0f}' for c in caps)}\n")
+        df = run_grid(names, cost, caps, end_align=end_align)
         p = outdir / f"grid_lot{suffix}.csv"
         df.to_csv(p, index=False, encoding="utf-8-sig")
         print(f"\n产物: {p}")
@@ -321,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
         cap = float(uni_cap) if uni_cap is not None else NATIVE_CAPITAL[n]
         lot = LOT if use_lot else None
         print(describe(n))
-        r, dr = run_tier(n, cost, cap, lot, overlay=args.overlay)
+        r, dr = run_tier(n, cost, cap, lot, overlay=args.overlay, end_align=end_align)
         recs.append(r)
         if dr is not None:
             curves[n] = (1 + dr).cumprod()
@@ -341,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
         "execution": "open",
         "lot_size": LOT if use_lot else None,
         "price_panel": "close_raw.ffill().shift(1)" if use_lot else None,
-        "end_align": END_ALIGN,
+        "end_align": end_align,
         "overlay": args.overlay or None,
         "generated_by": "scripts/reporting/yqcore_report.py",
         "tiers": {r["tier"]: r for r in recs},

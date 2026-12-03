@@ -1,54 +1,17 @@
-# YuriQuant 定时任务单一登记表
+# YuriQuant 定时任务单一登记表（2026-12-03 收口：8 个傍晚碎片任务 → 2 个 Windows 任务）
 #
-# 为什么需要它
-# ------------
-# 2026-09-21 前，任务注册逻辑散落在三处（`alla_daily_rank` / `fetch_altdata_daily` /
-# 已归档的 `daily_pipeline`），README 只有一张手写速查表；且全部走 `schtasks /Create`
-# 裸参数形式，继承了 Windows 默认的电池条件 —— 2026-09-21 三个任务同日同码
-# （-1073741510 = 0xC000013A）全部被杀、零产物。
+# 本表是机器可读真源，由 `scripts.common.task_scheduler` 消费：
+#   python -m scripts.common.task_scheduler doctor          # 体检：漂移 / 结果码 / 产物新鲜度
+#   python -m scripts.common.task_scheduler list            # 系统里实际存在的 YuriQuant 任务
+#   python -m scripts.common.task_scheduler install <key>   # 按本表重注册
+#   python -m scripts.common.task_scheduler remove <key>    # 删除
 #
-# 本表是**机器可读真源**，由 `scripts.common.task_scheduler` 消费：
-#
-#   python -m scripts.common.task_scheduler doctor           # 体检：漂移 / 结果码 / 产物新鲜度
-#   python -m scripts.common.task_scheduler list             # 系统里实际存在的 YuriQuant 任务
-#   python -m scripts.common.task_scheduler install <key>    # 按本表重注册（改完表再跑）
-#   python -m scripts.common.task_scheduler show <key>       # 只看将写入的 XML
-#   python -m scripts.common.task_scheduler remove <key>     # 删除
-#
-# 🚨 改完本表后跑 `install <key>` 重注册，任务里的**绝对路径**与参数才会同步；
-#    只改表不重注册 = 表与系统脱钩（doctor 会报，因为时间/参数核对不上）。
-#
-# 2026-10-10 事故复盘（重要，别照抄 09-21 的归因）
-# ------------------------------------------------
-# 出榜/另类两个任务连续两周 rc=0xC000013A、产物停 09-22/09-23。查明：本机只支持
-# **S0 现代待机**，傍晚 18:30–19:43 固定进待机 ⇒ 17:30 启动、要跑 1–2h 的任务正撞
-# 进待机窗口，进程被挂起/强杀。**电池两条条件早已是 false，不是本次根因。**
-# 三处修复：① 脚本内 keep_system_awake 运行期保持唤醒（scripts/common/power.py）；
-# ② 任务加 `--log-file` 落盘（此前无 stdout 重定向、失败零痕迹）；
-# ③ 脚本的 `--install-task` 一律转调 install_from_registry（注册单点 = 本表）。
-#
-# status 取值：
-#   active   —— 应在系统里注册并运行（doctor 会核对存在性/条件/结果码/产物）
-#   planned  —— 代码支持但**有意未启用**（doctor 不报漂移）
-#   retired  —— 已退休，不应存在于系统（若仍在，doctor 报异常）
-#
-# system 取值：
-#   schtasks  —— Windows 计划任务（doctor 可自动核对）
-#   workbuddy —— WorkBuddy 自动化（脚本无法枚举，需人工核对）
-#
-# --- 多机适配（2026-10-13）------------------------------------------------
-# 本表是 tracked 文件，但里面的**解释器/仓库/数据盘路径**只对某台机器成立。
-# 因此一律写成 ${VAR:默认值} 占位符，由 `scripts.common.task_scheduler` 经
-# `config.expand_env` 展开（config 导入时已加载仓库内 .env）：
-#   ${YQ_PYTHON:...}    解释器绝对路径（另一台机器 python 装别处时改环境变量）
-#   ${YQ_REPO:...}      仓库根（工作区搬到别的盘时改环境变量）
-#   ${YQ_DATA_ROOT:...}  数据根（与 config/settings.yaml 同一约定）
-# ⚠️ 默认值 = 本机当前取值 ⇒ **本机展开结果与改前逐字相同，零漂移、无需重注册**；
-#    换机器时只需设环境变量，再 `install <key>` 重注册一次。
-# --------------------------------------------------------------------------
+# 多机适配占位符（通过 .env 注入）：
+#   ${YQ_PYTHON:...}   Python 解释器路径
+#   ${YQ_REPO:...}     仓库根目录
 
-version: 1
-updated: '2026-11-28'
+version: 2
+updated: '2026-12-03'
 
 tasks:
   - key: rebuild_panels
@@ -63,194 +26,26 @@ tasks:
       --log-file logs\rebuild_panels_task_{date}.log
     working_dir: '${YQ_REPO:E:\YuriQuant}'
     execution_limit: PT6H
-    description: '因子库面板月度重建（守卫式：panels_neu 已覆盖上月即空转 ⇒ 实跑约每月一次、数小时）'
-    notes: >-
-      2026-10-15 新增。为什么：定版口径的**慢信号** s0.5 直接读离线 `panels_neu` 的
-      月末截面（`fundamental_blend::build_slow_panel`），而该面板是批处理产物、
-      不随新数据更新 —— 此前 schedule.yaml 无任何任务负责它，导致慢信号长期停在
-      最后一次手工重建的数据态（2026-10-10 建于止 09-01，滞后一个月余）。
-      链路 = `rolling_grid_alla --stage prep`（_base）→ 16 个族 builder（panels）
-      → `build_alla_factor_neutralized(_fundind)`（两套面板）。**顺序敏感**：
-      `_base` 更新后必须同批重跑中性化（否则面板与数据不同版本，
-      `reports/prod_pipeline_gap/report.md` §5.6 实测 |Δ|>1e-3 占 22.91%）。
-      守卫（脚本内，task_scheduler 无 monthly 触发器）：`panels_neu` 覆盖末日
-      ≥ 上一个自然月最后交易日 ⇒ 空转退出；另设 **16:00–20:00 出榜链窗口保护**
-      （重建期间面板半新半旧，若撞上 17:30 出榜，慢信号会读到混合面板）。
-      `product_glob` 故意留空：月频产物 mtime 必然早于最近交易日，填了 doctor 会长期
-      报"未覆盖"而稀释真告警；覆盖率核对改用
-      `python -m scripts.pipelines.rebuild_panel_library --status`。
+    description: '因子库面板月度重建（守卫式：panels_neu 已覆盖上月即空转，实跑约每月一次、数小时）'
 
-  - key: alla_daily_rank
-    name: 'YuriQuant AllaDailyRank'
-    system: schtasks
-    status: active
-    time: '18:30'
-    schedule: daily
-    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
-    arguments: '"${YQ_REPO:E:\YuriQuant}\scripts\pipelines\alla_daily_rank.py" --preset dingban --log-file logs\alla_daily_rank_task_{date}.log'
-    working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT3H
-    product_glob: 'reports/alla_daily_defv/ranking_*.csv'
-    description: 'YuriQuant 全A每日出榜（定版口径：fundind 快信号 h1020 ⊕ 慢信号 s0.5 + buffer(15/40)，全流程约 15–60 分钟）'
-    notes: >-
-      2026-10-10 切定版：`--preset dingban` ⇒ 特征源 panels_neu_fundind / 信号
-      h1020⊕s0.5 / 策略 BufferedTopFracLongOnly(0.15,0.40)，产物落
-      `reports/alla_daily_defv/`（旧 legacy 口径产物在 `reports/alla_daily/`，停于 09-22）。
-      `--log-file` = 失败留痕（此前任务无 stdout 重定向、失败零痕迹）；脚本内
-      keep_system_awake 防傍晚 S0 现代待机中断（2026-10-10 事故根因）。
-      **🔴 2026-10-17 v1w2-cheap 切换搁置**：批次 11 复验在 62 因子慢信号环境
-      5/5 窗通过，但本机补齐 P5 面板后（72 因子）叠加臂仅 3/5 窗一致
-      （2023+/2025+ 转负，`reports/cheap_lever_scan/revalidate_920_72f.csv`）
-      ⇒ 近窗稳健性不成立，**维持 dingban**；`--preset v1w2-cheap` 代码就绪，
-      复验在好机器/生产机口径重跑通过后再切（三处联动：本表 preset+两个
-      product_glob+下游两脚本默认目录）。
-      **2026-10-15 时点 17:30→18:30（由莉酱拍板）**：10-12~15 连续四晚任务死于
-      安全软件 ~17:30-45 维护窗口（SCM 7045 + sgepfsfilter 过滤驱动加载，
-      python 进程 0xC0000142 DLL_INIT_FAILED；10-14 同窗口整机重启）——避开该窗口；
-      另配 RestartOnFailure 3×30min + WakeToRun 兜底。下游 = daily_report
-      （20:00 读 reports/alla_daily_defv/），缓冲 30 分钟。
-
-  - key: yqcore_live
-    name: 'YuriQuant YqcoreLive'
-    system: schtasks
-    status: active
-    time: '19:20'
-    schedule: daily
-    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
-    arguments: '-m scripts.live.solo_live --capital 100000'
-    working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT30M
-    # 🔴 2026-11-28 从 product_glob 换成 product_check：holdings_/meta_<ds> 的文件名
-    # 是**信号日**（持仓期内不变，月首换仓才开新期），按文件名日期判「覆盖最近
-    # 交易日」天天必误报；日更重估真正推进的水位是 meta 内容里的 mark_date。
-    product_check: yqcore_live_holdings
-    description: 'yqcore K8 纸面账户日更重估（只按最新收盘重估，不换仓）'
-    notes: >-
-      2026-11-28 新增。信号日缺省取 ``reports/yqcore/live/`` 里最新
-      ``holdings_<ds>.csv``，榜单按该日在 ``reports/alla_daily_solo*/`` 下找
-      ⇒ 日更出榜不会误触发换仓；换仓仍由月首信号日开立新一期。
-      依赖 18:30 出榜任务已把 ``daily_all_a`` 更新到最新交易日。
-
-  - key: yqcore_live_page
-    name: 'YuriQuant YqcoreLivePage'
-    system: schtasks
-    status: active
-    time: '19:25'
-    schedule: daily
-    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
-    arguments: '-m scripts.reporting.strategy_home --only live'
-    working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT30M
-    product_glob: 'reports/strategies/live.html'
-    description: '重建模拟持仓页（live.html + live_<策略>.html）'
-
-  - key: yqcore_picks_page
-    name: 'YuriQuant YqcorePicksPage'
-    system: schtasks
-    status: active
-    time: '19:30'
-    schedule: daily
-    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
-    arguments: '-m scripts.reporting.picks_board'
-    working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT30M
-    product_glob: 'reports/yqcore/picks.html'
-    description: '重建本期出榜页（扫描 reports/alla_daily_* 全部期数）'
-
-  - key: altdata_daily
-    name: 'YuriQuant AltDataDaily'
+  - key: daily_close
+    name: 'YuriQuant DailyClose'
     system: schtasks
     status: active
     time: '18:00'
     schedule: daily
     command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
-    arguments: '"${YQ_REPO:E:\YuriQuant}\scripts\pipelines\fetch_altdata_daily.py" --tables all --log-file logs\altdata_daily_task_{date}.log'
-    working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT3H
-    # 修 2026-10-13：原写 'E:/data/parquet/_alt_meta.json'（09-20 迁移前口径）——
-    # 而任务实际写盘在 Config.cache().root（本机 D:），doctor 的新鲜度核对因此
-    # 一直在读**旧副本**（E 盘那份停在 10-11）。改为与 settings.yaml 同源的占位符。
-    #
-    # 🔴 2026-10-29 从 product_glob 换成 product_check（判据改造，见 notes）：
-    # 单个 glob 只核 `_alt_meta.json` 的 mtime，而该文件是**逐表增量写** ⇒ 前三张
-    # 快照表一成功就刷新 mtime，任务半途死掉 doctor 照样报 OK（10-28 即如此）。
-    product_check: altdata_tables
-    description: 'YuriQuant 另类数据日更（akshare：质押/增减持/高管持股/宏观日历/财联社/新闻）'
-    notes: >-
-      🔧 2026-10-10 解释器订正：**改用系统 Python**（原写 .venv）。实测 akshare
-      1.18.56 只装在系统 Python、`.venv` 已无 akshare ⇒ 任务 `_check_interpreter`
-      直接 SystemExit(2)（任务层表现为 rc=0x80070002 文件未找到、产物停 09-23）。
-      原「必须 .venv（akshare 是本地 wheel，进不了 uv.lock）」的口径已过时：系统
-      Python 不受 `uv sync` 影响，反而更稳。若日后重装，请仍装进系统 Python。
-      🔧 2026-11-21 再订正：解释器**收敛到 conda 环境 yuriquant**（akshare 1.20.65
-      已装入，`pip install -e ".[altdata]"`）；D:\python\Python312 本机已不存在，
-      `.venv` 已删除。默认兜底值已直接写 conda 绝对路径，.env 的 YQ_PYTHON 仍是
-      本机覆盖位。改解释器后必须重注册任务（task_scheduler install <key>）。
-      与出榜并行无依赖；`--log-file` = 失败留痕；脚本内 keep_system_awake 防 S0 待机中断。
-      **🔴 2026-10-29 判据改造**：`product_glob` → `product_check: altdata_tables`。
-      病根 = `_alt_meta.json` 由 `_save_meta()` **逐表增量**写（前三张快照表成功即
-      刷新 mtime）⇒ 10-28 任务在 `cninfo_holder` 处被网卡掉线打断、缺 4 张表，
-      doctor 仍报「OK」。新判据逐表核对 7 张表，分三类：数据日期水位
-      （cninfo_holder/macro_calendar）、链尾表数据水位（news 按日分片、cls 按年分区
-      取文件内 max(pub_time)；链尾 ⇒ 缺片即未跑到底）、
-      快照表 mtime（holder_control/inner_trade/mgmt_hold，每天全量重拉，ann_date 会
-      长期不更新故不能用日期判）。⚠️ news 是不可回补的快照源（20 条/次，丢了拿不回来），
-      缺口只能等下一次完整运行补上；cls 可按发布日回补（`--tables cls`）。
-
-  - key: sdk_events_daily
-    name: 'YuriQuant SdkEventsDaily'
-    system: schtasks
-    status: active
-    time: '17:45'
-    schedule: daily
-    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
     arguments: >-
-      "${YQ_REPO:E:\YuriQuant}\scripts\ingest\update_sdk_events.py" --tables all
-      --log-file logs\sdk_events_daily_task_{date}.log
+      -m scripts.pipelines.daily_close
+      --log-file logs\daily_close_task_{date}.log
     working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT2H
-    description: 'YuriQuant SDK 批量事件表日更（两融/龙虎榜/大宗/质押/预告/快报/限售解禁）'
+    execution_limit: PT4H
+    product_check: daily_close_bundle
+    description: '统一盘后日更流水线（ETF → SDK事件 → 全A日线 → 另类数据 → 每日出榜 → K8持仓重估 → 实盘IC/因子健康监控 → 前端JSON导出）'
     notes: >-
-      2026-11-28 新增（止血）。这些表当年靠一次性脚本回填（脚本已删），从未有
-      登记生产者 ⇒ 2026-08/09 起静默停更两个月（两融 09-21/龙虎榜·大宗 09-22/
-      质押 09-23/预告 09-18/快报 08-21/解禁 09-24），f50 的 alt 族特征（margin_bal_chg_5d/
-      20d、notice_sue、lhb_net_buy、express_profit_yoy 等，y2026 每份清单 4-5 席）
-      吃陈旧值。过滤语义逐表实测：两融/龙虎榜/大宗=**交易日**、质押=**公告日**、
-      预告/快报=**报告期**（且窗口起点按公告日水位定——按报告期定会漏掉跨期
-      披露，实测踩坑）、**解禁=日程表语义**（缓存含排到 2035 的未来解禁，按水位
-      增量会永久空转 ⇒ 滚动窗口重拉 今天−120d ～ 今天+400d，重叠全行去重吸收；
-      同日并入，SDK InfoData.get_equity_restricted 接口本就存在只是未封装）。
-      增量与缓存全行去重合并；SDK 原始列大小写不敏感映射
-      （REPORTING_PERIOD→report_period 别名必须有）。⚠️ AmazingData 单账号并发
-      上限 1：17:45 与 update_data（出榜链 18:30 内嵌）、rebuild_panels（06:00）、
-      fetch_status_batched 错开；17:05 etf_daily 与 18:00 altdata_daily（akshare）
-      均无冲突。
-      首次补数（本日手动）已回填：两融 +161k、龙虎榜 +21.5k、大宗 +2.9k（顺带
-      清了缓存 6.8k 重复行）、质押 +2.2k、预告 +188（10 月公告的三季报预告）、
-      快报 +14；解禁同日滚动回填。数据补齐 ≠ 进信号：需等 rebuild_panels 全链
-      重建 + select/predict 刷新 pred 才生效。
-
-  - key: etf_daily
-    name: 'YuriQuant EtfDaily'
-    system: schtasks
-    status: active
-    time: '17:05'
-    schedule: daily
-    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
-    arguments: '-m scripts.ingest.update_etf --log-file logs\etf_daily_task_{date}.log'
-    working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT30M
-    product_check: etf_tables
-    description: 'ETF 生产池日更（50 只日线+复权因子+份额/IOPV；mom_crowd_f20 数据前提）'
-    notes: >-
-      2026-11-28 新增。此前 ETF 数据全靠手工（update_etf 无登记生产者），
-      daily_etf / fund_share 全靠有人想起来才跑——ETF 信号 mom_crowd_f20 的
-      拥挤度过滤与纸面账户重估都吃它。默认模式已扩为生产最小集：50 只池日线 +
-      后复权因子 + 份额/IOPV（_update_fund 2026-11-28 并入默认分支）；
-      `--all`（全市场研究池）与 `--fund-only` 仍是手工研究用途，不进调度。
-      ⚠️ SDK 独占会话错峰：17:05 在 17:45 sdk_events 前，与 18:30 出榜链内嵌
-      update_data、06:00 rebuild_panels 均错开。
-      判据 = product_check `etf_tables`（daily_etf 水位 + fund_share/iopv mtime）。
+      2026-12-03 收口：合并原 17:05~19:30 的 7 个碎片计划任务（etf_daily / sdk_events_daily /
+      altdata_daily / alla_daily_rank / yqcore_live / yqcore_live_page / yqcore_picks_page），
+      并接入生产 IC 与因子健康度监控，按真实依赖串行编排，彻底消除 SDK 单账号并发撞车与下游抢跑。
 
   - key: daily_report
     name: 'WorkBuddy 自动化：全A出榜日报邮件推送'
@@ -261,45 +56,6 @@ tasks:
     automation_id: 3b31c720-1e3b-4eab-bd0b-db35c7213311
     product_glob: 'reports/alla_daily_defv/email_body_*.html'
     description: '检查当日榜单 → 更新生产口径 IC 台账 → 生成日报正文 → 邮件推送 163'
-    notes: >-
-      判断型任务（判日/重试/附件降级），刻意不并入 schtasks。2026-10-10 随出榜链切定版
-      口径，读盘目录同步改 `reports/alla_daily_defv/`（build_daily_email_body.py /
-      monitor_production_ic.py 默认值已改）；旧 legacy 产物停在 `reports/alla_daily/`。
-      （2026-10-17 v1w2-cheap 切换搁置——见 alla_daily_rank 条 notes，目录维持 defv。）
-      ⚠️ 该自动化当前 status=PAUSED（待用户决定是否开启——开则需先补 09-22 以来的缺口数据）。
-      **2026-10-15 随出榜链 17:30→18:30 同步把目标时点记为 20:00（保持 30 分钟缓冲）——
-      本表只是登记，WorkBuddy 端的实际触发时间需用户解封时自行同步修改。**
-
-  - key: monitor
-    name: 'YuriQuant Monitor'
-    system: schtasks
-    status: retired
-    time: '17:30'
-    description: '旧因子库监控链（绑 hs300_2022_2025，行情源 2026-08-26 停更）'
-    notes: >-
-      2026-09-21 停用后退休：改指 all_a 实测 686 个因子因面板或 eval 缺失被跳过。
-      根因是两个：① runner 读 registry 的 `panel_path`/`eval_path`，而全A builder
-      批量入库从不写这两列（`FactorLibrary._resolve_panel_path` 2026-09-12 已修，
-      runner 没跟）；② 库里只有汇总 IC（`ic_mean_h*` 880 行），没有逐日 IC 序列，
-      而监控要的正是序列。2026-11-18 由 `monitor_factor_health` 重建，见下条。
-
-  - key: monitor_factor_health
-    name: 'YuriQuantFactorHealth'
-    system: schtasks
-    status: planned
-    time: '17:30'
-    schedule: daily
-    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
-    arguments: '-m scripts.reporting.monitor_factor_health --dataset all_a_2018_2026'
-    working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT1H
-    description: '定版库因子/模型健康度巡检（IC 漂移 + 中性化归因 + 告警 + HTML）'
-    notes: >-
-      2026-11-18 重建，当前**手动跑、未注册计划任务**。与 `monitor_production_ic`
-      （信号级）互补：本任务看因子与模型预测是否退化，那条看生产信号表现。
-      耗时：全库 877 因子约 13 秒（`--panel-mode none`）；默认 `alerted` 对告警
-      因子补面板与中性化，约 3 分钟。前置依赖 `reports/factor_board/cache/`
-      有该期缓存（IC 序列来源），缓存过期会整片跳过并在日志点名。
 
   - key: factor_pipeline
     name: 'YuriQuant FactorPipeline'
@@ -313,15 +69,7 @@ tasks:
       --log-file logs\factor_pipeline_{date}.log
     working_dir: '${YQ_REPO:E:\YuriQuant}'
     execution_limit: PT3H
-    description: '因子流水线编排：评估补齐（ingested→evaluated）→ 看板数据增量 → 看板页面'
-    notes: >-
-      2026-11-19 新增，**当前 planned、未注册**。只编排不含计算：每步都是
-      `python -m <既有入口>`。与 `rebuild_panels` 的顺序约束：重建日（06:00 起、
-      数小时）未跑完时启动会读到半新面板 —— 激活前需确认重建已完成，或把本任务
-      挪到重建日志出现完成标记之后。`--skip-build` 是有意的：builder 需要
-      `--real/--offline/--begin` 等上下文，交给人显式触发（`--builders/--builder-args`）。
-      前置：`reports/factor_board/cache/` 已存在（`--resume` 只补缺）。
-      产物：`reports/factor_board/index.html` + `f/*.html`。
+    description: '因子流水线编排（评估补齐 → 看板缓存增量，未启用计划任务）'
 
   - key: minute_tail
     name: 'YuriQuant MinuteTail'
@@ -336,46 +84,4 @@ tasks:
       --pool all_a --log-file logs\minute_tail_{date}.log
     working_dir: '${YQ_REPO:E:\YuriQuant}'
     execution_limit: PT2H
-    description: '全A 5 分钟数据周更尾巴：拉上周增量段并 merge 进当年 part（fd/im 分钟因子数据线）'
-    notes: >-
-      2026-11-22 新增，**当前 planned、未注册**。`--tail` 绕开常规分片的块号
-      命名陷阱（tail 分片独立命名、永不撞名），merge 只重写有新数据的年份
-      part。⚠️ 首次激活前把 `--tail 20261121` 改成「上次已覆盖末日的次日」
-      （当前=20261121，因数据已到 11-20）；每周跑完不需要再全量 `--compact`
-      （merge 已就地更新年分区）。`--end 20261231` 是故意越界：get_minute_kline
-      按实际交易日返回，日历末日之后自然为空。后续重建面板（分钟因子要用）：
-      `python -m scripts.factors.build_minute_panel --from-parts --period 5
-      --universe all_a`（~18 min）——暂不进任务，等分钟因子重建有守卫后再挂。
-      依赖：交易日历（daily_all_a）已更新到本周 ⇒ 排在 `alla_daily_rank` 之外
-      的任意清晨均可；与 `rebuild_panels`（06:00）同窗，两者都只读不写对方
-      产物，实测可并行（2026-11-21 全链在 rebuild 未跑时验证过）。
-
-  - key: altdata_cls_backfill
-    name: 'YuriQuant AltDataClsBackfill'
-    system: schtasks
-    status: planned
-    time: '17:30'
-    schedule: daily
-    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
-    arguments: >-
-      "${YQ_REPO:E:\YuriQuant}\scripts\pipelines\fetch_altdata_daily.py" --tables cls
-      --cls-backfill --cls-max-pages 3000
-    working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT3H
-    description: '财联社历史回补续跑推进器（断点续传；回补完成后自动空转）'
-    notes: '回补期需要；回补完成后可长期挂着，不必删任务。当前未启用'
-
-  - key: altdata_news
-    name: 'YuriQuant AltDataNews'
-    system: schtasks
-    status: planned
-    time: '09:00'
-    schedule: minute
-    every_minutes: 10
-    end_time: '21:00'
-    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
-    arguments: '"${YQ_REPO:E:\YuriQuant}\scripts\pipelines\fetch_altdata_daily.py" --tables news'
-    working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT1H
-    description: '高频新闻快照（09:00–21:00 每 10 分钟）'
-    notes: '引入财联社可回补源后价值大幅下降（同花顺/新浪只有 20 条无历史快照），默认不装'
+    description: '全A 5 分钟数据周更尾巴（未启用计划任务）'

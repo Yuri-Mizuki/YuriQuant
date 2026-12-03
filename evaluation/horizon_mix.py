@@ -25,7 +25,6 @@ import pandas as pd
 from backtest import calendar as CAL
 from backtest.costs import default_costs
 from backtest.engine import VectorBacktest, build_execution_split
-from data.tradability import apply_execution_mask
 from research import alla_common as AC
 from stats.ic import calc_ic_series
 from stats.rank_average import weighted_rank_average
@@ -64,20 +63,15 @@ def main():
 
     base = AC.load_base()
     close = base["close"]
-    mask = base["mask"].astype(bool)
     costs = default_costs()
     fwd = close.pct_change(fill_method=None).reindex(close.index)
     oos_days = variants["baseline_ens_h1h5"].index
     fwd = fwd.loc[oos_days]
-    mask_oos = mask.reindex(index=oos_days, columns=close.columns).fillna(True)
+    buy_same, sell_same = AC.load_same_day_masks()
+    buy_oos = buy_same.reindex(index=oos_days, columns=close.columns).fillna(True)
+    sell_oos = sell_same.reindex(index=oos_days, columns=close.columns).fillna(True)
     bench_idx = base["bench_index"].reindex(oos_days).fillna(0.0)
     bench_eqw = base["bench_eqw"].reindex(oos_days).fillna(0.0)
-
-    mask_same_oos = None
-    if args.execution == "close":
-        # T 日收盘成交 ⇒ 同日掩码（base["mask"] 是 T+1 口径，会拿未来状态剔股）
-        mask_same_oos = AC.load_same_day_mask().reindex(
-            index=oos_days, columns=close.columns).fillna(True)
 
     exec_split = None
     rb_exec = None
@@ -103,12 +97,13 @@ def main():
         bt = VectorBacktest(strategy=strat, rebalance_freq="M",
                             initial_capital=1_000_000.0, costs=costs)
         if exec_split is not None:
-            # mask[T] 含 T 与 T+1 两天 ⇒ 先掩码再位移；引擎 executable_mask 会
-            # 重归一多头、抹掉执行价分段
-            res = bt.run(apply_execution_mask(sig, mask_oos), fwd, horizon=1,
+            # 信号只 shift(1)；可交易性交给引擎按方向掩码单边约束
+            res = bt.run(sig.shift(1), fwd, horizon=1,
+                         buyable_mask=buy_oos, sellable_mask=sell_oos,
                          rebalance_days=rb_exec, execution_split=exec_split)
         else:
-            res = bt.run(sig, fwd, executable_mask=mask_same_oos, horizon=1,
+            res = bt.run(sig, fwd, horizon=1,
+                         buyable_mask=buy_oos, sellable_mask=sell_oos,
                          rebalance_days=None)
         dr = res.daily_returns
         m = AC.res_metrics(dr, bench_idx, res.turnover_series)

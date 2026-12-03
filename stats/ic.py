@@ -27,7 +27,14 @@ from scipy import stats  # noqa: F401  （保留原模块 import 面，无直接
 from stats import PERIODS_PER_YEAR
 from stats.robust_stats import nw_tstat
 
+#: 每日截面 IC 的最小有效样本数（全库唯一真源）。
+#: 低于此值的日期不产生 IC —— 两三只票的秩相关只是噪声，会污染 IC 均值/IR/t。
+#: 与 ``monitoring.production_ic`` 历史取值一致（30）。``calc_ic_series`` 的
+#: 默认值保留 5 仅服务小样本单元测试，**生产/入库/评估调用点必须显式传本常量**。
+MIN_IC_SAMPLES = 30
+
 __all__ = [
+    "MIN_IC_SAMPLES",
     "calc_ic_series", "calc_ir", "calc_ic_decay", "ic_stats",
     "quantile_backtest", "factor_autocorr",
     "monotonicity_ratio", "perturbation_fidelity",
@@ -52,7 +59,8 @@ def calc_ic_series(
             面板固定，省掉每次重复 rank，GFlowNet 实测约省 30% IC 耗时）。
         tradable: 可选 bool 面板（True=可交易）。给定时只在可交易股票上算 IC
             （2026-10-19 审计 P1：入库 IC 与评估 IC 的掩码口径必须可显式选择）。
-        min_samples: 当日有效样本门槛，低于此值记 NaN（默认 5，与历史一致）。
+        min_samples: 当日有效样本门槛，低于此值记 NaN。**生产/入库/评估路径
+            必须传 ``MIN_IC_SAMPLES``（30）**；默认 5 只为兼容小样本单元测试。
             ⚠️ **只在"因子不比收益多出任何 NaN"时才与默认路径完全等价**：
             IC 的有效掩码是 ``factor.notna() & returns.notna()``，依赖因子自身的
             NaN 模式，rank 值随掩码变化，因此预计算的 rank 无法对任意因子都成立。

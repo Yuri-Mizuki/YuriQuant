@@ -197,70 +197,7 @@ def evaluate_alerts(m: MonitorMetrics, cfg: dict[str, Any]) -> list[dict]:
                 }
             )
 
-    if m.category == "signal":
-        _append_signal_alerts(m, cfg, alerts)
-
-    if m.category == "crowd":
-        _append_crowding_alerts(m, cfg, alerts)
-
     return alerts
-
-
-def _append_crowding_alerts(m: MonitorMetrics, cfg: dict[str, Any], alerts: list[dict]) -> None:
-    """库级拥挤度告警：因子 IC 高度同质化 → 分散度虚假。"""
-    if _ok(m.corr_mean_full) and m.corr_mean_full > float(cfg.get("max_corr_mean", 0.5)):
-        alerts.append({
-            "rule": "factor_crowding",
-            "level": "warning",
-            "message": f"因子 IC 平均相关 {m.corr_mean_full:.2f} 超限"
-            f"（阈值 {cfg.get('max_corr_mean', 0.5)}），{m.corr_n} 个因子高度同质化",
-        })
-    if _ok(m.pc1_share_full) and m.pc1_share_full > float(cfg.get("max_pc1_share", 0.4)):
-        alerts.append({
-            "rule": "factor_crowding",
-            "level": "warning",
-            "message": f"单一主成分解释 {m.pc1_share_full:.0%} 的因子 IC 波动"
-            f"（阈值 {cfg.get('max_pc1_share', 0.4)}），等效押同一方向，分散度虚假",
-        })
-
-
-def _append_signal_alerts(m: MonitorMetrics, cfg: dict[str, Any], alerts: list[dict]) -> None:
-    """组合/信号层告警：信号新鲜度、覆盖、集中度、净换手、受阻比例。"""
-    if m.signal_freshness_days > int(cfg.get("max_freshness_days", 30)):
-        alerts.append({
-            "rule": "signal_stale",
-            "level": "warning",
-            "message": f"最新信号日已滞后 {m.signal_freshness_days} 个交易日"
-            f"（阈值 {cfg.get('max_freshness_days', 30)}），信号流水线可能断产",
-        })
-    if m.n_signal_stocks and m.n_signal_stocks < int(cfg.get("min_signal_stocks", 20)):
-        alerts.append({
-            "rule": "signal_coverage",
-            "level": "warning",
-            "message": f"本期可交易股票仅 {m.n_signal_stocks} 只"
-            f"（下限 {cfg.get('min_signal_stocks', 20)}）",
-        })
-    if _ok(m.hhi_recent) and m.hhi_recent > float(cfg.get("max_hhi", 0.3)):
-        alerts.append({
-            "rule": "signal_concentration",
-            "level": "warning",
-            "message": f"持仓集中度 HHI={m.hhi_recent:.3f} 过高"
-            f"（上限 {cfg.get('max_hhi', 0.3)}），单票/少数票风险积聚",
-        })
-    if _ok(m.net_turnover) and m.net_turnover > float(cfg.get("max_net_turnover", 0.5)):
-        alerts.append({
-            "rule": "signal_turnover",
-            "level": "warning",
-            "message": f"本次净换手 {m.net_turnover:.0%} 过高"
-            f"（上限 {cfg.get('max_net_turnover', 0.5)}），换手成本侵蚀",
-        })
-    if _ok(m.blocked_ratio) and m.blocked_ratio > float(cfg.get("max_blocked_ratio", 0.3)):
-        alerts.append({
-            "rule": "signal_blocked",
-            "level": "warning",
-            "message": f"受阻交易占比 {m.blocked_ratio:.0%} 过高"
-            f"（上限 {cfg.get('max_blocked_ratio', 0.3)}），涨跌停/停牌导致目标无法建立",
-        })
 
 
 def rollup_status(alerts: list[dict]) -> str:

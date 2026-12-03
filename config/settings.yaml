@@ -163,12 +163,9 @@ monitoring:
 # 2026-09-10 收敛：此前费率分散在两处——`backtest` 段（佣金万1 / 滑点 5bp，引擎缺省值）
 # 与 `model_portfolio` 段（万3 / 10bp，生产管线 default_costs()），两套数字差 2~3 倍、
 # 互相不可比（网格实验选出的最优参数无法用引擎默认复跑）。
-# 现统一到本段：引擎缺省值、scripts/run_model_portfolio.default_costs()、
-# select_stocks 的空头成本一律读这里。取值口径 = 生产管线已验证的那套
-# （全A Top10% 含成本结论即基于此）。
+# 现统一到本段：引擎缺省值与全项目默认成本一律通过 backtest.costs.default_costs() 读这里。
 # ⚠️ 改这里 = 改全项目默认成本，会同步改变一切**未显式传 TransactionCosts** 的回测结果
-#    （backtest_two_periods / e2e_backtest / multiyear_oos / gp_tune_budget /
-#     optimize.multi_period / research.factor_library 的 canonical 回测等）。
+#    （optimize.multi_period / research.factor_library 的 canonical 回测 / evaluation.caliber 等）。
 costs:
   commission_rate: 0.0001    # 双边佣金万1（2026-11-11 由万3修正，账户实际）
   commission_min: 5.0        # 单笔最低佣金5元
@@ -233,11 +230,11 @@ model_portfolio:
   rebalance_freq: M
   neutralize: false           # 信号层 raw——因子层已正交，勿再叠加
   selection_cut: auto         # 特征选择质量窗截止=最新完整交易日（生产口径，较实验冻结口径更新）
-  # ---- 训练（沿用实验验证值，与 rolling_grid_alla 模块常量一致）----
+  # ---- 训练（冻结配方唯一真源，rolling_grid_alla / alla_daily_rank 直接读这里）----
   train_window: 500           # 滚动训练窗
+  min_train: 250              # 最少训练日（~1 年）
   n_folds: 4                  # 年内季度再训练
   quality_window: 500         # 特征选择 IC 质量窗
   # ---- 成本 ----
-  # 费率不在这里：全项目唯一真源是顶层 `costs` 段（2026-09-10 收敛）。
-  # 生产管线通过 scripts/run_model_portfolio.default_costs() 读它，勿在别处写费率字面量。
+  # 费率不在这里：全项目唯一真源是顶层 `costs` 段，统一走 backtest.costs.default_costs()。
   test_note: "全A正交化管线 ens_h1h5：2018-2026 样本外超额上证 +13.3%/年（Sharpe 0.63）"

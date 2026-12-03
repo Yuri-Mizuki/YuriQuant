@@ -169,3 +169,20 @@ def sweep_stale_tmp(directory: Path | str, *, min_age_seconds: float = 600.0) ->
         except OSError:
             pass
     return n
+
+
+def parquet_index_dates(path: Path | str) -> pd.DatetimeIndex:
+    """只读 parquet 索引日期（不加载数据列）；MultiIndex 取 level 0。"""
+    idx = pd.read_parquet(Path(path), columns=[]).index
+    if isinstance(idx, pd.MultiIndex):
+        idx = idx.get_level_values(0)
+    return pd.DatetimeIndex(idx)
+
+
+def parquet_last_date(path: Path | str) -> str:
+    """单个 parquet 的索引末日（YYYY-MM-DD）；空表/异常返回可读标记。"""
+    try:
+        idx = parquet_index_dates(path)
+        return str(idx.max().date()) if len(idx) else "空表"
+    except Exception as exc:  # noqa: BLE001
+        return f"ERR({type(exc).__name__})"

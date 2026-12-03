@@ -315,7 +315,10 @@ def _fresh_age_panel(express, notice, cal_idx, codes) -> pd.DataFrame:
         last = pd.Series(anns, index=anns).reindex(cal_idx, method="ffill")
         days = ((cal_idx - last) / pd.Timedelta(days=1)).astype(float)
         out[code] = (days / FRESH_AGE_CAP_DAYS).clip(0.0, 1.0).values
-    return out
+    from data.in_market import in_market_mask
+
+    m = in_market_mask(cal_idx, codes)
+    return out if m is None else out.where(m)
 
 
 # ---------------------------------------------------------------------------

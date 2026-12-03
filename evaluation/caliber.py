@@ -58,17 +58,15 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
-from backtest import calendar as CAL  # noqa: E402
-from backtest.costs import ImpactCostModel, TransactionCosts  # noqa: E402
-from backtest.engine import (  # noqa: E402
+from backtest import calendar as CAL
+from backtest.costs import ImpactCostModel, TransactionCosts
+from backtest.engine import (
     BacktestResult,
     VectorBacktest,
     build_execution_split,
 )
-from backtest.metrics import (  # noqa: E402
+from backtest.metrics import (
     annual_return,
     annual_volatility,
     calmar_ratio,
@@ -77,12 +75,11 @@ from backtest.metrics import (  # noqa: E402
     sharpe_ratio,
     years_to_prove_from_sharpe,
 )
-from config import Config, baselines_path, load_baselines  # noqa: E402
-from data.tradability import apply_execution_mask  # noqa: E402,F401  (re-export)
-from optimize.multi_period import PrecomputedWeightsStrategy  # noqa: E402
-from research.alla_common import load_same_day_mask  # noqa: E402
-from stats.rank_average import weighted_rank_average  # noqa: E402
-from stats.robust_stats import nw_tstat  # noqa: E402
+from config import Config, baselines_path, load_baselines
+from optimize.multi_period import PrecomputedWeightsStrategy
+from research.alla_common import load_same_day_masks
+from stats.rank_average import weighted_rank_average
+from stats.robust_stats import nw_tstat
 
 # ---------------------------------------------------------------------------
 # 1) 口径常量（改这里 = 改全项目口径，慎动）
@@ -294,10 +291,10 @@ class Profile:
 PROFILES: dict[str, Profile] = {
     "production": Profile(
         name="production", cost="production", execution="open", capital=1e6,
-        note="生产定版口径（signal_ensemble.py：27bp 时变成本 + T+1 open + 1e6 + 掩码前置）。"
+        note="生产定版口径（signal_ensemble.py：27bp 时变成本 + T+1 open + 1e6 + 方向掩码）。"
              "与登记表 `status: production` 条目同源，绝对数字可直接比。"
-             "掩码口径：``ctx.mask``（``mask[T]`` = T 与 T+1 都可交易），信号"
-             "``panel.where(mask).shift(1)`` —— 执行日 E 判 state[T] 与 state[E]。"
+             "可交易性：信号只 shift(1)，引擎在执行日按 ``buyable/sellable`` 单边约束"
+             "（不可买不加仓、不可卖不减仓），不再把不可交易写成目标权重 0。"
              "🚨 成本 2026-11-11 修正：原「固定 10bp」文案已作废 —— 实收往返 27bp"
              "（佣金万1 双边 2bp + 印花税万5 单边 5bp + 滑点 10bp 双边 20bp），"
              "且**印花税按调仓日时变**（2023-08-28 前千1、之后万5，见"
@@ -403,14 +400,18 @@ class CaliberContext:
     pred: pd.DataFrame          # 窗口内信号（date × code）
     close: pd.DataFrame         # 窗口内后复权收盘
     fwd: pd.DataFrame           # 窗口内日收益（close.pct_change, fill_method=None）
-    mask: pd.DataFrame          # 可交易掩码：mask[T] = T 与 T+1 **都**可交易（T+1 成交用）
-    mask_same_day: pd.DataFrame  # 可交易掩码：mask[T] = T **当日**可交易（close 成交用）
+    mask: pd.DataFrame          # 对称掩码：mask[T] = T 与 T+1 **都**可交易（选股/标签过滤）
+    mask_same_day: pd.DataFrame  # 对称掩码：mask[T] = T **当日**可交易（选股过滤）
     amt: pd.DataFrame           # 窗口内成交额（ADV 用）
     vol60: pd.DataFrame         # 窗口内 60 日滚动波动（冲击模型用）
     ret_hist: pd.DataFrame      # **不截断**收益（协方差暖机专用）
     fingerprint: str
     execution: str = "close"    # 成交价口径（EXECUTIONS 之一）
     fill: pd.DataFrame | None = None   # 窗口内成交价（open/vwap 专用；close 时为 None）
+    # 同日**有方向**可交易掩码：回测引擎在成交日按方向冻结持仓
+    # （不可买→不加仓、不可卖→不减仓），不可交易 ≠ 目标权重 0。
+    buyable_same_day: pd.DataFrame | None = None
+    sellable_same_day: pd.DataFrame | None = None
 
     @property
     def n_days(self) -> int:
@@ -488,8 +489,12 @@ def load_context(signal: str = "ens_h1h5", window: str = DEFAULT_WINDOW,
     pred = pred_full.reindex(index=keep, columns=cols)
     close = close_full.reindex(index=keep, columns=cols)
     mask = mask_full.reindex(index=keep, columns=cols).fillna(True)
-    mask_same_day = (load_same_day_mask()
-                     .reindex(index=keep, columns=cols).fillna(True))
+    buyable_same_day, sellable_same_day = load_same_day_masks()
+    buyable_same_day = buyable_same_day.reindex(
+        index=keep, columns=cols).fillna(True)
+    sellable_same_day = sellable_same_day.reindex(
+        index=keep, columns=cols).fillna(True)
+    mask_same_day = buyable_same_day & sellable_same_day
     amt = amt_full.reindex(index=keep, columns=cols)
 
     fwd = (close.pct_change(fill_method=None)
@@ -513,6 +518,7 @@ def load_context(signal: str = "ens_h1h5", window: str = DEFAULT_WINDOW,
         mask=mask, mask_same_day=mask_same_day, amt=amt, vol60=vol60,
         ret_hist=ret_hist,
         fingerprint=fingerprint_panel(pred), execution=execution, fill=fill,
+        buyable_same_day=buyable_same_day, sellable_same_day=sellable_same_day,
     )
 
 
@@ -616,10 +622,14 @@ def run_once(bt: VectorBacktest, ctx: CaliberContext, execution: str,
              signal_days: pd.DatetimeIndex | None = None):
     """按成交价口径执行一次回测。
 
-    ``close``：T 收盘成交，用**同日掩码**（``ctx.mask_same_day``）。
-    ``open`` / ``vwap``：**生产 T+1 口径** —— ``apply_execution_mask``（掩码前置）、
-    执行日 = 信号日次一交易日、经 ``build_execution_split`` 结算。与
-    ``signal_ensemble.py`` 的三行调用逐字对齐。
+    ``close``：T 收盘成交；``open`` / ``vwap``：T+1 成交价（执行日 E=T+1，
+    经 ``build_execution_split`` 结算）。
+
+    两种口径都只给引擎传**同日有方向掩码**（``ctx.buyable_same_day`` /
+    ``ctx.sellable_same_day``）：引擎在成交日行做「不可买不加仓 / 不可卖不减仓」
+    的单边约束，不会把不可交易写成目标权重 0（那等于强制平仓，见
+    ``data/tradability.py`` 的执行口径铁律）。信号**不再预掩码**：预掩码会把
+    已持有但当日买不进的票踢出目标，随后又被当成卖出。
 
     2026-10-19 修复（审计 P0-1）：``build_execution_split`` 收**信号日 T**
     （:func:`rebalance_dates`），``run`` 收**执行日 E=T+1**
@@ -640,10 +650,12 @@ def run_once(bt: VectorBacktest, ctx: CaliberContext, execution: str,
             ``open``/``vwap`` 生效（显式传 ``rebalance_days``）。
     """
     panel = ctx.pred if signal is None else signal
+    buy_m = ctx.buyable_same_day
+    sell_m = ctx.sellable_same_day
     if execution == "close":
         if freq != "M":
             bt.rebalance_freq = freq
-        return bt.run(panel, ctx.fwd, executable_mask=ctx.mask_same_day,
+        return bt.run(panel, ctx.fwd, buyable_mask=buy_m, sellable_mask=sell_m,
                       adv_panel=ctx.amt, vol_panel=ctx.vol60,
                       price_panel=price_panel, lot_size=lot_size,
                       rebalance_days=None if signal_days is None
@@ -652,7 +664,7 @@ def run_once(bt: VectorBacktest, ctx: CaliberContext, execution: str,
         raise ValueError(
             f"execution={execution!r} 需要 ctx.fill；请用 "
             f"load_context(..., execution={execution!r}) 加载成交价面板。")
-    sig_used = apply_execution_mask(panel, ctx.mask)
+    sig_used = panel.shift(1)
     if signal_days is None:
         rb_signal = set(rebalance_dates(ctx.pred.index, freq=freq, phase=phase))
         rb_exec = next_day_rebalance(ctx.pred.index, freq=freq, phase=phase)
@@ -663,7 +675,8 @@ def run_once(bt: VectorBacktest, ctx: CaliberContext, execution: str,
         rb_exec = {ctx.pred.index[pos[t] + 1] for t in rb_signal
                    if t in pos and pos[t] + 1 < len(ctx.pred.index)}
     split = build_execution_split(ctx.fill, ctx.close, rb_signal)
-    return bt.run(sig_used, ctx.fwd, horizon=1, rebalance_days=rb_exec,
+    return bt.run(sig_used, ctx.fwd, horizon=1, buyable_mask=buy_m,
+                  sellable_mask=sell_m, rebalance_days=rb_exec,
                   execution_split=split,
                   adv_panel=ctx.amt, vol_panel=ctx.vol60,
                   price_panel=price_panel, lot_size=lot_size)

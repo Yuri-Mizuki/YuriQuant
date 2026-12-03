@@ -124,8 +124,9 @@ def _cmra(close_adj: pd.DataFrame) -> pd.DataFrame:
     roll_max = log1.rolling(12, min_periods=9).max()
     roll_min = log1.rolling(12, min_periods=9).min()
     out = np.expm1(roll_max) .sub(np.expm1(roll_min))  # 回到简单差分口径防溢出
-    # 映射回交易日
-    return out.reindex(close_adj.index, method="ffill").astype(float)
+    # 映射回交易日；只在个股仍有行情的日子保留（ffill 不得越退市边界）
+    return out.reindex(close_adj.index, method="ffill").where(
+        close_adj.notna()).astype(float)
 
 
 def _hsigma(close_adj: pd.DataFrame) -> pd.DataFrame:
@@ -276,7 +277,7 @@ def build_fundamental_vars(cal_idx: pd.DatetimeIndex, codes: pd.Index,
 # 主流程
 # ---------------------------------------------------------------------------
 def _status(ds_dir: Path) -> dict[str, str]:
-    from scripts.pipelines.rebuild_panel_library import parquet_last_date
+    from data.atomic_io import parquet_last_date
     d = ds_dir / "panels_barra"
     if not d.exists():
         return {n: "缺失" for n in STYLE_VARS}

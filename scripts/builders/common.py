@@ -92,7 +92,7 @@ def write_family_panels(
         only: 只构建指定因子（同时抑制 registry 合并）。
         merge_kwargs: 透传给 :func:`merge_outputs`。
     """
-    from stats.ic import calc_ic_series
+    from stats.ic import MIN_IC_SAMPLES, calc_ic_series
 
     ds_dir = Path(ds_dir)
     panels_dir = ds_dir / "panels"
@@ -121,7 +121,8 @@ def write_family_panels(
         write_parquet_atomic(p, panels_dir / f"{name}.parquet")
 
         cov = float(p.notna().mean().mean())
-        ic = {h: calc_ic_series(p[ic_codes], fwd[h]).astype(np.float32)
+        ic = {h: calc_ic_series(p[ic_codes], fwd[h],
+                                min_samples=MIN_IC_SAMPLES).astype(np.float32)
               for h in HORIZONS}
         row = {"name": name,
                "set": set_name(name) if callable(set_name) else set_name,
@@ -153,11 +154,6 @@ def resolve_panel_file(ds: Path, name: str) -> Path | None:
         if p.exists():
             return p
     return None
-#: ic 融合的 coverage 下限——与 panels_neu 中性化的 MIN_COVERAGE 对齐，
-#  保证「ic_h 有列 ⟹ panels_neu 有文件」，方案 B 存在性门槛不再误触
-MIN_IC_COVERAGE = 0.3
-
-
 # 日期列解析的唯一实现在 data.financials（PIT 展开也走它），这里只转出口；
 # 用 `X as X` 的写法让 linter 明白这是刻意重导出而不是未使用的 import。
 
@@ -180,6 +176,12 @@ def ffill_pit_multi(series_long: pd.DataFrame, cal_idx: pd.DatetimeIndex,
         for c in value_cols:
             s = idx[c].reindex(cal_idx, method="ffill")
             frames[c][code] = s.values
+    # 在市掩码：PIT ffill 会填到退市之后，非量价因子必须按上市区间截断
+    from data.in_market import in_market_mask
+
+    m = in_market_mask(cal_idx, codes)
+    if m is not None:
+        frames = {c: f.where(m) for c, f in frames.items()}
     return frames
 
 
@@ -228,26 +230,14 @@ def fuse_horizon_ic(ds_dir: Path, h: int, family: str, *,
         skip_existing: True 时跳过 ic_h 里已存在的因子列（constructed/style
             口径）；False 覆盖重算（其余 builder 口径）。
     """
-    from stats.ic import calc_ic_series
+    from stats.ic import MIN_IC_SAMPLES, calc_ic_series
 
     names = [s["name"] for s in read_stats(ds_dir, family)] if names is None \
         else list(names)
     if not names:
         return
-    # coverage 对齐（09-25）：coverage < MIN_IC_COVERAGE 的因子不进 ic_h——
-    # 否则 ic_h 有列而 panels_neu 无文件（中性化按 coverage 过滤），触发
-    # rolling_grid 方案 B 存在性门槛（alpha191_138 等四因子实测）。
-    reg_p = ds_dir / "registry.csv"
-    if reg_p.exists():
-        reg = pd.read_csv(reg_p)
-        cov = reg.drop_duplicates(subset="name", keep="last").set_index("name")["coverage"]
-        low = [n for n in names if float(cov.get(n, 0.0)) < MIN_IC_COVERAGE]
-        if low:
-            log.info("ic_h%d 跳过低覆盖因子 %d 个（<%.2f）: %s",
-                     h, len(low), MIN_IC_COVERAGE, ", ".join(low[:6]))
-            names = [n for n in names if n not in set(low)]
-    if not names:
-        return
+    # 不再按 coverage 跳过：覆盖率混了上市前/退市后/结构性缺失，不是质量门槛。
+    # ic_h 与 panels_neu 的存在性一一对应由「两边都处理全部有面板的因子」保证。
     ic = pd.read_parquet(ds_dir / f"ic_h{h}.parquet")
     close_adj = (close_adj_loader or load_close_adj)()
     fwd = close_adj.pct_change(h, fill_method=None).shift(-h)
@@ -266,7 +256,8 @@ def fuse_horizon_ic(ds_dir: Path, h: int, family: str, *,
         if not codes:
             log.warning("ic_h%d 跳过 %s：面板与行情无共同代码", h, n)
             continue
-        ic[n] = calc_ic_series(p[codes], fwd).reindex(ic.index)
+        ic[n] = calc_ic_series(p[codes], fwd,
+                               min_samples=MIN_IC_SAMPLES).reindex(ic.index)
     ic = ic.astype(np.float32)
     from data.atomic_io import write_parquet_atomic
     write_parquet_atomic(ic, ds_dir / f"ic_h{h}.parquet")
@@ -517,7 +508,7 @@ def merge_outputs(ds_dir: Path, family: str, *,
         # 不放在 upsert_rows 里是因为那是库层、要处理多库；放这里只碰本批，且
         # 与 tag_dup_rows 并列——查重与公式都是"入库时顺手记的账"。
         try:
-            from scripts.factors.formula_extract import backfill_batch
+            from research.factor_lib.formula_extract import backfill_batch
 
             backfill_batch(ds_dir, [str(r["name"]) for r in rows if r.get("name")])
         except Exception as e:                                  # noqa: BLE001
@@ -540,9 +531,6 @@ def merge_outputs(ds_dir: Path, family: str, *,
 # ---------------------------------------------------------------------------
 # 因子层中性化面板（neutralized / fundind 两个 90% 重复脚本的唯一实现）
 # ---------------------------------------------------------------------------
-#: 进入中性化的 registry coverage 下限（与 MIN_IC_COVERAGE 对齐）
-MIN_NEU_COVERAGE = 0.3
-
 #: 快速失败：处理数达到 ``EARLY_N`` 后，若失败率超过 ``EARLY_FAIL_RATE`` 立即中止。
 #: 2026-11-05 实测：6 worker 并发推 57MB parquet（≈22MB/s）打穿 Defender 实时扫描
 #: 吞吐，失败率 50%；而整批护栏要等 932 个跑完才判，等于白烧数小时算力。
@@ -620,13 +608,8 @@ def run_neutralization(ds: Path, out_subdir: str, *,
     from data.atomic_io import sweep_stale_tmp
 
     reg = pd.read_csv(ds / "registry.csv")
-    names = (only if only else
-             reg.loc[reg["name"].isin(reg["name"]), "name"].tolist())
-    if not only:
-        # drop_duplicates：registry 偶发重复名会让 .get 返回 Series
-        cov_ok = (reg.drop_duplicates(subset="name", keep="last")
-                  .set_index("name")["coverage"])
-        names = [n for n in names if float(cov_ok.get(n, 0)) >= MIN_NEU_COVERAGE]
+    names = (only if only else reg["name"].tolist())
+    names = list(dict.fromkeys(names))
     out_dir = ds / out_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
     _n_tmp = sweep_stale_tmp(out_dir)

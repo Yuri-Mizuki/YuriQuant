@@ -21,28 +21,39 @@
   [择时与事件探针](docs/digests/择时与事件探针_汇编_2026-11-29.md) ·
   [研报复现与数据治理](docs/digests/研报复现与数据治理_汇编_2026-11-29.md)。
 
-## 一、目录地图（按功能分区）
+## 一、目录地图（按功能分区，2026-12-03 整理）
 
-### 1.1 生产运行（每日/每日计划任务在用）
+> 2026-12-03 清理与结构收口：释放 1.03 GB 废弃大产物（删 `dw_highfreq/panels/` 留 CSV、`report_replica/` 只留 `README.md`、清 `alla_rolling_ortho920fundind_h40/`、`portfolio_phase2/`、`tabfm_rolling/` 与旧 HTML 静态页）；98 个零代码引用的历史实验目录统一归档至 `archive/`，顶层从 140 目录收敛至 39 个。
 
-> 🔧 改名规则（2026-11-28 起）：生产目录**不随手改名**，但确需更名（拼法统一等治理）
-> 时可以改——必须一次批完成：目录 mv + 全部代码/登记表引用同步 + 本表登记。
-> 已执行：`yq_core → yqcore`（2026-11-28，拼法统一到 yqcore 连写）。
+### 1.1 生产运行与前端控制台（8 个）
 
 | 目录 | 内容 | 产出脚本 |
 |---|---|---|
-| `alla_daily_defv/` | 全A每日选股排名、候选、解释（**现行**，Windows 计划任务 `YuriQuant AllaDailyRank --preset dingban`，2026-10-08 起） | `scripts/pipelines/alla_daily_rank.py` |
-| `alla_daily_solo/` | `yqcore-solo` 的**手工出榜**产物（`--preset legacy --horizons 1,5,10,20 --horizon-weights 2,1,1,2 --out-tag _solo`）；不在计划任务里，按需跑 | `scripts/pipelines/alla_daily_rank.py` + `scripts/live/solo_live.py` |
-| `alla_daily/` | ⚠️ legacy 口径产物（旧 h1+h5 ortho），停于 2026-09-22；仅历史追溯 | `scripts/pipelines/alla_daily_rank.py --preset legacy` |
-| `alla_rolling/` | 全A滚动实验**主数据枢纽**（zscore 臂）：`_base/` 喂因子构建器、`pred/` 喂归因、`selection/` 喂生产日排名，8+ 组件读取 | `scripts/pipelines/rolling_grid_alla.py`（默认臂）+ `rolling_grid_report.py` + `jq_style_report.py` |
-| `alla_rolling_ortho/` | 正交化口径臂——**全A管线默认**（TODO_ARCHIVE 册Ⅰ 附录：全正交 +1.6pp/年 > 不正交），ens_h1h5 集成年化 +13.3% | `scripts/pipelines/rolling_grid_alla.py --preproc ortho` |
-| `alla_attribution/` | 主策略 α/β 分解 + Brinson 归因（结论录于 TODO_ARCHIVE 册Ⅰ §一） | `scripts/pipelines/alla_excess_attribution.py` |
-| `model_portfolio/` | 固化组合交付物（`pipeline=alla_ortho`；legacy 对照，非现行生产） | 脚本已删，2026-11-19（产物保留） |
-| `monitoring/` | 监控台账 + 报告。两条现役线：① `factor_health_report.html` + `snapshots.csv` + `alerts.csv` = 定版库因子/模型健康度巡检（2026-11-18 重建，绑 `all_a_2018_2026`）；② `production_ic_daily.csv` = 生产口径每日 IC 台账。HS300 旧链 2026-09-21 退休，证据 `legacy_monitor_*_20260921.log` | `scripts/reporting/monitor_factor_health.py` + `scripts/reporting/monitor_production_ic.py` |
-| `models/` | 模型注册台账（旧监控链读取；现役链不依赖） | 脚本已删，2026-11-19（台账只读） |
-| `textmining/` | 文本因子管线（**活跃开发中**，结构见其自带 README） | `scripts/textmining/*` |
-| `alla_rolling_ortho920fundind/` | 定版 `dingban_fundind` 的滚动产物；`selection/` 供每日出榜（`--preset dingban`）读取，**勿动** | `scripts/pipelines/rolling_grid_alla.py --preproc ortho_fundind` |
-| `alla_rolling_ab_f50/` | f50 特征预算 A/B 臂——**出榜 panel 模式 pred 真源**（`caliber.SIGNALS` 四周期 gbdt + `--preset dingban` 面板模式读取，2026-11-25 起），**勿动** | `scripts/pipelines/rolling_grid_alla.py` |
+| `site/` | 统一 React 控制台数据层（`data/*.json`，由 `web/` 渲染） | `scripts/reporting/export_site_data.py` |
+| `yqcore/` | YQ 核心三档回测净值/回撤/年度表与 K8 纸面持仓（`live/`） | `scripts/reporting/yqcore_report.py` + `scripts/live/solo_live.py` |
+| `alla_daily_defv/` | 全A定版每日选股榜单（`ranking_*.csv`） | `scripts/pipelines/alla_daily_rank.py --preset dingban` |
+| `etf_champ/` | ETF 轮动 `monthly` 生产信号板与纸面持仓 | `scripts/portfolio/etf_champ_signals.py` + `scripts/live/etf_live.py` |
+| `inc_pure_live/`, `inc_pure_live_h10/` | 董监高主动增持事件策略实盘台账与状态 | `scripts/live/inc_pure_live.py` |
+| `monitoring/` | 生产实盘 IC/风格台账（`production_ic_daily.csv` + 种子）与因子健康巡检（`factor_health.json`） | `scripts/reporting/monitor_production_ic.py` + `monitor_factor_health.py` |
+| `factor_board/` | 因子看板缓存（1,114 个因子 JSON/Parquet，控制台与监控直读） | `scripts/factors/factor_board_data.py` |
+
+### 1.2 模型预测基座与数据底座（5 个，勿动）
+
+| 目录 | 内容 | 依赖方 |
+|---|---|---|
+| `alla_rolling/` | 全A主数据枢纽 `_base/`（复权价、VWAP、五风格协变量、可交易掩码） | `research/alla_common.py`、`evaluation/caliber.py`、`monitoring/` 等 12 处 |
+| `alla_rolling_ortho920fundind/` | 现行 `dingban` OOS 预测基座与 `selection/` | `caliber.py`、`build_monitor_seed.py`、`baselines.yaml` |
+| `alla_rolling_ab_f50/` | 现行 `yqcore` 三档 `f50` 特征预算预测真源 | `caliber.py`、`style_attribution.py`、`baselines.yaml` |
+| `alla_rolling_ortho/`, `alla_rolling_ortho920tl/` | 旧版 882 ortho 与 tl 对照基线 | `caliber.py`、`settings.yaml` |
+
+### 1.3 近期活跃研究与工具（6 + 19 个）
+
+- **活跃研究（6 个）**：`alla_rolling_p1_base/`、`alla_rolling_p1_clean/`、`alla_rolling_p1_clean_e2_tl/`、`alla_rolling_p1_clean_notl/`（P1 对照实验）、`tabfm_2023_2026/`（TabPFN/Causilo vs GBDT 对照）、`textmining/`（研报 FinBERT 情感打分）。
+- **引用证据与治理目录（19 个）**：`docs/`（结论汇编与研读笔记）、`alphapool_ppo/`、`batch_920_consolidated/`、`breadth_alpha/`、`caliber/`、`cheap_lever_scan/`、`etf_pool/`、`factor_dict_probe/`、`focus_signal_compare/`、`frontier_audit_920_reval/`、`industry_rotation/`、`library_governance/`、`llm_mcts_phase0/`、`panel_leak_audit/`、`rebuild_impact_920/`、`signal_ensemble/`、`signal_ic_compare/`、`style_exposure/`、`topping_risk/`。
+
+### 1.4 历史归档区（`archive/`）
+
+- `archive/`：收纳 98 个已收口、零代码引用的历史实验目录（含保留汇总 CSV 的 `archive/dw_highfreq/` 与保留 `README.md` 的 `archive/report_replica/`），供追溯查阅。
 
 ### 结论速查：每个目录一行（判定见末列）
 
@@ -61,7 +72,7 @@
 | `etf_champ` | 长线 `monthly`（原「磐石」）信号板运行产物（口径见 `etf_contest5` §五、§十四） | 采纳 |
 | `etf_coverage` | 行业轮动→ETF 可投性时点化覆盖率表（ρ 初筛 + TE 判据） | 工具保留 |
 | `f50-fundfresh-cf` | 东吴端到端基本面报告迁移：快报/预告字段级覆盖(fe_) + 现金流明细(cf_) 特征对 f50 臂的增量 | 判负 | 2026-11-28 |
-| `factor_dashboard` | 聚宽式全A因子看板（ICIR/NW-t/月度 IC 现场算），全A库无分层业绩 | 工具保留 |
+| `factor_dashboard` | 旧版因子看板（已被 `factor_board` 替代，脚本已删） | 归档 |
 | `factor_board` | 因子看板 v2：真回测补分层组合业绩，13 逻辑族展示口径，**不构成改进结论** | 工具保留 |
 | `factor_dict_probe` | 飞书因子字典 5 候选：4 个实为同一低波因子，只留 `fd_tcc` + `fd_ent30` | 归档 |
 | `factor_ev_rd` | EV 分母组合层有效（+3.63pp）、研发强度 `rd_to_cap` 最强；研发加回不合格 | 采纳 |
@@ -79,14 +90,14 @@
 | `futures_basis_probe` | 股指期货基差方向预测判负（纯择时线第八篇） | 判负 |
 | `gap_fade_probe_2026-11-24` | 「高开要跑」验证为真；「主力兑现/埋伏」叙事证伪。§四（11-25 补）市场级：**宽定义「缩量低开低走」不显著**，只有深跌 ≤−2.5% 有效且修复在次日日内非隔夜 | 归档 |
 | `hf_vol_timing_probe` | 华福放量/缩量择时：口径复现成立、风控叠加判负；`vr` 成线内最强候选腿 | 归档 |
-| `industry_rotation` | 原 `sue_low` alpha 来自前视 bug，结论已推翻 | 判负 |
+| `industry_rotation` | 原 `sue_low` alpha 来自前视 bug，修复后转负（−0.35pp/2018 窗），行业选因子线收口（脚本已删） | 判负 |
 | `legs_combo_probe` | 三腿兑现与组合：同资产主门不过，`vr` 取代 `us_ret1` 成最强腿 | 判负 |
 | `limitup_halfway` | 半路（盘中+5%）：事件研究 +0.96% 是虚高，组合口径为负 | 判负 |
 | `limitup_relay` | 次日接力逐笔 −0.474% / 年化 −71%，9 年全负 | 判负 |
 | `mask_order_audit` | 掩码作用顺序 off-by-one 审计 + 修复 | 事故记录 |
-| `microcap_ref` | 微盘对照臂：策略年化 3/4 可由小盘 beta 解释，模型净增量仅 +5.85pp 且月度中位为负 | 工具保留 |
-| `breadth_alpha` | 广度档真超额：换掉上证基准后 α +7.67%/年（t 3.02、β 0.82），但最可能是低波+价值溢价而非选股能力 | 工具保留 |
-| `k8_buffer_scan` | k8 缓冲带 21 相位复核（翻了旧判负）：x1.0→x8.0 年化 +1.78pp（t 3.61）、换手 −13pp；**已采纳 x5.0**（+1.32pp、t 2.86、16/21 相位胜，2026-11-25 上线）。**副产品：对外 34.54% 是 21 相位最大值，b1.0 可期望值只有 25.64%、b5.0 是 26.96%** | 采纳（已改配置） |
+| `microcap_ref` | 微盘对照臂：策略年化 3/4 可由小盘 beta 解释，模型净增量仅 +5.85pp 且月度中位为负（脚本已删） | 归档 |
+| `breadth_alpha` | 广度档真超额：换掉上证基准后 α +7.67%/年（t 3.02、β 0.82），主因低波+价值溢价（脚本已删） | 归档 |
+| `k8_buffer_scan` | k8 缓冲带 21 相位复核：x5.0 年化 +1.32pp（t 2.86、16/21 胜）**已采纳上线**；21 相位期望值 b5.0=26.96%（脚本已删） | 采纳 |
 | `pool_scope_probe` | 全A信号下沉指数池：同池等权超额大幅衰减 | 工具保留 |
 | `rd_overlay` | `rd_to_cap` 叠加进定版：生产口径复核（27bp + T+1 open + 整手，2026-11-13 起） | 进行中 |
 | `tier_sector_concentration` | 三档形态的行业/个股集中度诊断 | 工具保留 |
@@ -95,7 +106,8 @@
 | `vr_realize_probe` | `vr` 量能腿预注册兑现探针判负 | 判负 |
 | `sector_constraint_tier` | 行业约束档位（7 臂 × 21 相位），已被 `focus_sector` 覆盖 | 归档 |
 | `rebalance_granularity` | solo 档调仓粒度：换手在赚钱，换手预算收口 | 判负 |
-| `report_replica`, `report_replica/industry_direct`, `report_replica/ic_bridge`, `report_replica/p0a` | 七维共振复现：7 类只做出动量 1 类（子目录为行业直训 / IC 经济桥接 / P0a） | 判负（框架保留） |
+| `report_replica`, `report_replica/industry_direct`, `report_replica/ic_bridge`, `report_replica/p0a` | 七维共振复现：7 类只做出动量 1 类；GRU/TCN 单腿周频成本吃尽超额、全链收口（脚本已删） | 判负 |
+| `corr_sector` | 相关性聚类行业面板与申万标签对比诊断，未接入生产策略（脚本已删） | 归档 |
 | `frontier_audit_2026-10-19` | h60 预测力存活但组合层无增量；残差无正交信息 | 判负 |
 | `hp_sensitivity` | 13 配置超参扫描无被漏掉的低垂果实 | 判负 |
 | `impact_cost_probe` | 逐股冲击 vs 固定滑点：1e8 下≈10bp，成本是 AUM 强函数 | 工具保留 |
@@ -156,7 +168,7 @@
 | `e2e_p0_intraday` | 日内 P0 A/B 链路（2026-09-23 五合一） | 工具保留 |
 | `holder_dyn` | 股东动态 9 因子三探针（2026-09-23 二合一） | 工具保留 |
 | `limit_pos` | 涨跌停纸面因子治理（2026-09-23 二合一） | 工具保留 |
-| `portfolio_ppo_phase1` | stage2 Phase 1 hs300 平价验证（ppo/qp/ew/topn 四臂） | 工具保留 |
+| `portfolio_ppo_phase1` | stage2 组合 PPO（hs300/zz1000）平价验证收口，未替代简单 buffer 生产层（脚本已删） | 归档 |
 | `galaxy_l1` | 银河 0608 研报 L1 复现（脚本已删，2026-11-19） | 工具保留 |
 | `fundamental_blend` | 基本面族慢速权重融合对照 | 工具保留 |
 | `stack_blend` | stacking 融合权重实验（脚本已删，2026-11-19） | 工具保留 |

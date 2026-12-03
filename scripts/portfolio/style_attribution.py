@@ -52,10 +52,27 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from evaluation import caliber as cal  # noqa: E402
 from research.barra import STYLE_VARS  # noqa: E402
-from research.style_returns import style_monthly, to_monthly  # noqa: E402
-from scripts.portfolio.breadth_alpha import eqw_monthly  # noqa: E402
+from research.style_returns import month_last, style_monthly, to_monthly  # noqa: E402
 from stats.robust_stats import ols_newey_west  # noqa: E402
+
+
+def eqw_monthly(grid: pd.DatetimeIndex, lo: str = "2019-01-02",
+                hi: str = "2026-09-07") -> tuple[pd.Series, float]:
+    """全A 月频等权 buy-and-hold 的毛收益（对齐 ``grid``）+ 月均单边换手。"""
+    px = pd.read_parquet(cal.BASE_DIR / "close_adj.parquet").loc[lo:hi].ffill()
+    last = px.groupby(px.index.to_period("M")).last()
+    last.index = month_last(px.index).reindex(last.index).to_numpy()
+    last.index = pd.DatetimeIndex(last.index)
+    r = last.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan)
+    bench = r.mean(axis=1)
+    gross = 1.0 + r
+    w_end = gross.div(gross.sum(axis=1), axis=0)
+    n = gross.notna().sum(axis=1)
+    turn = float((w_end.sub(1.0 / n, axis=0).abs().sum(axis=1) / 2.0).mean())
+    del px, last, gross, w_end
+    return bench.reindex(grid), turn
 
 OUT = ROOT / "reports" / "style_attribution"
 NAV_CSV = ROOT / "reports" / "yqcore" / "nav_attrib.csv"

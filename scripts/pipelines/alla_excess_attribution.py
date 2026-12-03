@@ -38,7 +38,7 @@ def run_main_strategy_backtest(frac: float = 0.10):
     from backtest.costs import default_costs
     from backtest.engine import VectorBacktest
     from backtest.metrics import annual_return
-    from research.alla_common import load_base, load_same_day_mask
+    from research.alla_common import load_base, load_same_day_masks
     from strategy.cross_section import TopFracLongOnly
 
     base = load_base()
@@ -53,9 +53,10 @@ def run_main_strategy_backtest(frac: float = 0.10):
     strat = TopFracLongOnly(frac=frac, weight_mode="equal")
     bt = VectorBacktest(strategy=strat, rebalance_freq="M",
                         initial_capital=1_000_000.0, costs=default_costs())
-    same = load_same_day_mask().reindex(
-        index=oos_days, columns=close.columns).fillna(True)
-    res = bt.run(pred, fwd, executable_mask=same, horizon=1)
+    buy_same, sell_same = load_same_day_masks()
+    buy_oos = buy_same.reindex(index=oos_days, columns=close.columns).fillna(True)
+    sell_oos = sell_same.reindex(index=oos_days, columns=close.columns).fillna(True)
+    res = bt.run(pred, fwd, buyable_mask=buy_oos, sellable_mask=sell_oos, horizon=1)
     dr = res.daily_returns.dropna()
     ann = annual_return(dr)
     log.info("回测复跑完成：%d 日（%s ~ %s），年化 %.2f%%",

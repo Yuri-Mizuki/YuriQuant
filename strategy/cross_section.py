@@ -406,8 +406,8 @@ class BufferedTopFracLongOnly(Strategy):
     - 现有持仓：排名仍在前 frac_exit × n 名以内则保留（[entry, exit) 缓冲带内不换出）；
     - 空缺名额由排名最高的非持仓补足（仅考虑排名在 frac_entry × n 以内的候选）；
     - 截面超量收缩导致保留数 > N 时，按排名裁到 N；
-    - 信号缺失（当日截面无值）的持仓卖出（无法排名；停牌场景由引擎
-      executable_mask 另行处理）；
+    - 信号缺失（当日截面无值）的持仓卖出（无法排名；停牌场景由引擎的
+      方向掩码 ``sellable_mask`` 冻结，不会强制平仓）；
     - 等权 1/N。
 
     目的：TopFracLongOnly 每期按分数硬切 TopN，截止线附近的排名噪声直接变成

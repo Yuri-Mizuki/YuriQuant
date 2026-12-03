@@ -67,7 +67,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.common.cli_common import setup_logging  # noqa: E402
-from scripts.common.power import keep_system_awake  # noqa: E402
 
 log = setup_logging("fetch_altdata")
 
@@ -364,24 +363,19 @@ def main() -> None:
     if args.log_file:
         attach_file_log(args.log_file)
 
-    # 傍晚本机会进 S0 现代待机（2026-10-10 事故根因：任务被挂起/强杀）——
-    # 🚨 2026-10-29 实证：本机只有 S0 连接待机，SetThreadExecutionState 压不住，
-    # 下面这条请求仅"已提交"，不代表待机被阻止（见 scripts/common/power.py 头部）。
-    with keep_system_awake() as _awake:
-        log.info("防待机：唤醒请求已提交=%s（S0 连接待机下无效，别当保险）", _awake)
-        if args.loop:
-            log.info("常驻模式：每 %d 秒跑一次 tables=%s（Ctrl-C 退出）",
-                     args.loop, args.tables)
-            while True:
-                res = run_once(args)
-                print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
-                time.sleep(args.loop)
-            return 0
-        res = run_once(args)
-        print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
-        #: 失败表置非零退出码（2026-11-29）：doctor 读任务结果码，恒 0 会让
-        #: 「表静默缺失」永远体检不出来。逐表已落 error 明细与重试记录。
-        return int(res.get("n_failed", 0) > 0)
+    if args.loop:
+        log.info("常驻模式：每 %d 秒跑一次 tables=%s（Ctrl-C 退出）",
+                 args.loop, args.tables)
+        while True:
+            res = run_once(args)
+            print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+            time.sleep(args.loop)
+        return 0
+    res = run_once(args)
+    print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
+    #: 失败表置非零退出码（2026-11-29）：doctor 读任务结果码，恒 0 会让
+    #: 「表静默缺失」永远体检不出来。逐表已落 error 明细与重试记录。
+    return int(res.get("n_failed", 0) > 0)
 
 
 if __name__ == "__main__":

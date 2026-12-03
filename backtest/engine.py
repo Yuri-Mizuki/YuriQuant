@@ -34,54 +34,77 @@ from backtest.metrics import calc_all_metrics, calc_short_metrics, format_metric
 from config import Config
 from strategy.base import Strategy
 
-#: 真实空头腿的判定阈值（相对多头 gross 的比例）。低于它视为求解器数值尘埃。
-#: 取值依据（2026-10-13 实测 180 个调仓日 × min_var/mvo）：尘埃的
-#: ``short_gross/long_gross`` 上界 **2.1e-4**（p99 1.2e-4、中位 4.2e-8），而任何
-#: 有经济意义的空头腿 ≥1e-2 ⇒ 取 1e-3（约 5× 余量）。
-_SHORT_LEG_TOL = 1e-3
 
-
-def _apply_executable_mask(
-    weights: np.ndarray,
-    executable: np.ndarray,
+def _apply_tradability_constraints(
+    target: np.ndarray,
+    current: np.ndarray,
+    buyable: np.ndarray | None,
+    sellable: np.ndarray | None,
 ) -> np.ndarray:
-    """将不可执行标的权重置零，并按多空组独立重新归一化。
+    """把"想调到的目标权重"约束成"真正能调到的权重"（2026-11-30 口径修复）。
 
-    多头（weights > 0）和空头（weights < 0）各自独立归一化，
-    保持原有资金在多空两端的分配比例。
+    旧实现（不可交易 ⇒ 目标权重清零 + 多头重新归一化）会把掩码污染成**强制平仓**：
+    当天涨停（买不进但卖得出）的持仓被卖掉、跌停/停牌（卖不出）的持仓被虚构成交，
+    释放出的权重再摊给其它票，制造额外换手与超配。本函数改为**单边转移约束**：
 
-    🚨 **空头腿判定阈值（2026-10-13 回归修复）**：QP 求解器（OSQP）对
-    long-only 问题会吐出**数值尘埃负值**（实测 ``min`` 达 −4.6e-6、上百个负分量，
-    见 ``reports/cost_penalty_probe/``）。旧实现在「有任何负值」时就对空头腿做
-    ``/= abs(sum)`` 归一化 ⇒ **把 −1e-9 的尘埃放大成全仓空头**，组合 gross 被强制
-    撑成 2.0、换手突破 long-only 的 1.0 上界、回测净值失真。等权/多头策略权重
-    无负值故从不触发，该 bug 只在 QP 组合上暴露。
+    - 买不进（``buyable=False``）：目标不得超过当前权重 —— 新票落空仓（现金），
+      已持有票不动；
+    - 卖不出（``sellable=False``）：目标不得低于当前权重 —— 旧票继续持有，
+      该腿既不计换手也不计成本；
+    - **不做重新归一化**：买不进留下的钱就是现金，卖不出留下的仓位就是暂时超配。
 
-    修法：仅当**空头 gross 相对多头 gross 有意义**（> ``_SHORT_LEG_TOL``）时才
-    认为是真空头腿；否则把尘埃清零、只归一多头。对**真实多空组合**
-    （空头 gross 与多头同量级）行为**逐位不变**（判据 ``max|Δ| = 0``）。
+    若冻结的持仓使总敞口高于目标敞口（卖不出导致），只按比例缩减**允许减仓**的
+    那部分，把总敞口压回目标值（1 倍资金约束）：多头减仓需 ``sellable``、
+    空头减仓（回补）需 ``buyable``；冻结部分原样保留。
+
+    方向定义（多空通用）：
+
+    - ``target > current``（加多 / 回补空头）→ 需要 ``buyable``；
+    - ``target < current``（减多 / 加空）→ 需要 ``sellable``。
+
+    无掩码或全部可交易时逐位等于传入目标（零回归）。
+
+    Args:
+        target: 策略给出的目标权重（含正负）。
+        current: 当前持仓权重（引擎的常数混合口径下即上一期目标）。
+        buyable: 布尔数组，True=允许买入方向；None=不限制。
+        sellable: 布尔数组，True=允许卖出方向；None=不限制。
     """
-    weights = weights.copy()
-    weights[~executable] = 0.0
+    tgt = np.asarray(target, dtype=np.float64)
+    cur = np.asarray(current, dtype=np.float64)
+    w = tgt.copy()
 
-    long_mask = weights > 0
-    short_mask = weights < 0
-    long_gross = float(weights[long_mask].sum()) if long_mask.any() else 0.0
-    short_gross = float(-weights[short_mask].sum()) if short_mask.any() else 0.0
+    if buyable is not None:
+        can_buy = np.asarray(buyable, dtype=bool)
+        w = np.where(~can_buy & (w > cur), cur, w)
+    if sellable is not None:
+        can_sell = np.asarray(sellable, dtype=bool)
+        w = np.where(~can_sell & (w < cur), cur, w)
 
-    # 数值尘埃：空头腿规模相对多头可忽略 ⇒ 清零，不参与归一化
-    if short_mask.any() and short_gross <= _SHORT_LEG_TOL * max(long_gross, 1e-12):
-        weights[short_mask] = 0.0
-        short_mask = np.zeros_like(short_mask)
-        short_gross = 0.0
+    gross_target = float(np.abs(tgt).sum())
+    gross_now = float(np.abs(w).sum())
+    if gross_now <= gross_target + 1e-12:
+        return w
 
-    if long_mask.any() and long_gross > 0:
-        weights[long_mask] /= long_gross
+    # 卖不出使总敞口高于目标：只能缩减可减仓的部分，冻结部分保持原样
+    can_reduce = np.zeros(w.shape, dtype=bool)
+    if sellable is not None:
+        can_reduce |= (w > 0) & np.asarray(sellable, dtype=bool)
+    else:
+        can_reduce |= w > 0
+    if buyable is not None:
+        can_reduce |= (w < 0) & np.asarray(buyable, dtype=bool)
+    else:
+        can_reduce |= w < 0
 
-    if short_mask.any() and short_gross > 0:
-        weights[short_mask] /= short_gross
-
-    return weights
+    reducible_gross = float(np.abs(w[can_reduce]).sum())
+    if reducible_gross <= 0:
+        return w
+    frozen_gross = float(np.abs(w[~can_reduce]).sum())
+    scale = max(0.0, (gross_target - frozen_gross) / reducible_gross)
+    if scale < 1.0:
+        w[can_reduce] *= scale
+    return w
 
 
 def _apply_lot_rounding(
@@ -89,6 +112,7 @@ def _apply_lot_rounding(
     prices: np.ndarray,
     capital: float,
     lot_size: int,
+    current: np.ndarray | None = None,
 ) -> np.ndarray:
     """整手约束（P1，2026-10-13）：把目标权重按「整手股数」取整后回写为可达权重。
 
@@ -98,15 +122,19 @@ def _apply_lot_rounding(
 
     Args:
         weights: 目标权重（含正负）。
-        prices: 逐股未复权价格；缺失/非正 → 该股视作无法建仓，权重归零。
+        prices: 逐股未复权价格；缺失/非正 → 无法下单，保持当前仓位。
         capital: 组合总资金（元）。
         lot_size: 最小交易单位（100）。
+        current: 当前持仓权重；缺省视为空仓（价格缺失的标的归零）。
     """
     weights = weights.copy()
     prices = np.asarray(prices, dtype=float).reshape(-1)
     valid = np.isfinite(prices) & (prices > 0)
-    # 价格缺失但有权重的个股 → 无法建仓，归零
-    weights[(~valid) & (weights != 0)] = 0.0
+    # 价格缺失 → 无法下单，保持原仓（不能把"取不到价"写成强制平仓）
+    if current is not None:
+        weights[~valid] = np.asarray(current, dtype=float)[~valid]
+    else:
+        weights[(~valid) & (weights != 0)] = 0.0
     held = valid & (weights != 0)
     if not held.any() or lot_size <= 0:
         return weights
@@ -214,7 +242,8 @@ class VectorBacktest:
         self,
         factor_panel: pd.DataFrame,
         returns_panel: pd.DataFrame,
-        executable_mask: pd.DataFrame | None = None,
+        buyable_mask: pd.DataFrame | None = None,
+        sellable_mask: pd.DataFrame | None = None,
         horizon: int = 1,
         rebalance_days: set | None = None,
         check_convention: bool = True,
@@ -240,8 +269,16 @@ class VectorBacktest:
                             与指数基准对齐算 IR/beta 时会有一天错位。用此口径须传
                             ``check_convention=False`` 显式确认，且不要与基准对齐
                             算相对指标。
-            executable_mask: DataFrame(index=date, columns=code), dtype=bool，
-                            True 表示当日该股票可交易。为 None 时不做过滤。
+            buyable_mask: DataFrame(index=date, columns=code), dtype=bool，
+                            第 i 行 True=该股在**当日（成交日）**可以买入/加仓。
+                            为 None 时不做买入方向限制。买不进的标的：
+                            已持有则不动，未持有则不建仓（仓位落现金）。
+            sellable_mask: DataFrame(index=date, columns=code), dtype=bool，
+                            第 i 行 True=该股在**当日（成交日）**可以卖出/减仓。
+                            为 None 时不做卖出方向限制。卖不出的标的保持当前
+                            仓位（不计换手/成本），不会被掩码写成目标权重 0。
+                            两张掩码应取``rebalance_days``当日的状态
+                            （``data.tradability.build_tradable_masks(execution_lag=0)``）。
             horizon: 信号前瞻天数。>1 时启用「horizon 对齐结算」——收益面板必须传
                      forward 段累计（``close.pct_change(h).shift(-h)``，第 i 行 =
                      i→i+h），每次调仓赚取 factor[t] 对应的段收益，区间内按几何
@@ -305,11 +342,15 @@ class VectorBacktest:
         n_days = len(dates)
         n_codes = len(codes)
 
-        # 对齐 executable_mask
-        if executable_mask is not None:
-            executable_mask = executable_mask.reindex(
-                index=common_dates, columns=common_codes
-            ).fillna(True)
+        # 对齐方向掩码（缺省 None = 不限制；缺失格补 True，保守视为可交易）
+        def _align_mask(m: pd.DataFrame | None) -> np.ndarray | None:
+            if m is None:
+                return None
+            return m.reindex(index=common_dates, columns=common_codes).fillna(
+                True).to_numpy(dtype=bool)
+
+        buyable_values = _align_mask(buyable_mask)
+        sellable_values = _align_mask(sellable_mask)
 
         # ---- 逐股冲击成本面板（P0-1）：adv 成交额 + vol 波动率，对齐同索引同列 ----
         adv_values = None
@@ -419,27 +460,39 @@ class VectorBacktest:
             # 1b) 调仓（h=1 在结算之后；h>1 在区间结算之前，保证段收益用新权重）
             if dates[i] in rebalance_days and i < n_days - 1:
                 factor_vals = fp.iloc[i].dropna()
+                buy_row = buyable_values[i] if buyable_values is not None else None
+                sell_row = sellable_values[i] if sellable_values is not None else None
+                if buy_row is not None and len(factor_vals) > 0:
+                    # 选股全集 = 当日可买 ∪ 当前已持有：买不进的票不建新仓
+                    # （避免把仓位浪费在买不进的票上），但**已持有的票不因掩码
+                    # 被踢出组合**（那等于强制平仓）。
+                    pos = codes.get_indexer(factor_vals.index)
+                    keep = buy_row[pos] | (current_weights[pos] != 0)
+                    if keep.any():
+                        factor_vals = factor_vals[keep]
                 if len(factor_vals) > 0:
                     new_weights = self.strategy.get_weights_at(dates[i], factor_vals)
                     new_arr = new_weights.reindex(codes).fillna(0.0).values.astype(np.float64)
-                    if executable_mask is not None:
-                        new_arr = _apply_executable_mask(
-                            new_arr, executable_mask.iloc[i].values.astype(bool)
-                        )
                     if self.deleverage:
                         long_exp = max(0.0, new_arr[new_arr > 0].sum())
                         short_exp = np.abs(new_arr[new_arr < 0]).sum()
                         mu = self.short_costs.margin_usage(long_exp, short_exp)
                         if mu > 1.0:
                             new_arr = new_arr / mu
-                    # 整手约束（P1）：在掩码/降杠杆之后、算换手之前取整，
-                    # 使换手与成本反映真正可下单的权重。
-                    if price_values is not None:
-                        new_arr = _apply_lot_rounding(
-                            new_arr, price_values[i], capital, int(lot_size)
-                        )
                 else:
                     new_arr = np.zeros(n_codes, dtype=np.float64)
+
+                # 方向可交易约束：不可买→不许加仓、不可卖→不许减仓（不归一化）
+                new_arr = _apply_tradability_constraints(
+                    new_arr, current_weights, buy_row, sell_row)
+
+                # 整手约束（P1）：在掩码/降杠杆之后、算换手之前取整，
+                # 使换手与成本反映真正可下单的权重；取不到价的持仓保持原仓。
+                if price_values is not None:
+                    new_arr = _apply_lot_rounding(
+                        new_arr, price_values[i], capital, int(lot_size),
+                        current=current_weights,
+                    )
 
                 turnover = np.abs(new_arr - current_weights).sum() / 2
                 turnover_arr[i] = turnover

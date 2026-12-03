@@ -19,13 +19,47 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-from backtest import calendar as CAL  # noqa: E402
-from config.log import setup_logging  # noqa: E402
-from data.atomic_io import write_parquet_atomic  # noqa: E402
+from backtest import calendar as CAL
+from config.log import setup_logging
+from data.atomic_io import write_parquet_atomic
 
 log = setup_logging("signal_ensemble")
+
+
+def build_signal_panel(
+    pred_dir: Path | str,
+    variant: str = "h1020",
+    base: dict | None = None,
+    exclude_slow: set[str] | None = None,
+) -> tuple[pd.DataFrame, dict]:
+    """构造定版/多周期融合信号面板（未 shift，收盘可得口径）。
+
+    variant:
+        - ``h1h5``: gbdt h1 + h5 等权秩平均
+        - ``h1020``: gbdt h1 + h5 + h10 + h20 等权秩平均
+        - ``defv``: 0.5·rank(h1020) + 0.5·rank(slow)（定版 h1020⊕s0.5）
+    """
+    from evaluation.horizon_mix import load
+    from research import alla_common as AC
+
+    pred_dir = Path(pred_dir)
+    h1, h5 = load(pred_dir, "gbdt__h1"), load(pred_dir, "gbdt__h5")
+    if variant == "h1h5":
+        sig = AC.rank_average([h1, h5])
+    else:
+        h10, h20 = load(pred_dir, "gbdt__h10"), load(pred_dir, "gbdt__h20")
+        sig = AC.rank_average([h1, h5, h10, h20])
+
+    base_data = base if base is not None else AC.load_base()
+    if variant == "defv":
+        from evaluation.fundamental_blend import build_slow_panel
+
+        slow, _slow_max, _w = build_slow_panel(
+            base_data, sig.index, 24, 2, 0.5, 12,
+            exclude_family=exclude_slow or None, log=print)
+        sig = 0.5 * sig.rank(axis=1, pct=True) + 0.5 * slow.rank(axis=1, pct=True)
+        log.info("定版变体：h1020⊕s0.5 构造完成（slow 面板 %d 日）", slow.shape[0])
+    return sig, base_data
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -48,12 +82,12 @@ def main(argv: list[str] | None = None) -> None:
                          "否则 caliber 读到的是旧数据态的定版信号")
     ap.add_argument("--sig-only", action="store_true",
                     help="只构造并落盘信号，不跑回测（省掉两个臂的等待）")
+    ap.add_argument("--exclude-slow", default="",
+                    help="defv 慢信号剔除因子列表（逗号分隔，如 ln_mktcap,float_ratio）")
     args = ap.parse_args(argv)
 
     from backtest.costs import default_costs
     from backtest.engine import VectorBacktest, build_execution_split
-    from data.tradability import apply_execution_mask
-    from evaluation.horizon_mix import load
     from research import alla_common as AC
     from strategy.cross_section import BufferedTopFracLongOnly, TopFracLongOnly
 
@@ -61,25 +95,9 @@ def main(argv: list[str] | None = None) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
 
-    h1, h5 = load(pred_dir, "gbdt__h1"), load(pred_dir, "gbdt__h5")
-    if args.variant == "h1h5":
-        # ens_h1h5 同口径（rolling_grid_alla stage_ensemble L1500）：gbdt h1+h5
-        # 等权秩平均。单模型 A/B 臂（--models gbdt --horizons 1,5）没有
-        # ridge/ranker，走不了 --stage ensemble ⇒ 在此复刻同一构造。
-        sig = AC.rank_average([h1, h5])
-    else:
-        h10, h20 = load(pred_dir, "gbdt__h10"), load(pred_dir, "gbdt__h20")
-        sig = AC.rank_average([h1, h5, h10, h20])
-
-    base = AC.load_base()
-    if args.variant == "defv":
-        # 定版 h1020⊕s0.5：0.5·rank(h1020) + 0.5·rank(slow)（fundamental_blend 同口径：
-        # trailing 24 月 ICIR、embargo 2 月末、min_cov 0.5、min_months 12）
-        from evaluation.fundamental_blend import build_slow_panel
-        slow, _slow_max, _w = build_slow_panel(
-            base, sig.index, 24, 2, 0.5, 12, log=print)
-        sig = 0.5 * sig.rank(axis=1, pct=True) + 0.5 * slow.rank(axis=1, pct=True)
-        log.info("定版变体：h1020⊕s0.5 构造完成（slow 面板 %d 日）", slow.shape[0])
+    excl_slow = {n.strip() for n in args.exclude_slow.split(",") if n.strip()}
+    sig, base = build_signal_panel(pred_dir, variant=args.variant,
+                                   exclude_slow=excl_slow or None)
 
     if args.save_sig:
         # 落盘的是**未 shift 的信号**（date × code，收日收盘可得）——与 caliber
@@ -94,12 +112,13 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     close = base["close"]
-    mask = base["mask"].astype(bool)
     costs = default_costs()
     fwd = close.pct_change(fill_method=None).reindex(close.index)
     oos_days = sig.index
     fwd = fwd.loc[oos_days]
-    mask_oos = mask.reindex(index=oos_days, columns=close.columns).fillna(True)
+    buy_same, sell_same = AC.load_same_day_masks()
+    buy_oos = buy_same.reindex(index=oos_days, columns=close.columns).fillna(True)
+    sell_oos = sell_same.reindex(index=oos_days, columns=close.columns).fillna(True)
     bench_idx = base["bench_index"].reindex(oos_days).fillna(0.0)
     bench_eqw = base["bench_eqw"].reindex(oos_days).fillna(0.0)
 
@@ -127,15 +146,13 @@ def main(argv: list[str] | None = None) -> None:
         bt = VectorBacktest(strategy=make_strat(), rebalance_freq=args.freq,
                             initial_capital=1_000_000.0, costs=costs)
         if exec_split is not None:
-            # mask[T] 已含「信号日 T + 执行日 T+1」两天状态 ⇒ 先掩码再位移。
-            res = bt.run(apply_execution_mask(sig_in, mask_oos), fwd, horizon=1,
+            # 信号只 shift(1)；可交易性交给引擎按方向掩码单边约束
+            res = bt.run(sig_in.shift(1), fwd, horizon=1,
+                         buyable_mask=buy_oos, sellable_mask=sell_oos,
                          rebalance_days=rb_exec, execution_split=exec_split)
         else:
-            # T 日收盘成交 ⇒ 用**同日**掩码（mask[T] 只判 T 日）；用 T+1 口径的
-            # ``mask_oos`` 会拿未来状态剔股。
-            same_day = AC.load_same_day_mask().reindex(
-                index=oos_days, columns=close.columns).fillna(True)
-            res = bt.run(sig_in, fwd, executable_mask=same_day, horizon=1,
+            res = bt.run(sig_in, fwd, horizon=1,
+                         buyable_mask=buy_oos, sellable_mask=sell_oos,
                          rebalance_days=None)
         m = AC.res_metrics(res.daily_returns, bench_idx, res.turnover_series)
         rows.append({"variant": name, "annual": m["annual"],

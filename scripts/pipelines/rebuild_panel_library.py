@@ -64,7 +64,6 @@ from research.alla_common import (  # noqa: E402
     layer_panel_file,
 )
 from scripts.common.cli_common import setup_logging  # noqa: E402
-from scripts.common.power import keep_system_awake  # noqa: E402
 
 log = setup_logging("rebuild_panel_library")
 
@@ -74,10 +73,6 @@ BASE_DIR = ROOT / "reports" / "alla_rolling" / "_base"
 #: ⚠️ 仅作快速体检用；守判另有**全量深检** `_stale_panels`，抽样不可单独当判据。
 _PROBE_NEU = ("bp", "alpha158_MA60", "alpha101_001")
 _PROBE_RAW = ("bp", "alpha158_MA60", "accruals")
-
-#: 中性化 builder 的覆盖率门槛（`build_alla_factor_neutralized::MIN_COVERAGE`）。
-#: 深检必须与它对齐，否则低覆盖因子会被永久误判为"落后"。见 `_in_scope_names`。
-MIN_COVERAGE = 0.3
 
 #: 出榜链窗口（小时，左闭右开）：17:30 出榜 / 18:00 另类 / 19:00 日报。
 #: 重建期间 `panels_neu` 是"半新半旧"的中间态，此时出榜链的慢信号会读到混合面板
@@ -94,27 +89,8 @@ def _ds_root() -> Path:
     return Path(str(Config.get()["factor_library"]["root"])) / DATASET
 
 
-def _index_dates(path: Path):
-    """读 parquet 的索引日期（只读索引，不加载数据）。
-
-    注意 ``daily_all_a.parquet`` 等原始表是 ``MultiIndex(date, code)`` ——
-    直接 ``.max()`` 会返回 tuple、被 ``str()`` 成 ``"(Timestamp(...)"`` 这种
-    无法参与日期比较的字符串（会静默把"数据已到位"误判为不足），故统一取 level 0。
-    """
-    idx = pd.read_parquet(path, columns=[]).index
-    if isinstance(idx, pd.MultiIndex):
-        idx = idx.get_level_values(0)
-    return pd.DatetimeIndex(idx)
-
-
-def parquet_last_date(path: Path) -> str:
-    """单个 parquet 的索引末日（YYYY-MM-DD）。（公开名；跨模块引用走这里）"""
-    try:
-        idx = _index_dates(path)
-        return str(idx.max().date()) if len(idx) else "空表"
-    except Exception as exc:  # noqa: BLE001
-        return f"ERR({type(exc).__name__})"
-
+from data.atomic_io import parquet_index_dates as _index_dates
+from data.atomic_io import parquet_last_date
 
 #: 兼容别名（模块内历史调用点沿用；勿在新代码用下划线名跨模块 import）
 _parquet_last_date = parquet_last_date
@@ -186,21 +162,17 @@ def _footer_max(path: Path) -> str | None:
 
 
 def _in_scope_names() -> set[str]:
-    """中性化 builder 的处理范围 = `registry.csv` 里 coverage ≥ `MIN_COVERAGE` 的因子（去重）。
+    """中性化 builder 的处理范围 = `registry.csv` 里**全部**唯一因子名。
 
-    `_stale_panels` **必须**用同一口径，否则会把 builder **按设计跳过**的低覆盖因子
-    永久判成"落后" ⇒ 守卫每天触发数小时全量重建。2026-10-16 实测：`panels_neu` 全量
-    重建后仍有 18 个"落后"，全部是 coverage < 0.3 的（`alpha101_096` cov≈0.0001、
-    `alpha191_138` cov=0.008、`alt_news_mean_len_20d` cov=0.216 …）—— builder 的
-    `MIN_COVERAGE = 0.3` 明确写着"低于此覆盖率的因子不进入模型候选，跳过中性化省算力"。
+    2026-11-30 起不再按 coverage 过滤：覆盖率混了上市前/退市后/结构性缺失，
+    不是质量门槛。`_stale_panels` 必须与 builder 同口径（存在性口径），否则
+    未生成的因子会被永久判成"落后"或反之被漏检。
     """
     try:
         reg = pd.read_csv(_ds_root() / "registry.csv")
-        cov = reg.drop_duplicates(subset="name", keep="last").set_index("name")["coverage"]
-        return {n for n in dict.fromkeys(reg["name"].astype(str))
-                if float(cov.get(n, 0)) >= MIN_COVERAGE}
+        return {n for n in dict.fromkeys(reg["name"].astype(str))}
     except Exception as exc:  # noqa: BLE001
-        log.warning("读取 registry 失败（%s）⇒ 深检退回全量对比（可能误报低覆盖因子）", exc)
+        log.warning("读取 registry 失败（%s）⇒ 深检退回全量对比", exc)
         return set()
 
 
@@ -532,10 +504,8 @@ def main() -> int:
                  args.from_step - 1, args.from_step, steps[args.from_step - 1][0])
         steps = steps[args.from_step - 1:]
     t0 = time.time()
-    with keep_system_awake() as _awake:
-        log.info("防待机：唤醒请求已提交=%s（S0 连接待机下无效，别当保险）", _awake)
-        rc = _run_steps(steps, dry_run=args.dry_run, log_path=log_path,
-                        start=args.from_step)
+    rc = _run_steps(steps, dry_run=args.dry_run, log_path=log_path,
+                    start=args.from_step)
     log.info("重建%s结束（%.0fs）", "演练" if args.dry_run else "执行", time.time() - t0)
     if rc == 0 and not args.dry_run:
         log.info("完成后的覆盖体检：")

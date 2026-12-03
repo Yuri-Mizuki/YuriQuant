@@ -21,7 +21,7 @@ import pandas as pd
 
 from factor.alpha_base import (  # noqa: F401
     AlphaData, abs_, argmax, argmin, corr, cov, decay_linear, delay, delta,
-    if_else, log_, lt, max_, min_, power, product, rank, scale_wq, sign,
+    ge, gt, if_else, le, log_, lt, max_, min_, power, product, rank, scale_wq, sign,
     stddev, tsmax, tsmin, tsr, w,
 )
 
@@ -54,7 +54,7 @@ def _mean(x, n):
 # ---------------------------------------------------------------------------
 @_a("alpha101_001")
 def _(d: AlphaData):
-    inner = if_else(d.returns < 0, stddev(d.returns, 20), d.close)
+    inner = if_else(lt(d.returns, 0), stddev(d.returns, 20), d.close)
     return rank(argmax(power(inner, 2), 5)) - 0.5
 
 
@@ -86,7 +86,7 @@ def _(d: AlphaData):
 @_a("alpha101_007")
 def _(d: AlphaData):
     return if_else(
-        d.adv(20) < d.volume,
+        lt(d.adv(20), d.volume),
         -1 * tsr(abs_(delta(d.close, 7)), 60) * sign(delta(d.close, 7)),
         -1.0,
     )
@@ -101,13 +101,15 @@ def _(d: AlphaData):
 @_a("alpha101_009")
 def _(d: AlphaData):
     dc = delta(d.close, 1)
-    return if_else(0 < tsmin(dc, 5), dc, if_else(tsmax(dc, 5) < 0, dc, -1 * dc))
+    return if_else(gt(tsmin(dc, 5), 0), dc,
+                   if_else(lt(tsmax(dc, 5), 0), dc, -1 * dc))
 
 
 @_a("alpha101_010")
 def _(d: AlphaData):
     dc = delta(d.close, 1)
-    inner = if_else(0 < tsmin(dc, 4), dc, if_else(tsmax(dc, 4) < 0, dc, -1 * dc))
+    inner = if_else(gt(tsmin(dc, 4), 0), dc,
+                    if_else(lt(tsmax(dc, 4), 0), dc, -1 * dc))
     return rank(inner)
 
 
@@ -182,8 +184,9 @@ def _(d: AlphaData):
 def _(d: AlphaData):
     m8, s8, m2 = _mean(d.close, 8), stddev(d.close, 8), _mean(d.close, 2)
     return if_else(
-        (m8 + s8) < m2, -1.0,
-        if_else(m2 < (m8 - s8), 1.0, if_else(d.volume / d.adv(20) >= 1, 1.0, -1.0)),
+        lt(m8 + s8, m2), -1.0,
+        if_else(lt(m2, m8 - s8), 1.0,
+                if_else(ge(d.volume / d.adv(20), 1), 1.0, -1.0)),
     )
 
 
@@ -194,13 +197,14 @@ def _(d: AlphaData):
 
 @_a("alpha101_023")
 def _(d: AlphaData):
-    return if_else(_mean(d.high, 20) < d.high, -1 * delta(d.high, 2), 0.0)
+    return if_else(lt(_mean(d.high, 20), d.high), -1 * delta(d.high, 2), 0.0)
 
 
 @_a("alpha101_024")
 def _(d: AlphaData):
     cond = delta(_mean(d.close, 100), 100) / delay(d.close, 100)
-    return if_else(cond <= 0.05, -1 * (d.close - tsmin(d.close, 100)), -1 * delta(d.close, 3))
+    return if_else(le(cond, 0.05), -1 * (d.close - tsmin(d.close, 100)),
+                   -1 * delta(d.close, 3))
 
 
 @_a("alpha101_025")
@@ -216,7 +220,7 @@ def _(d: AlphaData):
 @_a("alpha101_027")
 def _(d: AlphaData):
     s = _sum(corr(rank(d.volume), rank(d.vwap), 6), 2) / 2.0
-    return if_else(0.5 < rank(s), -1.0, 1.0)
+    return if_else(gt(rank(s), 0.5), -1.0, 1.0)
 
 
 @_a("alpha101_028")
@@ -347,7 +351,8 @@ def _(d: AlphaData):
 @_a("alpha101_046")
 def _(d: AlphaData):
     x = ((delay(d.close, 20) - delay(d.close, 10)) / 10) - ((delay(d.close, 10) - d.close) / 10)
-    return if_else(0.25 < x, -1.0, if_else(x < 0, 1.0, -1 * (d.close - delay(d.close, 1))))
+    return if_else(gt(x, 0.25), -1.0,
+                   if_else(lt(x, 0), 1.0, -1 * (d.close - delay(d.close, 1))))
 
 
 @_a("alpha101_047")
@@ -370,7 +375,7 @@ def _(d: AlphaData):
 @_a("alpha101_049")
 def _(d: AlphaData):
     x = ((delay(d.close, 20) - delay(d.close, 10)) / 10) - ((delay(d.close, 10) - d.close) / 10)
-    return if_else(x < -0.1, 1.0, -1 * (d.close - delay(d.close, 1)))
+    return if_else(lt(x, -0.1), 1.0, -1 * (d.close - delay(d.close, 1)))
 
 
 @_a("alpha101_050")
@@ -381,7 +386,7 @@ def _(d: AlphaData):
 @_a("alpha101_051")
 def _(d: AlphaData):
     x = ((delay(d.close, 20) - delay(d.close, 10)) / 10) - ((delay(d.close, 10) - d.close) / 10)
-    return if_else(x < -0.05, 1.0, -1 * (d.close - delay(d.close, 1)))
+    return if_else(lt(x, -0.05), 1.0, -1 * (d.close - delay(d.close, 1)))
 
 
 @_a("alpha101_052")

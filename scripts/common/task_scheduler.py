@@ -734,6 +734,37 @@ def _check_etf_tables(latest_day: int | None) -> tuple[list[str], list[str], str
     return problems, notes, f"etf {ok}/3 表 @{target}"
 
 
+@_product_check("daily_close_bundle")
+def _check_daily_close_bundle(latest_day: int | None) -> tuple[list[str], list[str], str]:
+    """统一盘后流水线（``daily_close``）的组合产物水位体检。"""
+    problems: list[str] = []
+    notes: list[str] = []
+    parts: list[str] = []
+
+    p1, n1, s1 = _check_etf_tables(latest_day)
+    p2, n2, s2 = _check_altdata_tables(latest_day)
+    p3, n3, s3 = _check_yqcore_live(latest_day)
+    problems.extend(p1 + p2 + p3)
+    notes.extend(n1 + n2 + n3)
+    parts.extend([s1, s2, s3])
+
+    # 出榜产物新鲜度
+    rank_files = sorted((ROOT / "reports" / "alla_daily_defv").glob("ranking_*.csv"))
+    if not rank_files:
+        problems.append("daily_rank: reports/alla_daily_defv/ 缺少 ranking_*.csv")
+        parts.append("rank 缺失")
+    else:
+        rds = rank_files[-1].stem.replace("ranking_", "")
+        if latest_day is not None and rds.isdigit() and int(rds) < latest_day:
+            problems.append(f"daily_rank: 最新榜单 {rds} < 最近交易日 {latest_day}")
+        parts.append(f"rank @{rds}")
+
+    # 前端控制台 JSON 存在性
+    if not (ROOT / "reports" / "site" / "data" / "overview.json").exists():
+        problems.append("site_data: reports/site/data/overview.json 缺失")
+    return problems, notes, " | ".join(parts)
+
+
 def _norm_path(s: str | None) -> str:
     """路径归一化：斜杠统一 + 去首尾空白/尾分隔符 + 大小写折叠（Windows 不区分）。"""
     t = (s or "").strip().replace("/", "\\").casefold()

@@ -46,7 +46,8 @@ from research.etf_rotation_panels import (
     build_extra_panels,
     level_from_returns,
 )
-from scripts.portfolio.etf_champ_signals import PROFILES, defense_level
+from research.etf_contest_spec import PROFILES
+from research.etf_rotation_panels import defense_level
 from stats.significance import mean_t
 
 BEGIN = 20200101

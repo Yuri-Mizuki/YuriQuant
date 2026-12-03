@@ -140,7 +140,9 @@ def build_pit_panel(
     else:
         cal = pd.to_datetime(pd.Series(cal_list))
 
-    df = report_df[["code", "ann_date", field]].copy()
+    extra_cols = [c for c in ("report_period", "statement_type")
+                  if c in report_df.columns and c != field]
+    df = report_df[["code", "ann_date", field] + extra_cols].copy()
     df["ann_date"] = to_datetime_col(df["ann_date"])
     df = df.dropna(subset=["ann_date", "code"])
     df[field] = pd.to_numeric(df[field], errors="coerce")
@@ -148,8 +150,21 @@ def build_pit_panel(
     if df.empty:
         return pd.DataFrame(index=cal, columns=pd.Index([]))
 
-    # 同一 (code, ann_date) 多条 → 保留 field 最大的（通常对应合并报表）
-    df = df.sort_values(["code", "ann_date", field])
+    # 同一 (code, ann_date) 多条记录时的确定性优先级（keep="last"）：
+    # 1) 最新 report_period（如年报与一季报同日披露时取一季报）；
+    # 2) statement_type 优先合并累计(1) > 合并更正前(5) > 母公司累计(6) > 其余；
+    # 3) 字段值较大者作最终 tie-break（无元数据列时等价旧行为）。
+    sort_cols = ["code", "ann_date"]
+    if "report_period" in df.columns:
+        df["_rp_sort"] = to_datetime_col(df["report_period"])
+        sort_cols.append("_rp_sort")
+    if "statement_type" in df.columns:
+        st_clean = (df["statement_type"].astype(str).str.strip()
+                    .str.replace(r"\.0$", "", regex=True))
+        df["_st_rank"] = st_clean.map({"1": 3, "5": 2, "6": 1}).fillna(0).astype(int)
+        sort_cols.append("_st_rank")
+    sort_cols.append(field)
+    df = df.sort_values(sort_cols, na_position="first")
     df = df.drop_duplicates(subset=["code", "ann_date"], keep="last")
 
     cal_idx = pd.DatetimeIndex(cal).sort_values()
@@ -163,7 +178,12 @@ def build_pit_panel(
         panels.append(pd.Series(s.values, index=cal_idx, name=code))
     if not panels:
         return pd.DataFrame(index=cal_idx)
-    return pd.concat(panels, axis=1)
+    out = pd.concat(panels, axis=1)
+    # 在市掩码：ffill 不得越过退市/上市边界（退市后无行情、无前瞻收益）
+    from data.in_market import in_market_mask
+
+    m = in_market_mask(out.index, out.columns)
+    return out if m is None else out.where(m)
 
 
 def build_pit_panels(

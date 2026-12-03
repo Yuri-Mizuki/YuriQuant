@@ -46,14 +46,39 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from config import Config  # noqa: E402
 from data.atomic_io import (  # noqa: E402
     write_json_atomic,
     write_parquet_atomic,
 )
 from scripts.common.cli_common import setup_logging  # noqa: E402
-from scripts.ingest.fetch_minute_gap import data_root, year_spans  # noqa: E402
 
 log = setup_logging("fetch_minute_all")
+
+
+def data_root() -> Path:
+    return Path(str(Config.cache()["root"]).replace("//", "/"))
+
+
+def year_spans(begin: int, end: int) -> list[tuple[int, int]]:
+    """按自然年切分 [begin, end]，返回 (起, 止) 的 YYYYMMDD 对。"""
+    spans: list[tuple[int, int]] = []
+    for y in range(begin // 10000, end // 10000 + 1):
+        lo = max(begin, y * 10000 + 101)
+        hi = min(end, y * 10000 + 1231)
+        if lo <= hi:
+            spans.append((lo, hi))
+    return spans
+
+
+def _hs300_pit_codes(begin: int, end: int) -> list[str]:
+    """窗口内曾属 HS300 的全部 PIT 成分。"""
+    p = data_root() / "index_constituent_000300_SH.parquet"
+    c = pd.read_parquet(p)
+    in_d = c["in_date"].astype("Int64")
+    out_d = c["out_date"].astype("Int64")
+    m = (in_d <= end) & (out_d.isna() | (out_d >= begin))
+    return sorted(set(c.loc[m, "con_code"]))
 
 #: 实测（HS300 补缺）：长表 19 B/bar、约 13.5k 行/秒。用于计划期估算，不是承诺。
 BYTES_PER_BAR = 19
@@ -89,8 +114,7 @@ def existing_coverage(period: int, pool: str) -> dict:
 def pool_codes(begin: int, end: int, pool: str) -> list[str]:
     """窗口内**曾交易**的代码（来自日线，天然含退市股，比当前成分更 PIT）。"""
     if pool == "hs300":
-        from scripts.ingest.fetch_minute_gap import pit_codes
-        return pit_codes(begin, end)
+        return _hs300_pit_codes(begin, end)
     if pool != "all_a":
         raise SystemExit(f"未知池 {pool}（支持 all_a / hs300，或改用 --codes）")
     p = data_root() / "daily_all_a.parquet"

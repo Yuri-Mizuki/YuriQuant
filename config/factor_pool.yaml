@@ -29,9 +29,9 @@
 #    走这条路，而不是解禁原面板。
 # =============================================================================
 
-version: 1
-updated: "2026-11-05"
-evidence: reports/structural_fake_panels/
+version: 2
+updated: "2026-12-02"
+evidence: reports/structural_fake_panels/ · reports/limit_pos/tradable_p0/report.md
 
 exclude:
   # ---- 市场级广播：日级宏观序列被 np.repeat 铺满全市场 ----
@@ -66,3 +66,12 @@ exclude:
   - name: alpha360_VOLUME0
     reason: 定义性常数 vol/(vol+eps) ≈ 1
     symptom: "值域 [1,1]"
+
+  # ---- 不可交易纸面陷阱：封板位置（2026-12-02 由生产默认升级为永久池排除）----
+  # 实测（reports/limit_pos/tradable_p0/report.md）：全池纸面 +71.1%/年 vs
+  # T+1 可交易口径 −55.6%/年（缺口 126.7pp），收益 100% 来自买不进的涨停封板股；
+  # 此前仅写在 alla_daily_rank.EXCLUDE_FEATURES，导致 rolling_grid_alla 跑
+  # ab_f50 时未传 --exclude-features 而在 36/36 份清单里经 ALT_STATUS_SETS 漏回。
+  - name: limit_pos
+    reason: 收益 100% 来自次日买不进的封板股（可交易口径 −55.6%/年），纸面陷阱
+    symptom: "T+1 tradable IC 反号 (−0.0515 / t=−20.2)"

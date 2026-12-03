@@ -70,9 +70,15 @@ scripts/oneoff/
 # Deliverable plan package (like reports/, one-off output)
 etf-rotation-plan/
 
-# IDE share packages
+# IDE share packages & local specs
 .trae-html-share-packages/
+.trae/
 .test-tmp/
+
+# Web console build artifacts
+web/node_modules/
+web/dist/
+*.tsbuildinfo
 
 # Agent session plans (local IDE state)
 .zcode/

@@ -90,7 +90,7 @@ from scripts.common.cli_common import (  # noqa: E402
     register_panels,
     setup_logging,
 )
-from stats.ic import calc_ic_series, ic_stats  # noqa: E402
+from stats.ic import MIN_IC_SAMPLES, calc_ic_series, ic_stats  # noqa: E402
 
 log = setup_logging("build_fd_factors")
 
@@ -646,10 +646,12 @@ def build_round6_minute(begin: int, end: int, want: set[str] | None,
 def placebo_check(name: str, panel: pd.DataFrame,
                   returns_panel: pd.DataFrame) -> dict:
     """真实 IC vs 循环平移安慰剂：报 eff_ratio / eff_gap（L2/L5）。"""
-    real = ic_stats(calc_ic_series(panel, returns_panel))
+    real = ic_stats(calc_ic_series(panel, returns_panel,
+                                   min_samples=MIN_IC_SAMPLES))
     try:
         plc = cyclic_placebo(panel, seed=20261119, name=name)
-        plc_ic = ic_stats(calc_ic_series(plc, returns_panel))["ic"]
+        plc_ic = ic_stats(calc_ic_series(plc, returns_panel,
+                                         min_samples=MIN_IC_SAMPLES))["ic"]
     except ValueError as e:
         log.warning("安慰剂跳过 %s：%s", name, e)
         return {"real_ic": real["ic"], "plc_ic": np.nan,
@@ -658,15 +660,12 @@ def placebo_check(name: str, panel: pd.DataFrame,
             **effect_size(real["ic"], plc_ic)}
 
 
-def coverage_row(panel: pd.DataFrame, returns_panel: pd.DataFrame) -> dict:
-    """覆盖率/有效格：先按**本因子自己的**行列裁剪前瞻收益与掩码再统计。
-
-    ``panel_coverage`` 内部直接做 ``x & fwd & mask``，不裁剪会让 pandas 按并集
-    展开（熵因子只有 hs300，并集到全 A 后 n_valid 会被 fwd 的非空撑成 8.9M 假数）。
-    """
-    fwd = returns_panel.reindex(index=panel.index, columns=panel.columns)
-    mask = pd.DataFrame(True, index=panel.index, columns=panel.columns)
-    return panel_coverage(panel, fwd, mask)
+def coverage_row(panel: pd.DataFrame,
+                 tradable: pd.DataFrame | None = None) -> dict:
+    """覆盖率分布：每日有效数 / 当日可交易数（裁剪到本因子自己的行列）。"""
+    m = (None if tradable is None else
+         tradable.reindex(index=panel.index, columns=panel.columns).fillna(True))
+    return panel_coverage(panel, m)
 
 
 # ----------------------------------------------------------------------
@@ -837,14 +836,16 @@ def main():
     # ---- 体检报告：库指标 + 覆盖 + 安慰剂 ----
     reg = lib.list_all()
     reg = reg[reg["name"].isin(list(panels))].copy()
+    trad_all = lib.tradable_mask(0)
     extra = []
     for name, panel in panels.items():
         row = {"name": name}
-        row.update(coverage_row(panel, returns_fwd))
+        row.update(coverage_row(panel, trad_all))
         row.update(placebo_check(name, panel, returns_fwd))
         extra.append(row)
     rep = reg.merge(pd.DataFrame(extra), on="name", how="left")
-    rep = rep[["name", "cov", "cov_eff", "n_valid", "n_days", "ic_mean",
+    rep = rep[["name", "cov_p10", "cov_p50", "cov_p90", "cov_mean",
+               "n_valid_med", "n_tradable_med", "n_days", "ic_mean",
                "ic_ir", "t_stat_nw", "best_sharpe", "best_config",
                "dup_corr_max", "dup_top", "plc_ic", "eff_ratio", "eff_gap"]]
     # ---- 批内多重检验（BH）+ 有效独立维数 + 溯源（2026-11-22）----
@@ -857,7 +858,8 @@ def main():
     surv = benjamini_hochberg(rep["p_value_nw"].to_numpy(), q=0.05)
     rep["fdr_pass"] = surv
     ic_frame = pd.DataFrame(
-        {n: calc_ic_series(panels[n], returns_fwd) for n in rep["name"]})
+        {n: calc_ic_series(panels[n], returns_fwd, min_samples=MIN_IC_SAMPLES)
+         for n in rep["name"]})
     n_eff = effective_dims(ic_frame)
     data_end = str(pd.to_datetime(returns_fwd.index.max()).date())
     basis = (f"returns=adj_close_shift(-1)@{data_end}; "

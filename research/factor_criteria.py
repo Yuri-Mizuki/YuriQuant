@@ -74,21 +74,22 @@ from research.dup_criteria import (
 from research.dup_criteria import (
     explain as dup_explain,
 )
-from stats.ic import ic_stats
+from stats.ic import MIN_IC_SAMPLES, ic_stats
 
 # ---------------------------------------------------------------------------
 # 阈值（准入段唯一处；晋升/重复性段的真源在别处，这里只转发）
 # ---------------------------------------------------------------------------
 #: 准入（L1~L5）门槛。**这是筛子不是判据** —— 过了线只代表"值得跑组合层"。
 #:
-#: * ``min_cov`` = 0.30：面板非空覆盖率下限。低于它说明数据没铺开，不是因子无效。
 #: * ``min_n`` = 1000：有效格子数下限（掩码内、有前瞻收益、有因子值）。
+#: * ~~``min_cov``~~：已删除（2026-11-30）。原始非空率混了上市前/退市后/
+#:   结构性缺失（事件因子只在公告后窗口有值），不是质量门槛；覆盖率改为
+#:   :func:`panel_coverage` 的「每日有效/可交易」分布，仅作描述统计。
 #: * ``ic_floor`` = 0.005：无条件 IC 入场线。**与 ``dup_criteria.RESID_IC_NEGLIGIBLE``
 #:   （0.02）不可比** —— 后者是"残差小到可删"的量级，用途相反；也**与
 #:   亦与旧晋升系统的 ``min_resid_ic``（0.01，2026-11-22 随系统退役）不可比。
 #: * ``gap_floor`` / ``eff_ratio``：与安慰剂的绝对差与倍数，两者都要过。
 ADMISSION_GATES: dict[str, float] = {
-    "min_cov": 0.30,
     "min_n": 1000,
     "ic_floor": 0.005,
     "gap_floor": 0.003,
@@ -129,7 +130,7 @@ def all_thresholds() -> dict[str, dict]:
 
 def qualifier() -> str:
     """一行版判据说明（日志/报错引用，避免两处各写一套措辞）。"""
-    return (f"准入：cov≥{ADMISSION_GATES['min_cov']:g} 且 |IC|≥"
+    return (f"准入：|IC|≥"
             f"{ADMISSION_GATES['ic_floor']:g} 且 与安慰剂 gap≥"
             f"{ADMISSION_GATES['gap_floor']:g}、比值≥{ADMISSION_GATES['eff_ratio']:g}×。"
             + dup_explain())
@@ -138,19 +139,43 @@ def qualifier() -> str:
 # ---------------------------------------------------------------------------
 # L1 覆盖
 # ---------------------------------------------------------------------------
-def panel_coverage(x: pd.DataFrame, fwd: pd.DataFrame,
-                   mask: pd.DataFrame) -> dict:
-    """覆盖率与有效格子数。
+def panel_coverage(x: pd.DataFrame,
+                   tradable: pd.DataFrame | None = None) -> dict:
+    """覆盖率分布（唯一口径）：每日有效数 / 当日可交易数。
 
-    ``cov`` 是**原始**非空率（不看掩码与前瞻收益），``cov_eff`` 才是三者交集
-    —— 判 DATA 要看后者，前者只说明面板本身铺得开不开。
+    ``x`` 为 date×code 因子面板，``tradable`` 为同日可交易掩码（True=可交易）。
+    逐日 ``r_t = (x.notna() & tradable).sum() / tradable.sum()``；只统计
+    ``n_tradable_t > 0`` 的交易日，返回 ``r_t`` 的 p10/p50/p90/mean/min 以及
+    「每日有效数 / 每日可交易数」的中位数。
+
+    🚨 原始非空率（旧 ``cov``）混了四种「缺」：上市前、退市后、结构性缺失
+    （如业绩快报公告后 20 日窗口才有值）、数据未回补。它只说明面板铺得开不开，
+    **不是质量门槛**，不得用于准入/晋升/特征筛选。
     """
-    valid = x.notna() & fwd.notna() & mask
+    idx = x.index
+    if tradable is None:
+        trad = pd.DataFrame(True, index=idx, columns=x.columns, dtype=bool)
+    else:
+        trad = (tradable.reindex(index=idx, columns=x.columns)
+                .fillna(False).astype(bool))
+    valid = x.notna() & trad
+    n_valid = valid.sum(axis=1).astype(float)
+    n_trad = trad.sum(axis=1).astype(float)
+    ok = n_trad > 0
+    ratio = (n_valid[ok] / n_trad[ok]).replace([np.inf, -np.inf], np.nan).dropna()
+    if ratio.empty:
+        return {"cov_p10": np.nan, "cov_p50": np.nan, "cov_p90": np.nan,
+                "cov_mean": np.nan, "cov_min": np.nan,
+                "n_valid_med": np.nan, "n_tradable_med": np.nan, "n_days": 0}
     return {
-        "cov": float(x.notna().to_numpy(dtype=float).mean()),
-        "cov_eff": float(valid.to_numpy(dtype=bool).mean()),
-        "n_valid": int(valid.to_numpy(dtype=bool).sum()),
-        "n_days": int(x.notna().any(axis=1).sum()),
+        "cov_p10": float(ratio.quantile(0.10)),
+        "cov_p50": float(ratio.quantile(0.50)),
+        "cov_p90": float(ratio.quantile(0.90)),
+        "cov_mean": float(ratio.mean()),
+        "cov_min": float(ratio.min()),
+        "n_valid_med": float(n_valid[ok].median()),
+        "n_tradable_med": float(n_trad[ok].median()),
+        "n_days": int(ok.sum()),
     }
 
 
@@ -223,13 +248,19 @@ def ic_calibers(x: pd.DataFrame, fwd: pd.DataFrame, mask: pd.DataFrame,
     fres = resid_rank(yr, mr)
     fres_r = fres.where(v).rank(axis=1)
 
+    n_raw = valid.sum(axis=1)
+    n_v = v.sum(axis=1)
     series = {
         "raw": xr_raw.corrwith(yr_raw, axis=1).astype(float),
         "resfac": xres_r.corrwith(yr, axis=1).astype(float),
         "restgt": xr.corrwith(fres_r, axis=1).astype(float),
         "both": xres_r.corrwith(fres_r, axis=1).astype(float),
     }
-    row: dict = {"rank_corr_main": float(xr.corrwith(mr, axis=1).mean())}
+    counts = {"raw": n_raw, "resfac": n_v, "restgt": n_v, "both": n_v}
+    for tag in series:
+        series[tag] = series[tag].where(counts[tag] >= MIN_IC_SAMPLES)
+    _main = xr.corrwith(mr, axis=1).where(n_v >= MIN_IC_SAMPLES)
+    row: dict = {"rank_corr_main": float(_main.mean())}
     for tag, s in series.items():
         for k, val in ic_stats(s).items():
             row[f"{tag}_{k}"] = val
@@ -242,8 +273,11 @@ def rank_corr(a: pd.DataFrame, b: pd.DataFrame, mask: pd.DataFrame) -> float:
     v = a.notna() & b.notna() & mask
     if not v.to_numpy(dtype=bool).any():
         return float("nan")
-    return float(a.where(v).rank(axis=1)
-                 .corrwith(b.where(v).rank(axis=1), axis=1).mean())
+    cnt = v.sum(axis=1)
+    c = (a.where(v).rank(axis=1)
+         .corrwith(b.where(v).rank(axis=1), axis=1)
+         .where(cnt >= MIN_IC_SAMPLES))
+    return float(c.mean()) if c.notna().any() else float("nan")
 
 
 # ---------------------------------------------------------------------------

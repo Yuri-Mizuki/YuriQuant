@@ -65,7 +65,11 @@ def _cs_rank(df: pd.DataFrame) -> pd.DataFrame:
 
 def to_daily(monthly: pd.DataFrame, daily_index: pd.DatetimeIndex) -> pd.DataFrame:
     """月度面板 → 日频（ffill，月初才可见上月末值，无未来函数）。"""
-    return monthly.reindex(daily_index, method="ffill")
+    from data.in_market import in_market_mask
+
+    out = monthly.reindex(daily_index, method="ffill")
+    m = in_market_mask(out.index, out.columns)
+    return out if m is None else out.where(m)
 
 
 def month_end_panel(df: pd.DataFrame, how: str = "last") -> pd.DataFrame:
@@ -140,6 +144,11 @@ def pap_lowvol_1y(d: PaperData) -> pd.DataFrame:
     wret = weekly.pct_change(fill_method=None)
     vol = wret.rolling(50, min_periods=30).std()
     vol_daily = vol.reindex(c.index, method="ffill")
+    from data.in_market import in_market_mask
+
+    m = in_market_mask(vol_daily.index, vol_daily.columns)
+    if m is not None:
+        vol_daily = vol_daily.where(m)
     return -vol_daily
 
 

@@ -110,34 +110,7 @@ def load_alla_panels(warmup: int):
     return panels, industry, c.astype(np.float32)
 
 
-def collect_factor_fns() -> dict[str, tuple[str, str]]:
-    """{name: (setname, 注册名)}——函数对象在 worker 内按名解析（spawn 安全）。"""
-    from factor.alpha101 import ALPHA101, SKIPPED_101
-    from factor.alpha158 import ALPHA158, ALPHA360
-    from factor.alpha191 import ALPHA191, SKIPPED_191
-
-    out: dict[str, tuple[str, str]] = {}
-    for name in ALPHA101:
-        if name not in SKIPPED_101:
-            out[name] = ("alpha101", name)
-    for name in ALPHA191:
-        if name not in SKIPPED_191:
-            out[name] = ("alpha191", name)
-    for name in ALPHA158:
-        out[name] = ("alpha158", name)
-    for name in ALPHA360:
-        out[name] = ("alpha360", name)
-    return out
-
-
-def registry_lookup(setname: str, name: str):
-    """按 (因子集, 注册名) 解析因子函数（spawn 进程内按名查找，不跨进程序列化）。"""
-    from factor.alpha101 import ALPHA101
-    from factor.alpha158 import ALPHA158, ALPHA360
-    from factor.alpha191 import ALPHA191
-    table = {"alpha101": ALPHA101, "alpha191": ALPHA191,
-             "alpha158": ALPHA158, "alpha360": ALPHA360}[setname]
-    return table[name]
+from factor.alpha_base import collect_factor_fns, registry_lookup  # noqa: E402, F401
 
 
 def _worker(wid: int, n_workers: int, warmup: int, keep_from: int,

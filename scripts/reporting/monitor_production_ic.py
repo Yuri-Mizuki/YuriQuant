@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rank-dir", default="reports/alla_daily_defv",
                    help="每日出榜产物目录（ranking_<ds>.csv）；dingban 定版口径"
                         "（v1w2-cheap 切换 2026-10-17 搁置，切时改此默认）")
-    p.add_argument("--hist-dir", default="reports/alla_rolling_ortho920fundind",
+    p.add_argument("--hist-dir", default="reports/alla_rolling",
                    help="回测基线目录（_base/ 复权价 + 风格协变量）")
     p.add_argument("--hist-pred", default="reports/monitoring/seed_dingban_h1020slow.parquet",
                    help="历史段打分面板（生产口径复合信号种子，"

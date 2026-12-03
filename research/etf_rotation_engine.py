@@ -399,8 +399,8 @@ def run_variant(bundle, panels: dict, spec: dict, w0: int | None = None,
         extra_close = extra_close.reindex(close.index)
         close = close.join(extra_close)
         extra_cols = list(extra_close.columns)
-    # 现金资产：常数 1（0 收益）。引擎在施加掩码后会把多头腿归一化到 1，
-    # 波动率目标的「留现金」只能显式落在一个 0 收益列上。
+    # 现金资产：常数 1（0 收益）。波动率目标的「留现金」显式落在一个 0 收益列上，
+    # 策略把剩余权重写进该列（引擎不会替你做多头归一化）。
     returns = close.assign(CASH=1.0).pct_change(fill_method=None)
     factor = p[spec["signal"]].copy()
     factor["CASH"] = np.nan
@@ -412,8 +412,8 @@ def run_variant(bundle, panels: dict, spec: dict, w0: int | None = None,
         factor[c] = np.nan
         vol[c] = np.nan
         mask[c] = True
-    # 占位腿（国债/黄金）必须可执行：引擎施加掩码后会把多头腿重新归一化，
-    # 若占位腿被掩掉，只数仍会不足。它们在真实账户中是流动的债券/黄金 ETF。
+    # 占位腿（国债/黄金）必须可交易：它们在真实账户中是流动的债券/黄金 ETF，
+    # 不能被流动性掩码剔出选标集合。
     for c in spec.get("fill_codes") or []:
         if c in mask.columns:
             mask[c] = True
@@ -530,14 +530,9 @@ def run_variant(bundle, panels: dict, spec: dict, w0: int | None = None,
                         costs=ETFCosts(commission_rate=commission_bp * 1e-4 * cx,
                                        commission_min=0.1 * cx,
                                        slippage_bp=slippage_bp * cx))
-    # 掩码与信号必须同源同日：``execution_shift`` 下 ``factor`` 已 shift 到执行日 E
-    # （E 行装 T 日信号），而 ``executable_mask`` 由引擎在 E 行读取 ⇒ 掩码同样要
-    # 取 T 日（否则用 E 日的 60 日均额判 E 日买什么 = 多看一天）。
-    mask_exec = mask.shift(1, fill_value=True) if execution_shift else mask
-    if not spec.get("mask", True):
-        mask_exec = None
+    # 可交易性已在选标层处理（``factor.where(mask)``，不可执行标的因子置 NaN），
+    # 不再给引擎传对称掩码：那会把"不可交易"写成目标权重 0、强制平掉持仓。
     res = bt.run(factor_panel=factor, returns_panel=returns,
-                 executable_mask=mask_exec,
                  horizon=1, rebalance_days=rebalance_days,
                  execution_split=execution_split)
     m = res.metrics(benchmark_returns=bench if len(bench) else None)

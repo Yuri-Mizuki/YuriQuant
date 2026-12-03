@@ -68,7 +68,10 @@ def _pit_panel(series_long: pd.DataFrame, cal_idx: pd.DatetimeIndex,
             continue
         s = g.set_index("eff")[value_col].reindex(cal_idx, method="ffill")
         frame[code] = s.values
-    return frame
+    from data.in_market import in_market_mask
+
+    m = in_market_mask(cal_idx, codes)
+    return frame if m is None else frame.where(m)
 
 
 def _event_rolling(events: pd.DataFrame, cal_idx, codes,
@@ -213,6 +216,11 @@ def _pit_long(series_long, cal_idx, codes, value_cols) -> dict[str, pd.DataFrame
         idx = g.set_index("eff")
         for c in value_cols:
             frames[c][code] = idx[c].reindex(cal_idx, method="ffill").values
+    from data.in_market import in_market_mask
+
+    m = in_market_mask(cal_idx, codes)
+    if m is not None:
+        frames = {c: f.where(m) for c, f in frames.items()}
     return frames
 
 

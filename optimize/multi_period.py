@@ -111,6 +111,8 @@ def optimize_rebalance_weights(
         cfg: RebalanceConfig（调仓频率 + QP 参数）。
         executable: date×code 布尔可执行掩码（涨跌停/停牌）。提供时把不可交易
             股票的该日 alpha 置 NaN → QP 强约束 w=0，避免把权重浪费给不可执行标的。
+            ⚠️ 它只作用于**选股/建仓**，不必再传给回测引擎：引擎不再把「不可交易」
+            写成目标权重 0（那等于强制平仓），持仓冻结由方向掩码单独处理。
     Returns:
         DataFrame(index=调仓日, columns=code) 目标权重；协方差窗口不足的调仓日全 0。
     """
@@ -198,6 +200,6 @@ def run_multi_period_backtest(
         deleverage=deleverage,
         **bt_kw,
     )
-    result = bt.run(factor, returns, executable_mask=executable)
+    result = bt.run(factor, returns)
     result.target_weights = target  # type: ignore[attr-defined]
     return result, target

@@ -76,36 +76,50 @@ def ds_root() -> Path:
 
 
 @lru_cache(maxsize=8)
-def _load_same_day_mask_cached(base: str) -> pd.DataFrame:
+def _load_same_day_masks_cached(base: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     b = Path(base)
-    p = b / "tradable_mask_same_day.parquet"
-    if p.exists():
-        return pd.read_parquet(p)
+    pb = b / "buyable_mask_same_day.parquet"
+    ps = b / "sellable_mask_same_day.parquet"
+    if pb.exists() and ps.exists():
+        return pd.read_parquet(pb), pd.read_parquet(ps)
 
     from config import Config
-    from data.tradability import build_tradable_mask
+    from data.tradability import build_tradable_masks
 
     bwd = pd.read_parquet(
         Path(str(Config.cache()["root"])) / "backward_factor.parquet")
-    m = build_tradable_mask(pd.read_parquet(b / "close_adj.parquet"),
-                            bwd=bwd, execution_lag=0)
-    write_parquet_atomic(m, p)
-    return m
+    buyable, sellable = build_tradable_masks(
+        pd.read_parquet(b / "close_adj.parquet"), bwd=bwd, execution_lag=0)
+    write_parquet_atomic(buyable, pb)
+    write_parquet_atomic(sellable, ps)
+    return buyable, sellable
+
+
+def load_same_day_masks(
+    base_dir: str | Path | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """同日**有方向**的可交易掩码 ``(buyable, sellable)``——回测执行约束用。
+
+    ``mask[T]`` 只看 T 日状态（成交在 T 日收盘 / 执行日 = T+1 时，引擎都在
+    **成交日那一行**读取，故使用 lag=0 面板即可）。优先读 base 内的
+    ``buyable_mask_same_day.parquet`` / ``sellable_mask_same_day.parquet``
+    （``stage_prep`` 会写）；缺失则用本 base 的 ``close_adj`` + 缓存后复权因子
+    重建并落盘。
+
+    结果按 base 路径缓存（同一进程重复调用只读一次盘）。⚠️ 返回的是**缓存对象**，
+    调用方只读（``reindex`` / 切片都会产生新对象）；不要原地赋值。
+    """
+    b = Path(base_dir) if base_dir is not None else BASE_DIR
+    return _load_same_day_masks_cached(str(b))
 
 
 def load_same_day_mask(base_dir: str | Path | None = None) -> pd.DataFrame:
-    """同日可交易掩码（``mask[T]`` 只看 T 日）—— **T 日收盘成交用**。
+    """同日对称可交易掩码 ``= buyable & sellable``——仅用于选股/标签过滤。
 
-    ``tradable_mask.parquet`` 是 T+1 成交口径（``mask[T]`` = T 与 T+1 都可交易），
-    拿它做同日成交会引入未来状态（两个方向都错）。优先读 base 内
-    ``tradable_mask_same_day.parquet``（``stage_prep`` 会写）；缺失则用本 base 的
-    ``close_adj`` + 缓存后复权因子重建并落盘。
-
-    结果按 base 路径缓存（同一进程重复调用只读一次盘）。⚠️ 返回的是**缓存对象**，
-    调用方只读（``where`` / ``reindex`` / 切片都会产生新对象）；不要原地赋值。
+    回测持仓约束请用 :func:`load_same_day_masks` 的方向掩码（不可交易 ≠ 目标权重 0）。
     """
-    b = Path(base_dir) if base_dir is not None else BASE_DIR
-    return _load_same_day_mask_cached(str(b))
+    buyable, sellable = load_same_day_masks(base_dir)
+    return buyable & sellable
 
 
 def load_base(base_dir: str | Path | None = None) -> dict:
@@ -153,17 +167,21 @@ class FeatureStore:
         self._order: list[str] = []
 
     def get(self, name: str) -> pd.DataFrame:
-        if name not in self._cache:
-            if len(self._order) >= self.cap:
-                evict = self._order.pop(0)
-                self._cache.pop(evict, None)
-            from factor.preprocessing import standardize_zscore
-            src = self.name_dir.get(name, self.dir)
-            p = pd.read_parquet(src / f"{name}.parquet")
-            p = standardize_zscore(p).clip(-10.0, 10.0).astype(np.float32)
-            self._cache[name] = p
+        if name in self._cache:
+            # 真 LRU：命中即移到队尾，防 stage_select 跨年反复淘汰高频候选
+            self._order.remove(name)
             self._order.append(name)
-        return self._cache[name]
+            return self._cache[name]
+        if len(self._order) >= self.cap:
+            evict = self._order.pop(0)
+            self._cache.pop(evict, None)
+        from factor.preprocessing import standardize_zscore
+        src = self.name_dir.get(name, self.dir)
+        p = pd.read_parquet(src / f"{name}.parquet")
+        p = standardize_zscore(p).clip(-10.0, 10.0).astype(np.float32)
+        self._cache[name] = p
+        self._order.append(name)
+        return p
 
     def get_many(self, names: list[str]) -> dict[str, pd.DataFrame]:
         return {n: self.get(n) for n in names}

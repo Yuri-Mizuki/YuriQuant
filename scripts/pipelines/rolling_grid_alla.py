@@ -52,7 +52,6 @@ if str(ROOT) not in sys.path:
 from backtest import calendar as CAL  # noqa: E402
 from config import Config  # noqa: E402
 from data.atomic_io import write_parquet_atomic  # noqa: E402
-from data.tradability import apply_execution_mask  # noqa: E402
 from research.alla_common import (  # noqa: E402
     FUNDAMENTAL_FAMILY_SETS,
     FeatureStore,
@@ -61,7 +60,7 @@ from research.alla_common import (  # noqa: E402
     existence_mask,
     fundind_dirs,
     load_base,
-    load_same_day_mask,
+    load_same_day_masks,
     res_metrics,
 )
 from research.alla_common import (  # noqa: E402
@@ -86,13 +85,19 @@ PANEL_BEGIN = 20160701          # 因子面板起点（预热后）
 YEARS = list(range(2018, 2027))  # 目标年份（最后一年到数据末端，为部分年）
 HORIZONS = [1, 5, 10, 20]
 
-N_FOLDS = 4                     # 年内再训练折数（h<=5 季度再训练）
-N_FOLDS_LONG = 2                # h>=10 用半年度再训练（长视野信号无需季度重训）
-MIN_TRAIN = 250                 # 最少训练日（~1 年）
-DEFAULT_WINDOW = 500            # 默认滚动训练窗（~2 年）
-QUALITY_WINDOW = 500            # 特征选择 IC 质量窗（~2 年）
+from config import Config as _Config  # noqa: E402
+_MP_CFG = _Config.get().get("model_portfolio") or {}
+
+N_FOLDS = int(_MP_CFG.get("n_folds", 4))                # 年内再训练折数（真源=settings.yaml）
+N_FOLDS_LONG = 2                                        # h>=10 用半年度再训练（长视野信号无需季度重训）
+MIN_TRAIN = int(_MP_CFG.get("min_train", 250))          # 最少训练日（~1 年，真源=settings.yaml）
+DEFAULT_WINDOW = int(_MP_CFG.get("train_window", 500))  # 默认滚动训练窗（~2 年，真源=settings.yaml）
+QUALITY_WINDOW = int(_MP_CFG.get("quality_window", 500))# 特征选择 IC 质量窗（~2 年，真源=settings.yaml）
 MAX_FEATURES = 50
-MIN_COVERAGE = 0.5
+#: 质量窗内非 NaN IC 的最少天数（替代旧覆盖率门槛）。
+#: 覆盖率混了上市前/退市后/结构性缺失，不是质量门槛；稀疏事件因子只要在
+#: 有效日上有足够证据就可以竞争。低于此天数 = 证据不足，不进候选池。
+MIN_IC_DAYS = 60
 DPP_SIGMA = 0.2                    # DPP 相似度核带宽（研报/项目正典默认）
 DEDUP_TOP_CANDIDATES = 150      # 进入 DPP 去冗余的候选数
 #: 基本面慢变量族保留席位数（IC 弱于量价，避免被 DPP 质量项边缘化）
@@ -102,9 +107,10 @@ RESERVED_FUNDAMENTAL_SLOTS = 8
 # 另类数据族（2026-09-12 接入）：事件 / 资金流(含两融) / 停牌状态
 # 双重原因使其永远进不了 |IC| 前 150 候选池：
 #   ① IC 量级 0.02~0.04，而量价 |IC| 前 150 门槛 ~0.05；
-#   ② 覆盖率天然低（龙虎榜/大宗/停牌是稀疏事件，全A 覆盖 2%~40%），
-#      通用 MIN_COVERAGE=0.5 会把 IC 最强的 lhb_count_20d(7%) 全部挡掉。
-# 故单列保留席位 + 独立的低覆盖率门槛，席位按子族轮转避免强者独占。
+#   ② 覆盖率天然低（龙虎榜/大宗/停牌是稀疏事件，全A 覆盖 2%~40%）——旧
+#      MIN_COVERAGE 门槛会误杀 IC 最强的 lhb_count_20d（已删除）。
+# 故单列保留席位；席位按子族轮转避免强者独占。覆盖率不再是门槛，统一按
+# 质量窗内有效 IC 天数（MIN_IC_DAYS）判断证据是否充足。
 # ---------------------------------------------------------------------------
 ALT_EVENT_SETS = {
     "notice_sue", "notice_profit_ttm", "notice_forecast_hit",
@@ -123,7 +129,6 @@ ALT_STATUS_SETS = {
 }
 ALT_SUBFAMILIES = (ALT_EVENT_SETS, ALT_FLOW_SETS, ALT_STATUS_SETS)
 ALT_FAMILY_SETS = ALT_EVENT_SETS | ALT_FLOW_SETS | ALT_STATUS_SETS
-ALT_MIN_COVERAGE = 0.02         # 另类族覆盖率下限（稀疏事件天然低覆盖）
 RESERVED_ALT_SLOTS = 6          # 另类族保留席位（3 子族各 2 席）
 
 # 消融开关：False 时 A+B 完全退出候选池/保留席位（对照组=纯量价）。--ablation 置 False，
@@ -252,6 +257,16 @@ NEWS_FEATURE_PANELS: tuple[str, ...] = (
 RRE_MIN_AUTOCORR = 0.0        # 门槛（autocorr 低于此值剔除）；0=关闭该步
 RRE_STRIDE = 4                # 自相关采样步长（与 DPP 采样网格一致）
 INCLUDE_RRE = RRE_MIN_AUTOCORR > 0.0
+
+# ---------------------------------------------------------------------------
+# P1 特征选择治理开关（2026-12-02 接入；默认关闭 = 零回归，开启须配 --out-tag）
+#   ALPHA360_CAP   : -1=不限制（历史口径）；0=整族移出；N>0=按通道轮转限入 N 席
+#                    （解决 alpha360 360 个滞后项刷屏 50 席、稀释 DPP 的结构问题）
+#   QUALITY_METRIC : "ic"=历史 |mean(IC)|；"icir"=|ICIR|+质量窗前后半段同号约束
+#                    （过滤靠单一风格年暴冲、前后半窗反号的不稳定因子，严格 PIT）
+# ---------------------------------------------------------------------------
+ALPHA360_CAP: int = -1
+QUALITY_METRIC: str = "ic"
 FREQ_BY_HORIZON = {1: ["D", "W", "M"], 5: ["M"], 10: ["M"], 20: ["2M"]}
 NEUT_VARIANTS = [True, False]
 FRACS = [0.20, 0.10]
@@ -266,15 +281,17 @@ SC_FRACS = [0.20, 0.10, 0.05]
 SC_WEIGHTS = ["equal", "factor"]
 
 
-def _build_model_grid() -> dict[str, dict]:
+def _build_model_grid(include_extra: bool = False) -> dict[str, dict]:
     """模型网格：name -> (PREDICTORS key, params, train window)。
 
     超参单一真源：model.params.DEFAULT_MODEL_PARAMS（项目固化值）。
     h=1 跑全网格（模型/超参/窗口变体）；h>1 只跑核心三模型（gbdt/ridge/ranker），
     控制全A规模下的总训练时长（模型×horizon 交互弱，主效应各自可辨）。
+    ``include_extra=True`` 额外暴露仅在 ``--models`` 显式点名时启用的实验变体
+    （如 ``ranker_top``），默认 False 保持存量 pred 指纹逐字节不变。
     """
     from model.params import DEFAULT_MODEL_PARAMS
-    return {
+    grid = {
         "ridge":      dict(key="ridge", params={}, window=DEFAULT_WINDOW,
                            h1_only=False),
         "gbdt":       dict(key="gbdt",  params=dict(DEFAULT_MODEL_PARAMS["gbdt"]),
@@ -295,6 +312,18 @@ def _build_model_grid() -> dict[str, dict]:
                            window=750, h1_only=True),
         "ridge_w750": dict(key="ridge", params={}, window=750, h1_only=True),
     }
+    if include_extra:
+        # E2 尾部聚焦排序模型：rank_xendcg 指数增益 2^y-1 (0/1/3/7)，73% 权重给 Top20%、32% 给 Top5%
+        grid["ranker_top"] = dict(
+            key="ranker",
+            params=dict(
+                **DEFAULT_MODEL_PARAMS["ranker"],
+                bin_edges=(0.0, 0.5, 0.8, 0.95, 1.0),
+            ),
+            window=DEFAULT_WINDOW,
+            h1_only=False,
+        )
+    return grid
 
 
 # ---------------------------------------------------------------------------
@@ -374,12 +403,14 @@ def stage_prep():
     掩码恒生成**两份**，各自绑定一种成交口径，不再提供取样日开关：
 
     * ``tradable_mask.parquet`` —— ``execution_lag=1``，``mask[T]`` = T 与 T+1
-      都可交易。**T+1 成交（open/vwap）专用**：执行日 E=T+1，E 行信号应配
-      ``mask[E-1]``（见 ``caliber.apply_execution_mask``）。
+      都可交易。**只用于选股 / 标签过滤**（对称掩码会把卖不出的票也剔掉）。
     * ``tradable_mask_same_day.parquet`` —— ``execution_lag=0``，``mask[T]``
-      只判 T 日。**T 日收盘成交（close/fair）专用**。
+      只判 T 日。
 
-    混用两者都会引入未来状态或漏剔，两个方向的逐格量级见
+    每份同时落**方向掩码** ``buyable_mask*.parquet`` / ``sellable_mask*.parquet``：
+    回测引擎在**成交日那一行**读方向掩码，做「不可买不加仓 / 不可卖不减仓」的
+    单边约束（不可交易 ≠ 目标权重 0，见 ``data/tradability.py`` 的执行口径铁律）。
+    混用取样日会引入未来状态或漏剔，量级见
     ``reports/docs/consistency_checks/掩码顺序_offbyone_审计.md``。
     """
     from config import Config
@@ -387,7 +418,6 @@ def stage_prep():
     from data.cache_helpers import load_index_returns
     from data.industry import IndustryClassification
     from data.offline import OfflineQuietDataSource
-    from data.tradability import build_tradable_mask
     from factor.preprocessing import build_style_covariates
 
     t0 = time.time()
@@ -450,12 +480,20 @@ def stage_prep():
 
     # 可执行性掩码（涨跌停封板/停牌/ST；状态表 2019 起，2018 视为可交易）
     # 两份、各自绑定成交口径：lag=1 给 T+1 成交（open/vwap），lag=0 给 T 日成交。
-    mask = build_tradable_mask(c, bwd=f, cache_root=str(cache_root),
-                               execution_lag=1)
+    # 每份同时落**方向掩码**（buyable/sellable）——回测引擎按方向冻结持仓，
+    # 对称掩码只用于选股/标签过滤（见 data/tradability.py 的执行口径铁律）。
+    from data.tradability import build_tradable_masks
+    b1, s1 = build_tradable_masks(c, bwd=f, cache_root=str(cache_root),
+                                  execution_lag=1)
+    mask = b1 & s1
     write_parquet_atomic(mask, base / "tradable_mask.parquet")
-    write_parquet_atomic(build_tradable_mask(c, bwd=f, cache_root=str(cache_root),
-                        execution_lag=0), 
-        base / "tradable_mask_same_day.parquet")
+    write_parquet_atomic(b1, base / "buyable_mask.parquet")
+    write_parquet_atomic(s1, base / "sellable_mask.parquet")
+    b0, s0 = build_tradable_masks(c, bwd=f, cache_root=str(cache_root),
+                                  execution_lag=0)
+    write_parquet_atomic(b0 & s0, base / "tradable_mask_same_day.parquet")
+    write_parquet_atomic(b0, base / "buyable_mask_same_day.parquet")
+    write_parquet_atomic(s0, base / "sellable_mask_same_day.parquet")
     log.info("可执行掩码: T+1 口径不可交易占比 %.4f", float((~mask).mean().mean()))
 
     # 基准：上证指数 + 全A等权
@@ -509,7 +547,7 @@ def pool_exclusions() -> set[str]:
     return out
 
 
-def _reserve_alt(quality: pd.Series, cov_ok: pd.Series) -> list[str]:
+def _reserve_alt(quality: pd.Series) -> list[str]:
     """另类数据族保留席位：子族轮转 + 按 |IC| 择优 + 同值去重。
 
     quality 已按 |IC| 降序。子族轮转保证事件/资金流/状态各有代表，否则
@@ -527,9 +565,7 @@ def _reserve_alt(quality: pd.Series, cov_ok: pd.Series) -> list[str]:
         for n in quality.index:
             if len([m for m in out if m in sub]) >= per:
                 break
-            if n not in sub or n not in cov_ok.index or n in out:
-                continue
-            if cov_ok[n] < ALT_MIN_COVERAGE:
+            if n not in sub or n in out:
                 continue
             qv = float(quality[n])
             if not np.isfinite(qv) or _dup(qv, out):
@@ -539,9 +575,7 @@ def _reserve_alt(quality: pd.Series, cov_ok: pd.Series) -> list[str]:
         for n in quality.index:
             if len(out) >= RESERVED_ALT_SLOTS:
                 break
-            if n not in ALT_FAMILY_SETS or n not in cov_ok.index or n in out:
-                continue
-            if cov_ok[n] < ALT_MIN_COVERAGE:
+            if n not in ALT_FAMILY_SETS or n in out:
                 continue
             qv = float(quality[n])
             if not np.isfinite(qv) or _dup(qv, out):
@@ -550,14 +584,87 @@ def _reserve_alt(quality: pd.Series, cov_ok: pd.Series) -> list[str]:
     return out
 
 
+def _score_quality(ic_q: pd.DataFrame, metric: str = "ic") -> pd.Series:
+    """质量窗内因子打分（严格 PIT，只用质量窗内已知 IC）。
+
+    - ``"ic"``：历史口径，``|mean(IC)|`` 降序；
+    - ``"icir"``：``|mean(IC)| / std(IC)`` 降序，并施加前后半窗同号约束
+      （当两半窗各自有效 IC 天数 ≥15 且均值反号时剔除；稀疏事件因子两半不足 15 天不误杀）。
+    """
+    if metric == "ic":
+        return ic_q.mean().abs().sort_values(ascending=False)
+    if metric != "icir":
+        raise ValueError(f"未知 quality_metric: {metric!r}（可选 'ic' / 'icir'）")
+    mu = ic_q.mean()
+    sd = ic_q.std().replace(0.0, np.nan)
+    score = (mu / sd).abs()
+    mid = len(ic_q) // 2
+    if mid >= 15:
+        h1, h2 = ic_q.iloc[:mid], ic_q.iloc[mid:]
+        both_dense = (h1.notna().sum() >= 15) & (h2.notna().sum() >= 15)
+        sign_flip = both_dense & ((h1.mean() * h2.mean()) <= 0.0)
+        score = score.where(~sign_flip)
+    return score.dropna().sort_values(ascending=False)
+
+
+def _select_top_candidates(quality: pd.Series, top_n: int,
+                           alpha360_cap: int = -1) -> list[str]:
+    """从质量排序里取进入 DPP 的前 ``top_n`` 候选，可选限制 ``alpha360_*`` 席位。
+
+    - ``alpha360_cap < 0``：历史行为，直接取前 ``top_n``；
+    - ``alpha360_cap == 0``：跳过全部 ``alpha360_*``；
+    - ``alpha360_cap > 0``：``alpha360_*`` 按 OHLCVV 通道（OPEN/HIGH/LOW/CLOSE/VOLUME/VWAP）
+      轮转择优至多取 ``alpha360_cap`` 席，其余名额由非 alpha360 因子按质量补足 ``top_n``。
+    """
+    if alpha360_cap < 0:
+        return list(quality.index)[:top_n]
+    non_a360 = [n for n in quality.index if not n.startswith("alpha360_")]
+    if alpha360_cap == 0:
+        return non_a360[:top_n]
+
+    import re as _re
+    buckets: dict[str, list[str]] = {}
+    for n in quality.index:
+        if not n.startswith("alpha360_"):
+            continue
+        m = _re.match(r"^alpha360_([A-Za-z]+)", n)
+        ch = m.group(1).upper() if m else "OTHER"
+        buckets.setdefault(ch, []).append(n)
+    # 通道按其最优代表的质量降序排列，轮转各取 1 席直至达到 alpha360_cap
+    ch_order = sorted(buckets, key=lambda ch: float(quality[buckets[ch][0]]), reverse=True)
+    picked_a360: list[str] = []
+    pos = {ch: 0 for ch in ch_order}
+    while len(picked_a360) < alpha360_cap:
+        progressed = False
+        for ch in ch_order:
+            if len(picked_a360) >= alpha360_cap:
+                break
+            idx_c = pos[ch]
+            if idx_c < len(buckets[ch]):
+                picked_a360.append(buckets[ch][idx_c])
+                pos[ch] += 1
+                progressed = True
+        if not progressed:
+            break
+
+    keep_non = non_a360[:max(0, top_n - len(picked_a360))]
+    chosen = set(picked_a360) | set(keep_non)
+    # 保持原 quality 降序排列
+    return [n for n in quality.index if n in chosen]
+
+
 def select_features_for_year(year: int, horizon: int, ic_cache: pd.DataFrame,
                              registry: pd.DataFrame, store: FeatureStore,
                              all_days: pd.DatetimeIndex,
                              cut: pd.Timestamp | None = None,
                              include_alt: bool = INCLUDE_ALT,
                              include_rre: bool = INCLUDE_RRE,
-                             exclude: set[str] | None = None) -> list[str]:
-    """某年 OOS 用的特征：质量窗（过去 QUALITY_WINDOW 日）IC + 覆盖率 + DPP 集合去冗余。
+                             exclude: set[str] | None = None,
+                             alpha360_cap: int | None = None,
+                             quality_metric: str | None = None) -> list[str]:
+    """某年 OOS 用的特征：质量窗 IC + 有效 IC 天数 + DPP 集合去冗余。
+
+    覆盖率不再参与筛选：原始非空率混了上市前/退市后/结构性缺失，不是质量门槛。
 
     去冗余用项目正典 DPP（research.dpp_selection::dpp_select，log-det 最大化）——
     研报国金 AlphaEval 框架确认：DPP 是收益端增益来源（图表40），两两贪心去重
@@ -576,7 +683,12 @@ def select_features_for_year(year: int, horizon: int, ic_cache: pd.DataFrame,
     cut = cut if cut is not None else pd.Timestamp(f"{year - 1}-12-31")
     q_days = all_days[all_days <= cut][-QUALITY_WINDOW:]
     ic_q = ic_cache.loc[ic_cache.index.intersection(q_days)]
-    quality = ic_q.mean().abs().sort_values(ascending=False)
+    q_metric = QUALITY_METRIC if quality_metric is None else quality_metric
+    a360_cap = ALPHA360_CAP if alpha360_cap is None else int(alpha360_cap)
+    quality = _score_quality(ic_q, metric=q_metric)
+    # 证据门槛：质量窗内有效 IC 天数不足 ⇒ 不进候选池（替代旧覆盖率门槛）
+    n_ic_days = ic_q.notna().sum()
+    quality = quality[n_ic_days.reindex(quality.index).fillna(0) >= MIN_IC_DAYS]
 
     # 截面池永久排除（config/factor_pool.yaml）：在 quality 上 drop 一次即覆盖
     # 四条入选路径（DPP 候选池 / 基本面席位 / 另类席位 / _extra 兜底），
@@ -599,13 +711,16 @@ def select_features_for_year(year: int, horizon: int, ic_cache: pd.DataFrame,
                      {n: int(quality.index.get_loc(n)) + 1 for n in _hit})
         quality = quality.drop(index=_hit)
 
-    # registry 偶发重名（2026-10-26 实测 152 个重名行/960 个唯一名）会让
-    # ``cov_ok[n]`` 返回 Series → 布尔判断直接崩。与 builders.common 的
-    # run_neutralization 同口径：保留最后一行（upsert 语义）。
-    cov_ok = (registry.drop_duplicates(subset="name", keep="last")
-              .set_index("name")["coverage"])
-    cands = [n for n in quality.index
-             if n in cov_ok.index and cov_ok[n] >= MIN_COVERAGE][:DEDUP_TOP_CANDIDATES]
+    # 消融开关必须**显式**移出候选池：此前低覆盖族靠 cov 门槛被动挡住，
+    # 去掉 cov 门槛后若仍只靠「保留席位」实现开关，族内因子会从候选池旁路入选。
+    if not INCLUDE_FUNDAMENTAL:
+        quality = quality.drop(
+            index=[n for n in quality.index if n in FUNDAMENTAL_FAMILY_SETS])
+    if not include_alt:
+        quality = quality.drop(
+            index=[n for n in quality.index if n in ALT_FAMILY_SETS])
+    cands = _select_top_candidates(quality, DEDUP_TOP_CANDIDATES,
+                                   alpha360_cap=a360_cap)
     # 基本面慢变量族（A族股东结构 + B族财务报表）IC 弱于量价：先为其保留固定席位
     # （按当期 |IC| 择优），其余席位交 DPP 去冗余填充，避免照 IC 排序或 DPP 质量项
     # 将其整体挤出而静默缺席。消融（INCLUDE_FUNDAMENTAL=False）时整个族退出。
@@ -616,20 +731,17 @@ def select_features_for_year(year: int, horizon: int, ic_cache: pd.DataFrame,
         # 缓存、``cov_ok`` 来自 registry，两者可以不一致（2026-11-12 退登记
         # 129 个因子后，ic 缓存仍留着它们的列 ⇒ 无守卫直接 KeyError 崩）。
         # 另类族那条分支本来就有守卫，这里漏了。
-        ab_ok = [n for n in quality.index
-                 if n in FUNDAMENTAL_FAMILY_SETS and n in cov_ok.index
-                 and cov_ok[n] >= MIN_COVERAGE]
+        ab_ok = [n for n in quality.index if n in FUNDAMENTAL_FAMILY_SETS]
         reserved = ab_ok[:min(len(ab_ok), RESERVED_FUNDAMENTAL_SLOTS)]
-        _extra = [n for n in cov_ok.index
-                  if n in FUNDAMENTAL_FAMILY_SETS and cov_ok[n] >= MIN_COVERAGE
+        _extra = [n for n in quality.index
+                  if n in FUNDAMENTAL_FAMILY_SETS
                   and n not in cands and n not in reserved]
     # 另类数据族（事件/资金流/状态）：IC 更弱且覆盖稀疏，单列保留席位 +
     # 低覆盖率门槛；同时放进 DPP 候选池，让它们与量价在同一去冗余框架下竞争。
     if include_alt:
-        reserved = reserved + _reserve_alt(quality, cov_ok)
+        reserved = reserved + _reserve_alt(quality)
         _extra = _extra + [n for n in quality.index
-                           if n in ALT_FAMILY_SETS and n in cov_ok.index
-                           and cov_ok[n] >= ALT_MIN_COVERAGE
+                           if n in ALT_FAMILY_SETS
                            and n not in cands and n not in reserved]
     cands = cands + _extra
     # exclude 对 _extra 路径同样生效：_extra 从 registry（cov_ok）取名而非
@@ -730,7 +842,7 @@ def stage_select(quick: bool = False,
     t0 = time.time()
     root = ds_root()
     registry = pd.read_csv(root / "registry.csv")
-    store = FeatureStore(PANELS_DIR or root / "panels", name_dir=NAME_DIR)
+    store = FeatureStore(PANELS_DIR or root / "panels", cap=220, name_dir=NAME_DIR)
     base = load_base()
     all_days = base["close"].index
     sel_dir = OUT / "selection"
@@ -804,7 +916,7 @@ def stage_predict(quick: bool = False, only_horizons: list[int] | None = None):
     close = base["close"]
     all_days = close.index
     store = FeatureStore(PANELS_DIR or root / "panels", name_dir=NAME_DIR)
-    models = _build_model_grid()
+    models = _build_model_grid(include_extra=bool(MODEL_FILTER))
     if MODEL_FILTER:
         models = {k: v for k, v in models.items() if k in MODEL_FILTER}
         log.info("+++ 模型子集：只跑 %s", sorted(models))
@@ -1087,9 +1199,12 @@ def _selection_fp() -> str:
         "include_fundamental": INCLUDE_FUNDAMENTAL,
         "include_alt": INCLUDE_ALT,
         "rre": [RRE_MIN_AUTOCORR, RRE_STRIDE],
-        "sel_consts": [MAX_FEATURES, MIN_COVERAGE, ALT_MIN_COVERAGE,
+        "sel_consts": [MAX_FEATURES, MIN_IC_DAYS,
                        RESERVED_FUNDAMENTAL_SLOTS, RESERVED_ALT_SLOTS,
                        DEDUP_TOP_CANDIDATES, DPP_SIGMA, QUALITY_WINDOW],
+        # P1 选择治理开关：仅在非默认值时入指纹，默认态与历史指纹逐字节一致
+        **({"alpha360_cap": ALPHA360_CAP} if ALPHA360_CAP >= 0 else {}),
+        **({"quality_metric": QUALITY_METRIC} if QUALITY_METRIC != "ic" else {}),
     })
 
 
@@ -1141,6 +1256,13 @@ def _predict_fp(years: list[int]) -> str:
         # 模型子集（2026-10-26）：只在非空时入指纹，避免给既有全网格产物
         # 平白制造指纹失配（空 = 历史口径逐字节不变）
         **({"model_filter": list(MODEL_FILTER)} if MODEL_FILTER else {}),
+        **({
+            "extra_models": {
+                k: [v["key"], v["params"], v["window"]]
+                for k, v in _build_model_grid(include_extra=True).items()
+                if k in MODEL_FILTER and k not in grid
+            }
+        } if MODEL_FILTER and any(k not in grid for k in MODEL_FILTER) else {}),
     })
 
 
@@ -1184,14 +1306,13 @@ def stage_backtest(quick: bool = False, execution: str = "open"):
     """
     from backtest.costs import default_costs
     from backtest.engine import VectorBacktest, build_execution_split
-    from scripts.common.portfolio_common import neutralize_panel
+    from factor.preprocessing import neutralize
     from strategy.cross_section import TopFracLongOnly
 
     t0 = time.time()
     base = load_base()
     close = base["close"]
-    mask = base["mask"].astype(bool)
-    mask_same = load_same_day_mask() if execution == "close" else None
+    buy_same, sell_same = load_same_day_masks()
     cov = base["cov"]
     costs = default_costs()
     eq_dir = OUT / f"equity{_exec_sfx(execution)}"
@@ -1223,13 +1344,18 @@ def stage_backtest(quick: bool = False, execution: str = "open"):
         fwd = close.pct_change(fill_method=None) if h == 1 else \
             close.pct_change(h, fill_method=None).shift(-h)
         fwd = fwd.loc[oos_days]
-        mask_oos = mask.reindex(index=oos_days, columns=close.columns).fillna(True)
-        mask_same_oos = None if mask_same is None else mask_same.reindex(
-            index=oos_days, columns=close.columns).fillna(True)
+        buy_oos = buy_same.reindex(index=oos_days, columns=close.columns).fillna(True)
+        sell_oos = sell_same.reindex(index=oos_days, columns=close.columns).fillna(True)
 
         sig_variants = {"raw": pred}
         try:
-            sig_variants["neut"] = neutralize_panel(pred, cov)
+            sig_variants["neut"] = neutralize(
+                pred,
+                market_cap_panel=cov.get("size"),
+                industry_panel=cov.get("industry"),
+                extra_covariates={k: v for k, v in cov.items()
+                                  if k not in ("size", "industry")},
+            )
         except Exception as e:  # noqa: BLE001
             log.warning("中性化失败（退化为 raw）: %s", str(e)[:80])
 
@@ -1250,17 +1376,17 @@ def stage_backtest(quick: bool = False, execution: str = "open"):
                         strat = TopFracLongOnly(frac=frac, weight_mode="equal")
                         rb_exec = None
                         exec_split = None
-                        sig_used = sig
                         if execution != "close":
                             # 次日执行价模式（仅 h=1）：信号 shift(1)（T 收盘产生的
-                            # 信号在 T+1 执行），调仓日 = 信号日次一交易日；可交易性
-                            # 用信号预掩码（mask[T] 已含 T 与 T+1 两天 ⇒ 先掩码再位移；
-                            # 引擎 executable_mask 会重归一多头、抹掉执行价分段）
+                            # 信号在 T+1 执行），调仓日 = 信号日次一交易日。
+                            # 可交易性不再预掩码信号（那会把已持有的票踢出目标、
+                            # 等于强制平仓）：改为给引擎传执行日方向掩码，由引擎
+                            # 单边约束「不可买不加仓 / 不可卖不减仓」。
                             if h != 1:
                                 log.warning("[execution=%s] 跳过 h>1: %s",
                                             execution, run_id)
                                 continue
-                            sig_used = apply_execution_mask(sig, mask_oos)
+                            sig_used = sig.shift(1)
                             s_ = pd.Series(oos_days, index=oos_days)
                             period = {"D": "D", "W": "W"}.get(freq, "M")
                             firsts = s_.groupby(s_.index.to_period(period)).first()
@@ -1284,12 +1410,15 @@ def stage_backtest(quick: bool = False, execution: str = "open"):
                         try:
                             if execution != "close":
                                 res = bt.run(sig_used, fwd, horizon=1,
+                                             buyable_mask=buy_oos,
+                                             sellable_mask=sell_oos,
                                              rebalance_days=rb_exec,
                                              execution_split=exec_split)
                             else:
-                                # T 日收盘成交 ⇒ 同日掩码（mask_oos 会多看 T+1）
-                                res = bt.run(sig, fwd, executable_mask=mask_same_oos,
-                                             horizon=h, rebalance_days=rb_exec)
+                                res = bt.run(sig, fwd, horizon=h,
+                                             buyable_mask=buy_oos,
+                                             sellable_mask=sell_oos,
+                                             rebalance_days=rb_exec)
                         except ValueError as e:
                             log.warning("[%s] 不可行: %s", run_id, str(e)[:100])
                             continue
@@ -1370,8 +1499,9 @@ def stage_smallcap(quick: bool = False):
 
     pred = pd.read_parquet(pf)
     oos_days = pred.index
-    mask_same_oos = load_same_day_mask().reindex(
-        index=oos_days, columns=close.columns).fillna(True)
+    buy_same, sell_same = load_same_day_masks()
+    buy_oos = buy_same.reindex(index=oos_days, columns=close.columns).fillna(True)
+    sell_oos = sell_same.reindex(index=oos_days, columns=close.columns).fillna(True)
     fwd = close.pct_change(fill_method=None)   # h=1 单日收益，引擎约定
     fwd = fwd.loc[oos_days]
     bench_idx = base["bench_index"].reindex(oos_days).fillna(0.0)
@@ -1415,9 +1545,10 @@ def stage_smallcap(quick: bool = False):
                 bt = VectorBacktest(strategy=strat, rebalance_freq=freq,
                                     initial_capital=1_000_000.0, costs=costs)
                 try:
-                    # T 日收盘成交 ⇒ 同日掩码（base["mask"] 是 T+1 口径，不能用）
-                    res = bt.run(sig, fwd, executable_mask=mask_same_oos,
-                                 horizon=h, rebalance_days=rb)
+                    # T 日收盘成交：方向掩码按当日状态约束（不可卖不减仓）
+                    res = bt.run(sig, fwd, horizon=h,
+                                 buyable_mask=buy_oos, sellable_mask=sell_oos,
+                                 rebalance_days=rb)
                 except ValueError as e:
                     log.warning("[%s] 不可行: %s", run_id, str(e)[:100])
                     continue
@@ -1482,8 +1613,7 @@ def stage_ensemble(quick: bool = False, execution: str = "open"):
     t0 = time.time()
     base = load_base()
     close = base["close"]
-    mask = base["mask"].astype(bool)
-    mask_same = load_same_day_mask() if execution == "close" else None
+    buy_same, sell_same = load_same_day_masks()
     cov = base["cov"]
     costs = default_costs()
     h, freq, wmode = 1, "M", "equal"
@@ -1516,9 +1646,8 @@ def stage_ensemble(quick: bool = False, execution: str = "open"):
     # 系统性稀释（2026-09-08 ortho 集成实测 +9.9% vs 主口径 +13.3%）。
     oos_days = variants["ens_rgr"].index
     fwd = fwd.loc[oos_days]
-    mask_oos = mask.reindex(index=oos_days, columns=close.columns).fillna(True)
-    mask_same_oos = None if mask_same is None else mask_same.reindex(
-        index=oos_days, columns=close.columns).fillna(True)
+    buy_oos = buy_same.reindex(index=oos_days, columns=close.columns).fillna(True)
+    sell_oos = sell_same.reindex(index=oos_days, columns=close.columns).fillna(True)
     bench_idx = base["bench_index"].reindex(oos_days).fillna(0.0)
     bench_eqw = base["bench_eqw"].reindex(oos_days).fillna(0.0)
 
@@ -1556,14 +1685,16 @@ def stage_ensemble(quick: bool = False, execution: str = "open"):
                                     initial_capital=1_000_000.0, costs=costs)
                 try:
                     if execution == "close":
-                        # T 日收盘成交 ⇒ 同日掩码
-                        res = bt.run(sg, fwd, executable_mask=mask_same_oos,
-                                     horizon=h, rebalance_days=None)
+                        res = bt.run(sg, fwd, horizon=h,
+                                     buyable_mask=buy_oos,
+                                     sellable_mask=sell_oos,
+                                     rebalance_days=None)
                     else:
-                        # mask[T] 含 T 与 T+1 两天 ⇒ 先掩码再位移；引擎
-                        # executable_mask 会重归一多头、抹掉执行价分段
-                        res = bt.run(apply_execution_mask(sg, mask_oos), fwd,
-                                     horizon=1, rebalance_days=rb_exec,
+                        # 信号只做位移；可交易性交给引擎按方向约束
+                        res = bt.run(sg.shift(1), fwd, horizon=1,
+                                     buyable_mask=buy_oos,
+                                     sellable_mask=sell_oos,
+                                     rebalance_days=rb_exec,
                                      execution_split=exec_split)
                 except ValueError as e:
                     log.warning("[%s] 不可行: %s", run_id, str(e)[:100])
@@ -1632,6 +1763,12 @@ def main():
                     help="强制入模臂：逗号分隔的特征名，select 阶段绕过候选池竞争"
                          "直接追加进最终特征集（E4 换注入方式）；只有 panels/ 原始版"
                          "的因子自动走 name_dir 旁路；须配 --out-tag 防覆盖")
+    ap.add_argument("--alpha360-cap", type=int, default=-1,
+                    help="P1 特征治理：alpha360_* 进 DPP 候选池的席位上限（-1=不限；"
+                         "0=整族移出；N>0=按 OHLCVV 通道轮转至多 N 席；非负须配 --out-tag）")
+    ap.add_argument("--quality-metric", default="ic", choices=["ic", "icir"],
+                    help="P1 特征治理：质量窗打分口径（ic=历史 |mean(IC)|；"
+                         "icir=|ICIR|+前后半窗同号约束；非默认须配 --out-tag）")
     ap.add_argument("--tradable-labels", action="store_true",
                     help="训练标签掩掉买不进的样本（T+1 成交口径可交易掩码）；"
                          "默认关闭 = 主实验现行口径。须配 --out-tag 防覆盖")
@@ -1684,6 +1821,17 @@ def main():
     global NEWS_FEATURES_ON
     global MODEL_FILTER
     global PREDICT_YEARS, FORCE_PREDICT
+    global ALPHA360_CAP, QUALITY_METRIC
+    if args.alpha360_cap >= 0:
+        if not args.out_tag:
+            ap.error("--alpha360-cap >= 0 须配 --out-tag：防覆盖主实验 selection/pred")
+        ALPHA360_CAP = int(args.alpha360_cap)
+        log.info("+++ P1 特征治理：alpha360 席位上限 = %d", ALPHA360_CAP)
+    if args.quality_metric != "ic":
+        if not args.out_tag:
+            ap.error("--quality-metric != ic 须配 --out-tag：防覆盖主实验 selection/pred")
+        QUALITY_METRIC = args.quality_metric
+        log.info("+++ P1 特征治理：质量窗打分口径 = %s（含前后半窗同号约束）", QUALITY_METRIC)
     if args.sc_model:
         SC_MODEL = args.sc_model
         log.info("+++ smallcap 信号模型 -> %s（产物加 __%s 后缀）",
@@ -1770,7 +1918,7 @@ def main():
         if not args.out_tag:
             ap.error("--models 须配 --out-tag：否则 pred/equity 产物与主实验"
                      "同目录同名，exists-skip 不会重跑（静默混口径）")
-        _known = set(_build_model_grid())
+        _known = set(_build_model_grid(include_extra=True))
         MODEL_FILTER = tuple(n.strip() for n in args.models.split(",")
                              if n.strip())
         _bad = [n for n in MODEL_FILTER if n not in _known]

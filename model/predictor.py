@@ -36,8 +36,8 @@ log = logging.getLogger(__name__)
 
 __all__ = [
     "BasePredictor", "RidgePredictor", "LGBMPredictor", "LGBRankerPredictor",
-    "TabICLPredictor", "TabPFNPredictor", "PREDICTORS", "fit_predict_oos",
-    "rolling_oos", "grid_of",
+    "TabICLPredictor", "TabPFNPredictor", "CausiloPredictor", "PREDICTORS",
+    "fit_predict_oos", "rolling_oos", "grid_of",
 ]
 
 
@@ -76,6 +76,58 @@ def long_feature_matrix(features: Mapping[str, pd.DataFrame], names: list[str],
 
 def _to_panel(values: np.ndarray, idx: pd.Index, cols: pd.Index) -> pd.DataFrame:
     return pd.DataFrame(values.reshape(len(idx), len(cols)), index=idx, columns=cols)
+
+
+def _stratified_context_sample(
+    X: np.ndarray, y: np.ndarray, dates: np.ndarray,
+    max_samples: int, seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray]:
+    """按交易日分层抽取 ICL context（每日近似等额配额 + 固定 seed）。
+
+    行序 = 日期优先。若直接 ``Xv[-N:]`` 截断，全A 单日约 5000 行 ⇒ 20k
+    context 只覆盖最近 4 天，ICL 看不到横跨多月的截面规律。改为：先按
+    交易日分组，每日配额 ``max(1, max_samples // n_days)``，每日随机取
+    ``min(配额, 当日有效行数)``；总量不足时用未选行随机补齐；最后按原始
+    行号升序返回，保持时间顺序。
+
+    ``max_samples < n_days`` 时随机保留 ``max_samples`` 个交易日、每日 1 行。
+    """
+    n = len(y)
+    if n == 0 or max_samples >= n:
+        return X, y
+
+    rng = np.random.default_rng(seed)
+    _uniq, inv = np.unique(dates, return_inverse=True)
+    counts = np.bincount(inv, minlength=len(_uniq))
+    order = np.argsort(inv, kind="stable")
+    bounds = np.concatenate(([0], np.cumsum(counts)))
+
+    day_ids = np.arange(len(_uniq))
+    if len(day_ids) > max_samples:
+        day_ids = np.sort(rng.choice(day_ids, size=max_samples, replace=False))
+    quota = max(1, max_samples // len(day_ids))
+
+    used = np.zeros(n, dtype=bool)
+    picked: list[np.ndarray] = []
+    remaining = max_samples
+    for j in day_ids:
+        rows = order[bounds[j]:bounds[j + 1]]
+        take = min(quota, len(rows), remaining)
+        if take <= 0:
+            continue
+        sel = rows if take == len(rows) else rng.choice(rows, size=take, replace=False)
+        picked.append(sel)
+        used[sel] = True
+        remaining -= take
+
+    if remaining > 0:
+        rest = np.flatnonzero(~used)
+        extra = min(remaining, len(rest))
+        if extra > 0:
+            picked.append(rng.choice(rest, size=extra, replace=False))
+
+    sel = np.sort(np.concatenate(picked)) if picked else np.array([], dtype=int)
+    return X[sel], y[sel]
 
 
 # ---------------------------------------------------------------------------
@@ -269,8 +321,9 @@ class TabICLPredictor(BasePredictor):
         if len(yv) < 200:
             raise ValueError(f"tabicl 有效样本不足: {len(yv)} < 200")
 
-        Xv = Xv[-self.max_context_samples:]
-        yv = yv[-self.max_context_samples:]
+        dates_rep = np.repeat(idx.values, len(cols))[valid]
+        Xv, yv = _stratified_context_sample(
+            Xv, yv, dates_rep, self.max_context_samples, self.seed)
         # n_estimators 默认 8（ensemble 次数）在 CPU 上过慢；2 为速度/方差折中
         self._model = TabICLRegressor(
             device=self.device, n_estimators=self.n_estimators,
@@ -307,7 +360,8 @@ class LGBRankerPredictor(BasePredictor):
     def __init__(self, n_estimators: int = 300, learning_rate: float = 0.05,
                  num_leaves: int = 31, max_depth: int = 6,
                  min_child_samples: int = 20, n_jobs: int = -1, seed: int = 42,
-                 labels_bins: int = 2, objective: str = "rank_xendcg"):
+                 labels_bins: int = 2, objective: str = "rank_xendcg",
+                 bin_edges: tuple[float, ...] | list[float] | None = None):
         self.n_estimators = n_estimators
         self.learning_rate = learning_rate
         self.num_leaves = num_leaves
@@ -317,6 +371,14 @@ class LGBRankerPredictor(BasePredictor):
         self.seed = seed
         self.labels_bins = labels_bins
         self.objective = objective
+        self.bin_edges = tuple(float(e) for e in bin_edges) if bin_edges is not None else None
+        if self.bin_edges is not None:
+            inner = [e for e in self.bin_edges if 0.0 < e < 1.0]
+            if not inner or sorted(inner) != inner or len(set(inner)) != len(inner):
+                raise ValueError(
+                    f"bin_edges 须含严格递增的 (0, 1) 分位切点，got {self.bin_edges!r}")
+            if any(e < 0.0 or e > 1.0 for e in self.bin_edges):
+                raise ValueError(f"bin_edges 须在 [0, 1] 内，got {self.bin_edges!r}")
 
     def fit(self, features: Mapping[str, pd.DataFrame],
            labels: pd.DataFrame) -> "LGBRankerPredictor":
@@ -348,7 +410,14 @@ class LGBRankerPredictor(BasePredictor):
         day_mask = group_sizes > 0
         group_sizes = group_sizes[day_mask]
 
-        # 按日组离散化标签到 N_BINS 个桶，收益越高桶号越大
+        # 按日组离散化标签到整数档位，收益越高档位越大：
+        # - bin_edges 指定时（如 (0, 0.5, 0.8, 0.95, 1.0) → 档位 0/1/2/3），
+        #   配 rank_xendcg 的指数增益 2^y-1 (0/1/3/7) 把梯度集中到头部股票；
+        # - 未指定时保持历史等频 N_BINS 切分（默认二分，零回归）。
+        inner_edges = (
+            [e for e in self.bin_edges if 0.0 < e < 1.0]
+            if self.bin_edges is not None else None
+        )
         y_int = np.zeros(len(yv), dtype=int)
         pos = 0
         labels_2d = labels.reindex(index=idx, columns=cols).values
@@ -358,15 +427,18 @@ class LGBRankerPredictor(BasePredictor):
             row = labels_2d[i]
             vals = row[~np.isnan(row)]
             n = len(vals)
-            if N_BINS >= n:
-                ranks = pd.Series(vals).rank(method="dense").astype(int) - 1
+            if inner_edges is not None:
+                qs = np.quantile(vals, inner_edges)
+                ranks_arr = np.digitize(vals, qs, right=True).astype(int)
+            elif N_BINS >= n:
+                ranks_arr = (pd.Series(vals).rank(method="dense").astype(int) - 1).values
             else:
                 # 截面内等频分桶；duplicates="drop" 去重，NaN 兜底为 0
                 ranks = pd.Series(
                     pd.qcut(vals, N_BINS, labels=False, duplicates="drop"))
-                ranks = ranks.fillna(0).astype(int)
-            y_int[pos:pos + len(ranks)] = ranks.values
-            pos += len(ranks)
+                ranks_arr = ranks.fillna(0).astype(int).values
+            y_int[pos:pos + len(ranks_arr)] = ranks_arr
+            pos += len(ranks_arr)
 
         self._model = LGBMRanker(
             n_estimators=self.n_estimators, learning_rate=self.learning_rate,
@@ -431,8 +503,9 @@ class TabPFNPredictor(BasePredictor):
         if len(yv) < 200:
             raise ValueError(f"tabpfn 有效样本不足: {len(yv)} < 200")
 
-        Xv = Xv[-self.max_context_samples:]
-        yv = yv[-self.max_context_samples:]
+        dates_rep = np.repeat(idx.values, len(cols))[valid]
+        Xv, yv = _stratified_context_sample(
+            Xv, yv, dates_rep, self.max_context_samples, self.seed)
         # tabpfn>=8.x：v3 默认模型，random_state 仍在；CPU 大样本须显式放开
         # （v3 默认 CPU 上限 5000 行；v2.x 时代是 1000 行）。
         allow_cpu = {"ignore_pretraining_limits": True} if self.device == "cpu" else {}
@@ -456,12 +529,74 @@ class TabPFNPredictor(BasePredictor):
         return standardize_zscore(_to_panel(out, idx, cols))
 
 
+class CausiloPredictor(BasePredictor):
+    """Causilo 表格基础模型（因果结构发现 + in-context learning）。
+
+    与 TabICL/TabPFN 同一范式：``fit`` 只保留 context（按交易日分层抽样，
+    见 :func:`_stratified_context_sample`），``predict`` 分块 forward。
+    权重首次 fit 自动从 HuggingFace 下载（缓存于
+    ``~/.cache/huggingface/hub/models--nums-ai--causilo-1.5``），无 license 门槛。
+
+    NaN 约定与 TabICL 一致：fit 丢 any-NaN 行；predict 的 NaN 特征填 0。
+    """
+
+    name = "causilo"
+
+    def __init__(self, max_context_samples: int = 20000, device: str = "cpu",
+                 chunk_size: int = 5000, n_estimators: int = 2, seed: int = 42):
+        self.max_context_samples = int(max_context_samples)
+        self.device = device
+        self.chunk_size = int(chunk_size)
+        self.n_estimators = int(n_estimators)
+        self.seed = seed
+
+    def fit(self, features: Mapping[str, pd.DataFrame],
+            labels: pd.DataFrame) -> "CausiloPredictor":
+        try:
+            from causilo import CausiloRegressor
+        except ImportError as e:
+            raise ImportError("CausiloPredictor 需要 causilo：pip install causilo") from e
+
+        idx, cols = _grid(features, labels)
+        self.feature_names_ = sorted(features.keys())
+        X = long_feature_matrix(features, self.feature_names_, idx, cols)
+        y = labels.reindex(index=idx, columns=cols).values.ravel()
+
+        valid = ~np.isnan(X).any(axis=1) & ~np.isnan(y)
+        Xv, yv = X[valid], y[valid]
+        if len(yv) < 200:
+            raise ValueError(f"causilo 有效样本不足: {len(yv)} < 200")
+
+        dates_rep = np.repeat(idx.values, len(cols))[valid]
+        Xv, yv = _stratified_context_sample(
+            Xv, yv, dates_rep, self.max_context_samples, self.seed)
+        self._model = CausiloRegressor(
+            n_estimators=self.n_estimators, device=self.device,
+            random_state=self.seed, max_context=self.max_context_samples)
+        self._model.fit(Xv, yv)
+        self.n_samples_ = int(len(yv))
+        return self
+
+    def predict(self, features: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
+        self._check_features(features)
+        idx, cols = _grid(features)
+        X = long_feature_matrix(features, self.feature_names_, idx, cols)
+        X = np.nan_to_num(X, nan=0.0)
+
+        out = np.full(X.shape[0], np.nan)
+        for s in range(0, X.shape[0], self.chunk_size):
+            e = min(s + self.chunk_size, X.shape[0])
+            out[s:e] = self._model.predict(X[s:e])
+        return standardize_zscore(_to_panel(out, idx, cols))
+
+
 PREDICTORS: dict[str, type[BasePredictor]] = {
     "ridge": RidgePredictor,
     "gbdt": LGBMPredictor,
     "ranker": LGBRankerPredictor,
     "tabicl": TabICLPredictor,
     "tabpfn": TabPFNPredictor,
+    "causilo": CausiloPredictor,
 }
 
 

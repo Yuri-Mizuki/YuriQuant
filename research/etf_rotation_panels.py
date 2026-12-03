@@ -215,3 +215,9 @@ def build_extra_panels(close: pd.DataFrame, panels: dict,
         panels["mom_prem_f90"] = mom.where(pr <= 0.90)
         panels["mom_prem_f80_crowd"] = panels["mom_prem_f80"].where(crowd <= 0.80)
     return panels
+
+
+def defense_level(close: pd.DataFrame, trend_ma: int = DEF_TREND_MA) -> pd.Series:
+    """生产防御腿净值：黄金在均线上 → 债金 50/50，跌破 → 当期纯债；月末定格。"""
+    return build_defense(close, trend_ma=trend_ma,
+                         rebal_days=month_rebalance_union(close.index))["mix_trend"]

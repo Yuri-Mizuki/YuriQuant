@@ -16,8 +16,11 @@
 --out reports/monitoring/seed_v1w2_h1020slow.parquet`` 重建。
 
 ⚠️ 环境注记：慢信号因子数随本机 ``panels_neu`` 实体而变（本机 2026-10-17
-补齐 P5 后 72/72 就绪，div_yield_ttm 因 dividend 表仅 520 只为空面板被自然
+补齐 P5 后 72/72 就绪，div_yield_ttm 为空面板被自然
 排除；好机器记录为 81 因子族）——换机或面板变更后**须重跑本脚本**再跑监控。
+（2026-11-30 修复：空面板真因不是 dividend 表只有 520 只，而是 pandas 3 的
+Copy-on-Write 让 ``col.loc[...] =`` 写不回原表；代码已修，面板待下次基本面
+重建后出现。）
 
 用法:
     python scripts/reporting/build_monitor_seed.py                 # dingban（h1w=0.25）

@@ -216,8 +216,9 @@ def _auto_alpha_scale(z: np.ndarray, Sigma: np.ndarray, *, budget: float = 1.0) 
 def _filter_min_weight(w: pd.Series, min_weight: float) -> pd.Series:
     """min_weight 近似后处理：微仓清零后按多空组独立重新归一（非凸约束无法精确进 QP）。
 
-    多空口径与回测引擎 _apply_executable_mask 一致：多头组（w>0）与空头组（w<0）
-    各自归一，保持净敞口结构。注：行业/预算等式约束可能被轻微破坏（近似）。
+    这是**求解器内部**的权重整理（微仓清零后保持多空结构），与回测引擎的
+    可交易性约束无关——引擎不会对目标权重做归一化，也不会把不可交易写成 0。
+    注：行业/预算等式约束可能被轻微破坏（近似）。
     """
     small = ((w > 0) & (w < min_weight)) | ((w < 0) & (w > -min_weight))
     if not small.any():
