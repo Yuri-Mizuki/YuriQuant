@@ -40,32 +40,22 @@ ROLL_DIR = ROOT / "reports" / "alla_rolling"
 #: 删了之后所有中性化/builder 仍会 `FileNotFoundError`。
 BASE_DIR = ROLL_DIR / "_base"
 
-#: 基本面慢变量族（A 族股东结构 + B 族财务报表）——用于 DPP 保留席位与
-#: ``panels_neu_fundind`` 的「只剥行业」分支。常量随共享底座下沉。
-HOLDER_SETS = {
-    "holder_num_chg", "holder_num_yoy", "inst_holding",
-    "top10_hhi", "top10_holding", "top1_holding", "top5_holding",
-}
-FUNDAMENTAL_SETS = {
-    "ln_mktcap", "float_ratio",
-    "ep_ttm", "bp", "sp_ttm", "pcf_ttm", "pcf", "fcf_yield", "netcf_yield", "peg",
-    "div_yield", "div_yield_ttm", "div_payout_ratio",
-    "roe_ttm", "roa_ttm", "gross_margin", "net_margin", "accruals", "roic_ttm",
-    "fin_exp_ratio_ttm", "asset_turnover_ttm", "inv_turnover_ttm", "recv_turnover_ttm",
-    "leverage", "rev_growth_yoy", "np_growth_yoy", "np_growth_sq_yoy", "np_growth_sq_qoq",
-    "rev_growth_sq_yoy", "rev_growth_sq_qoq", "oppro_growth_sq_yoy", "oppro_growth_sq_qoq",
-    "np_ded_growth_ttm_yoy", "cfo_growth_ttm_yoy",
-    "goodwill_ratio", "pledge_ratio", "pledge_holder_ratio", "frozen_ratio",
-    "profit_notice_chg", "profit_express_np_yoy", "profit_express_rev_yoy",
-    "np_ded_ratio", "main_profit_ratio", "ebit_margin",
-    "altman_zscore", "debt_to_ebitda", "interest_coverage",
-    "np_rev_gap", "rev_recv_gap", "cfo_to_np",
-    "margin_delta_ttm", "np_accel_sq", "roe_vol_pit",
-    "risky_asset_ratio", "div_growth_yoy", "div_consecutive_years",
-    "sue_q", "asset_growth_yoy", "capex_intensity", "spsr", "bonus_freq_3y",
-    "ccc", "report_delay", "piotroski_f", "inv_rev_gap",
-}
-FUNDAMENTAL_FAMILY_SETS = HOLDER_SETS | FUNDAMENTAL_SETS
+#: 基本面慢变量族（真源已收口至 ``research.factor_pool``，此处转出口保持兼容）。
+from research.factor_pool import (  # noqa: E402
+    ALT_EVENT_SETS,
+    ALT_FAMILY_SETS,
+    ALT_FLOW_SETS,
+    ALT_STATUS_SETS,
+    ALT_SUBFAMILIES,
+    FUNDAMENTAL_FAMILY_SETS,
+    FUNDAMENTAL_SETS,
+    HOLDER_SETS,
+    clear_pool_exclusions_cache,
+    neutralize_factor_panel,
+    neutralize_mode,
+    pool_exclusions,
+    resolve_panel_path,
+)
 
 
 def ds_root() -> Path:

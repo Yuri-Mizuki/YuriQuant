@@ -129,8 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--date", default=None, metavar="YYYYMMDD",
                    help="预测日；缺省 = 缓存最新交易日（此时跳过数据更新）")
     r.add_argument("--preset", default="dingban",
-                   choices=["legacy", "dingban", "v1w2-cheap"],
-                   help="口径预设（定版 = dingban）")
+                   choices=["legacy", "dingban", "focus", "dingban_f50", "v1w2-cheap"],
+                   help="口径预设（定版 = dingban；集中档 = focus）")
     r.add_argument("--out-tag", default=None, help="产物目录后缀，如 _solo")
     r.add_argument("--log-file", default=None, help="日志文件路径")
     r.add_argument("--strict-status", action="store_true",

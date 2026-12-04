@@ -29,8 +29,8 @@
 #    走这条路，而不是解禁原面板。
 # =============================================================================
 
-version: 2
-updated: "2026-12-02"
+version: 3
+updated: "2026-12-03"
 evidence: reports/structural_fake_panels/ · reports/limit_pos/tradable_p0/report.md
 
 exclude:
@@ -75,3 +75,11 @@ exclude:
   - name: limit_pos
     reason: 收益 100% 来自次日买不进的封板股（可交易口径 −55.6%/年），纸面陷阱
     symptom: "T+1 tradable IC 反号 (−0.0515 / t=−20.2)"
+
+  # ---- 纯 Barra 规模风险因子：对数总市值（2026-12-03 永久移出选股特征池）----
+  # 实测：ln_mktcap 此前误列在 FUNDAMENTAL_SETS 中，导致 ortho_fundind 覆盖层跳过
+  # 市值中性化（与 ln(market_cap) 截面相关 +0.8977）并抢占基本面保留席位。
+  # 规模暴露应由组合层显式控制（可调、可降级），不应隐式混入选股模型特征池。
+  - name: ln_mktcap
+    reason: 纯 Barra Size 风险暴露而非选股 alpha；规模偏好应由组合层显式控制
+    symptom: "ortho_fundind 覆盖层 corr(ln_mcap)=+0.8977，绕过中性化"

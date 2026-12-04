@@ -130,21 +130,41 @@ def solo_weights(ranking: pd.DataFrame, date: pd.Timestamp, k: int | None = None
                  gross_exposure: float | None = None,
                  min_holdings: int | None = None,
                  adv20: pd.Series | None = None,
-                 min_adv: float = 0.0) -> pd.Series:
-    """solo 目标权重（等权，行业去重，缓冲带由 ``prev`` 驱动）。
+                 min_adv: float = 0.0,
+                 *,
+                 mcap: pd.Series | None = None,
+                 slow_score: pd.Series | None = None,
+                 drop_mcap_pct: float = 0.0,
+                 drop_slow_pct: float = 0.0,
+                 size_tilt: float = 0.0,
+                 dynamic_size_tilt: bool = False,
+                 overlay_weight: float = 1.0) -> pd.Series:
+    """solo 目标权重（等权，行业去重，缓冲带由 ``prev`` 驱动，支持 ``d3+s30+a15`` / ``dynA`` / 阶梯降仓）。
 
     ``k`` / ``max_per_sector`` / ``gross_exposure`` / ``min_holdings`` 缺省取登记表
     （``_SOLO``）；显式传入即覆盖（消融/敏感性分析/实盘硬风控用）。
-    ``adv20``（信号日滚动 20 日均成交额，单位元）与 ``min_adv > 0`` 同时传入时，
-    在选股前过滤掉低于流动性地板的股票（无前视）。
+    ``overlay_weight``（如 ``topping-guard`` 阶梯倍率 1.0/0.8/0.6）会乘到总仓位上；
+    若开启 ``dynamic_size_tilt`` 且 ``overlay_weight < 1.0``，组合层市值旋钮自动归零。
     """
+    from research.focus_portfolio import apply_focus_gates_and_tilt_day
+
     k = _SOLO["k"] if k is None else k
     max_per_sector = _SOLO["max_per_sector"] if max_per_sector is None else max_per_sector
-    gross_exposure = (_SOLO.get("gross_exposure", 1.0)
-                      if gross_exposure is None else gross_exposure)
+    base_gross = (_SOLO.get("gross_exposure", 1.0)
+                  if gross_exposure is None else float(gross_exposure))
+    eff_gross = base_gross * float(overlay_weight)
     min_h = (_SOLO.get("min_holdings", 1)
              if min_holdings is None else int(min_holdings))
     scores = ranking["score"].dropna()
+    if mcap is None and "mktcap" in ranking.columns:
+        mcap = pd.to_numeric(ranking["mktcap"], errors="coerce")
+    if drop_mcap_pct > 0 or drop_slow_pct > 0 or size_tilt > 0:
+        scores = apply_focus_gates_and_tilt_day(
+            scores, mcap=mcap, slow_score=slow_score,
+            drop_mcap_pct=drop_mcap_pct, drop_slow_pct=drop_slow_pct,
+            size_tilt=size_tilt, dynamic_size_tilt=dynamic_size_tilt,
+            overlay_weight=overlay_weight,
+        )
     if "tradable" in ranking.columns:
         scores = scores.where(ranking.loc[scores.index, "tradable"].fillna(False))
     if adv20 is not None and min_adv > 0:
@@ -154,13 +174,32 @@ def solo_weights(ranking: pd.DataFrame, date: pd.Timestamp, k: int | None = None
               .astype(str) if "industry_l1" in ranking.columns
               else pd.Series("未知", index=scores.index))
     sectors = pd.DataFrame([sector], index=pd.DatetimeIndex([date]))
-    # 整套用登记参数构造（含 min_sectors）：live 与回测必须同一条代码路径。
-    # min_sectors 在 k=8 上 93 期从未触发（见 registry notes），故与不传时逐位相同。
     strat = SectorCappedBufferedTopKLongOnly(
         sectors, **{**_SOLO, "k": k, "max_per_sector": max_per_sector,
-                    "gross_exposure": gross_exposure, "min_holdings": min_h})
+                    "gross_exposure": eff_gross, "min_holdings": min_h})
     strat.seed_holdings(prev or set())
     return strat.get_weights_at(date, scores)
+
+
+def merge_tranche_holdings(tranche_frames: list[pd.DataFrame],
+                           total_capital: float) -> pd.DataFrame:
+    """合并多批次错峰子组合（E4b ``2sub``/``4sub``）为统一汇总持仓表。"""
+    non_empty = [df for df in tranche_frames if df is not None and not df.empty]
+    if not non_empty:
+        return pd.DataFrame(columns=["name", "industry", "shares", "amount", "weight_actual", "n_tranches"])
+    cat = pd.concat(non_empty, axis=0)
+    cat.index = cat.index.astype(str)
+    g = cat.groupby(level=0)
+    out = pd.DataFrame({
+        "name": g["name"].first() if "name" in cat.columns else "",
+        "industry": g["industry"].first() if "industry" in cat.columns else "",
+        "shares": g["shares"].sum().astype(int),
+        "amount": g["amount"].sum().astype(float),
+        "n_tranches": g.size().astype(int),
+    })
+    out["weight_actual"] = out["amount"] / float(total_capital) if total_capital > 0 else 0.0
+    out.index.name = "code"
+    return out.sort_values("amount", ascending=False)
 
 
 def compute_adv20(date: pd.Timestamp, codes: pd.Index | list[str],
@@ -317,22 +356,56 @@ def _ranking_for(date: str) -> Path:
     return max(hit, key=lambda p: p.stat().st_mtime)
 
 
+def _latest_tranche_holdings(tranche_dir: Path, up_to_ds: str) -> pd.DataFrame | None:
+    """取某批次目录中 ``<= up_to_ds`` 的最新一期持仓表。"""
+    if not tranche_dir.exists():
+        return None
+    cands = sorted(
+        (p for p in tranche_dir.glob("holdings_*.csv")
+         if p.stem.rsplit("_", 1)[-1].isdigit()
+         and p.stem.rsplit("_", 1)[-1] <= up_to_ds),
+        key=lambda p: p.stem.rsplit("_", 1)[-1],
+    )
+    if not cands:
+        return None
+    return pd.read_csv(cands[-1], dtype={"code": str}, index_col="code")
+
+
 def main() -> None:
+    from research.focus_portfolio import (
+        DEFAULT_DROP_MCAP_PCT,
+        DEFAULT_DROP_SLOW_PCT,
+        DEFAULT_SIZE_TILT,
+        load_live_slow_score_day,
+    )
+
     ap = argparse.ArgumentParser(description="yqcore-focus-k8 生产持仓生成器")
     ap.add_argument("--ranking", default=None,
                     help="出的榜 ranking_<ds>.csv（缺省=按信号日在 solo 链产物里找）")
     ap.add_argument("--date", default=None,
                     help="信号日 YYYYMMDD（缺省=当前账户最新一期，即日更只重估不换仓）")
-    ap.add_argument("--capital", type=float, default=100000.0, help="资金（元）")
+    ap.add_argument("--capital", type=float, default=100000.0, help="总资金（元）")
     ap.add_argument("--k", type=int, default=_SOLO["k"],
                     help=f"目标只数（缺省 = 登记表 {_SOLO['k']}）")
     ap.add_argument("--max-per-sector", type=int, default=_SOLO["max_per_sector"],
                     help=f"每申万一级最多几只（缺省 = 登记表 {_SOLO['max_per_sector']}）")
     ap.add_argument("--gross", type=float, default=None,
                     help="目标总仓位 0~1（缺省 = 登记表 1.0）。**风险档位旋钮**："
-                         "0.75 = 只投 75%%、余下留现金。"
-                         "不要用 --capital 减半代替 —— 策略权重恒归一到满仓，"
-                         "减资金只影响整手颗粒度，不降敞口")
+                         "0.75 = 只投 75%%、余下留现金")
+    ap.add_argument("--overlay", default="topping-guard",
+                    help="组合层过热降仓 overlay（缺省 topping-guard 阶梯 0.80/0.60；传空串关闭）")
+    ap.add_argument("--drop-mcap-pct", type=float, default=DEFAULT_DROP_MCAP_PCT,
+                    help=f"E4a 壳股地板：剔除市值截面后 X 分位（缺省 {DEFAULT_DROP_MCAP_PCT}）")
+    ap.add_argument("--drop-slow-pct", type=float, default=DEFAULT_DROP_SLOW_PCT,
+                    help=f"E3 基本面底线：剔除干净 B 族慢分后 X 分位（缺省 {DEFAULT_DROP_SLOW_PCT}）")
+    ap.add_argument("--size-tilt", type=float, default=DEFAULT_SIZE_TILT,
+                    help=f"组合层显式市值旋钮 α（缺省 {DEFAULT_SIZE_TILT}；0=关）")
+    ap.add_argument("--dynamic-size-tilt", action="store_true",
+                    help="可选 dynA：过热降仓周（overlay<1.0）自动将 size-tilt 降至 0")
+    ap.add_argument("--n-tranches", type=int, choices=(1, 2, 4), default=1,
+                    help="E4b 错峰子组合批次数（1=单批次，2=半月双批，4=周度四批）")
+    ap.add_argument("--tranche", type=int, default=0,
+                    help="当前调仓的批次编号（0..n-tranches-1，仅 n-tranches>1 生效）")
     ap.add_argument("--min-holdings", type=int, default=None,
                     help="单票权重上限分母（缺省 = 登记表；设 5 即单票恒 ≤20%%，不足留现金）")
     ap.add_argument("--min-adv-wan", type=float, default=0.0,
@@ -349,12 +422,20 @@ def main() -> None:
                     help="沿用 ranking.csv 的 tradable 列（默认改为信号日实时重算）")
     args = ap.parse_args()
 
-    out_dir = Path(args.out_dir) if args.out_dir else LIVE_DIR
+    if not (0 <= args.tranche < args.n_tranches):
+        ap.error(f"--tranche={args.tranche} 必须落在 0..{args.n_tranches - 1}")
+
+    root_out = Path(args.out_dir) if args.out_dir else LIVE_DIR
+    out_dir = (root_out / f"tranche_{args.tranche}" if args.n_tranches > 1 else root_out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    tranche_capital = float(args.capital) / float(args.n_tranches)
+
     date_s = args.date or _latest_period(out_dir)
     rank_p = Path(args.ranking) if args.ranking else _ranking_for(date_s)
     date = pd.Timestamp(date_s)
-    print(f"信号日 {date_s} · 榜单 {rank_p}")
+    print(f"信号日 {date_s} · 榜单 {rank_p}"
+          + (f" · 批次 {args.tranche + 1}/{args.n_tranches}（单批资金 {tranche_capital:,.0f}）"
+             if args.n_tranches > 1 else ""))
 
     ranking = load_ranking(rank_p)
     traded = {"refreshed": False}
@@ -378,21 +459,38 @@ def main() -> None:
         prev, prev_src = load_prev_holdings(out_dir, date)
 
     px, tdays = load_prices(("open", "close", "amount"))
+    later = tdays[tdays > date]
+    exec_d = pd.Timestamp(args.exec_date) if args.exec_date else (
+        later[0] if len(later) else pd.NaT)
+    mark_d = pd.Timestamp(args.mark_date) if args.mark_date else tdays[-1]
+
+    # 组合层过热降仓 PIT 倍率（按执行日查询，周五收盘 → 下周一自动推进一期）
+    ov_weight, ov_period = 1.0, None
+    if args.overlay:
+        from research.topping_overlay import live_weight
+        ov_weight, ov_period = live_weight(exec_d if pd.notna(exec_d) else date,
+                                           overlay_id=args.overlay)
+        print(f"过热降仓 overlay({args.overlay}): 倍率 {ov_weight:.2f}（期次 {ov_period}）"
+              + (" · dynA 触发 α→0" if (args.dynamic_size_tilt and ov_weight < 1.0) else ""))
+
+    slow_day = (load_live_slow_score_day(date, ranking.index)
+                if args.drop_slow_pct > 0 else None)
     adv20_all = compute_adv20(date, ranking.index, px_amount=px["amount"])
     weights = solo_weights(ranking, date, k=args.k,
                            max_per_sector=args.max_per_sector, prev=prev,
                            gross_exposure=args.gross,
                            min_holdings=args.min_holdings,
                            adv20=adv20_all,
-                           min_adv=args.min_adv_wan * 1e4)
+                           min_adv=args.min_adv_wan * 1e4,
+                           slow_score=slow_day,
+                           drop_mcap_pct=args.drop_mcap_pct,
+                           drop_slow_pct=args.drop_slow_pct,
+                           size_tilt=args.size_tilt,
+                           dynamic_size_tilt=args.dynamic_size_tilt,
+                           overlay_weight=ov_weight)
     close_t = px["close"].loc[date]
-    sized = lot_sizing(weights, close_t, args.capital, lot=args.lot)
+    sized = lot_sizing(weights, close_t, tranche_capital, lot=args.lot)
 
-    # 成交日 = 信号日的下一个交易日；估值日 = 缓存最新交易日（可覆盖）
-    later = tdays[tdays > date]
-    exec_d = pd.Timestamp(args.exec_date) if args.exec_date else (
-        later[0] if len(later) else pd.NaT)
-    mark_d = pd.Timestamp(args.mark_date) if args.mark_date else tdays[-1]
     if pd.notna(exec_d) and exec_d in px["open"].index:
         fill = px["open"].loc[exec_d].reindex(sized.index)
     else:
@@ -425,6 +523,16 @@ def main() -> None:
     sized[cols].to_csv(hpath, encoding="utf-8-sig")
     sized[cols].to_csv(out_dir / f"orders_{ds}.csv", encoding="utf-8-sig")
 
+    combined_path = None
+    if args.n_tranches > 1:
+        frames = [
+            _latest_tranche_holdings(root_out / f"tranche_{t}", ds)
+            for t in range(args.n_tranches)
+        ]
+        comb = merge_tranche_holdings(frames, float(args.capital))
+        combined_path = root_out / f"holdings_combined_{ds}.csv"
+        comb.to_csv(combined_path, encoding="utf-8-sig")
+
     spend = float(sized["cost"].sum())
     mv = float(sized["mv"].sum())
     flagged = {c: str(v) for c, v in sized["risk_flags"].items() if v}
@@ -432,14 +540,24 @@ def main() -> None:
         "signal_date": ds,
         "exec_date": None if pd.isna(exec_d) else str(exec_d.date()),
         "mark_date": str(mark_d.date()),
-        "capital": args.capital,
+        "capital": tranche_capital,
+        "total_capital": float(args.capital),
+        "n_tranches": args.n_tranches,
+        "tranche": args.tranche,
         "k": args.k,
         "max_per_sector": args.max_per_sector,
         "min_holdings": args.min_holdings,
         "min_adv_wan": args.min_adv_wan,
+        "overlay": args.overlay or None,
+        "overlay_weight": ov_weight,
+        "overlay_period": None if ov_period is None else str(ov_period),
+        "drop_mcap_pct": args.drop_mcap_pct,
+        "drop_slow_pct": args.drop_slow_pct,
+        "size_tilt": args.size_tilt,
+        "dynamic_size_tilt": bool(args.dynamic_size_tilt),
         "lot": args.lot,
         "n_holdings": int(len(sized)),
-        "cash_ratio": round(1.0 - spend / args.capital, 6),
+        "cash_ratio": round(1.0 - spend / tranche_capital, 6),
         "portfolio_ret": round(mv / spend - 1.0, 6) if spend > 0 else None,
         "prev_source": prev_src,
         "prev_n": len(prev),
@@ -451,9 +569,11 @@ def main() -> None:
         json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print(f"信号日 {ds} → 成交 {meta['exec_date']}（T+1 开盘）| 估值 {meta['mark_date']}")
-    print(f"资金 {args.capital:,.0f} | 目标 {args.k} 只 | 实持 {len(sized)} 只 "
-          f"| 投入 {spend:,.0f}（{spend / args.capital * 100:.2f}%）"
-          f"| 持仓市值 {mv:,.0f}（组合 {meta['portfolio_ret'] * 100:+.2f}%）")
+    print(f"资金 {tranche_capital:,.0f} | 目标 {args.k} 只 | 实持 {len(sized)} 只 "
+          f"| 投入 {spend:,.0f}（{spend / tranche_capital * 100:.2f}%）"
+          f"| 持仓市值 {mv:,.0f}（组合 {meta['portfolio_ret'] * 100:+.2f}%）"
+          if meta["portfolio_ret"] is not None else
+          f"资金 {tranche_capital:,.0f} | 目标 {args.k} 只 | 实持 {len(sized)} 只")
     print(f"上期持仓 ← {prev_src or '无（冷启动）'}（{len(prev)} 只）")
     if flagged:
         print(f"⚠️ 排雷告警（{len(flagged)} 只）：{flagged}")
@@ -466,6 +586,8 @@ def main() -> None:
         show[c] = show[c].round(1)
     print(show.to_string())
     print(f"\n产物: {hpath}")
+    if combined_path is not None:
+        print(f"多批次汇总: {combined_path}")
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from research import factor_pool as fp
 from scripts.pipelines import rolling_grid_alla as rga
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,9 +27,9 @@ REGISTRY = Path("E:/data/factor_library/all_a_2018_2026/registry.csv")
 @pytest.fixture(autouse=True)
 def _clear_cache():
     """每个用例前后清池缓存，避免互相污染。"""
-    rga._POOL_EXCLUDE = None
+    fp.clear_pool_exclusions_cache()
     yield
-    rga._POOL_EXCLUDE = None
+    fp.clear_pool_exclusions_cache()
 
 
 def test_pool_file_exists():
@@ -37,7 +38,7 @@ def test_pool_file_exists():
 
 def test_pool_entries_are_unique_and_nonempty():
     names = rga.pool_exclusions()
-    assert len(names) == 9, f"预期 9 个永久排除因子（8 结构无效 + limit_pos），实得 {len(names)}：{sorted(names)}"
+    assert len(names) == 10, f"预期 10 个永久排除因子（8 结构无效 + limit_pos + ln_mktcap），实得 {len(names)}：{sorted(names)}"
     assert all(n.strip() == n and n for n in names)
 
 
@@ -64,15 +65,16 @@ def test_every_pool_name_exists_in_registry_or_rejected():
 
 
 def test_pool_matches_known_structural_fakes():
-    """名单必须与审查结论一致（6 广播 + 2 常数 + 1 封板纸面陷阱 limit_pos）。"""
+    """名单必须与审查结论一致（6 广播 + 2 常数 + limit_pos + ln_mktcap）。"""
     expect = {
         "alt_macro_chn_surprise_str_5d", "alt_macro_surprise_neg_cnt_1d",
         "alt_macro_surprise_pos_cnt_1d", "alt_macro_surprise_str_5d",
         "alt_macro_surprise_net_20d", "alt_macro_imp3_cnt_20d",
         "alpha360_CLOSE0", "alpha360_VOLUME0",
-        "limit_pos",
+        "limit_pos", "ln_mktcap",
     }
     assert rga.pool_exclusions() == expect
+    assert "float_ratio" not in rga.pool_exclusions()
 
 
 def test_pool_excludes_interaction_term_not_in_list():

@@ -104,3 +104,62 @@ def test_build_risk_flags_detects_low_adv_heavy_weight_pledge_unlock(tmp_path):
     assert "LOW_ADV" in f1 and "HEAVY_W" in f1 and "JUDICIAL_FREEZE" in f1
     assert "HIGH_PLEDGE" in f1 and "UNLOCK_30D" in f1
     assert rf.loc["000002", "risk_flags"] == ""
+
+
+def test_solo_weights_gates_tilt_and_overlay_scaling():
+    """d3 壳股地板 + s30 慢分底线 + a15 市值旋钮 + tiered overlay 0.60 缩放生效。"""
+    df = _ranking(n=40, n_sector=20)
+    # 000001 分数最高，但故意设为最小壳股；000002 设为最差基本面慢分
+    df["mktcap"] = np.linspace(1.0, 400.0, len(df))
+    slow = pd.Series(np.linspace(100.0, 1.0, len(df)), index=df.index)
+    slow.loc["000002"] = -999.0
+
+    w = solo_weights(
+        df, DATE,
+        slow_score=slow,
+        drop_mcap_pct=0.05,
+        drop_slow_pct=0.30,
+        size_tilt=0.15,
+        overlay_weight=0.60,
+    )
+    assert "000001" not in w.index, "后 5% 壳股必须被剔除"
+    assert "000002" not in w.index, "后 30% 基本面差股必须被剔除"
+    assert w.sum() == pytest.approx(0.60, abs=1e-12)
+
+
+def test_solo_weights_dynamic_size_tilt_turns_off_on_hot_week():
+    """dynA：过热周（overlay_weight<1.0）关闭小盘倾向，选股偏向高分大盘。"""
+    df = _ranking(n=30, n_sector=30)
+    # 高分是大盘，低分是小盘
+    df["mktcap"] = np.linspace(500.0, 10.0, len(df))
+    w_static = solo_weights(df, DATE, k=5, size_tilt=0.40,
+                            dynamic_size_tilt=False, overlay_weight=0.80)
+    w_dyn = solo_weights(df, DATE, k=5, size_tilt=0.40,
+                         dynamic_size_tilt=True, overlay_weight=0.80)
+    assert w_static.sum() == pytest.approx(0.80, abs=1e-12)
+    assert w_dyn.sum() == pytest.approx(0.80, abs=1e-12)
+    # dynA 退回纯信号排序 ⇒ 严格选中前 5 只
+    assert set(w_dyn.index) == set(df.index[:5])
+
+
+def test_merge_tranche_holdings_aggregates_staggered_subportfolios():
+    """E4b 多批次错峰子组合合并：重仓股累加股数与金额，权重按总资金算。"""
+    from scripts.live.solo_live import merge_tranche_holdings
+
+    t0 = pd.DataFrame(
+        {"name": ["甲", "乙"], "industry": ["电子", "化工"],
+         "shares": [1000, 500], "amount": [20000.0, 10000.0]},
+        index=pd.Index(["000001", "000002"], name="code"),
+    )
+    t1 = pd.DataFrame(
+        {"name": ["甲", "丙"], "industry": ["电子", "医药"],
+         "shares": [800, 600], "amount": [16000.0, 12000.0]},
+        index=pd.Index(["000001", "000003"], name="code"),
+    )
+    comb = merge_tranche_holdings([t0, t1], total_capital=100_000.0)
+    assert comb.loc["000001", "shares"] == 1800
+    assert comb.loc["000001", "amount"] == pytest.approx(36000.0)
+    assert comb.loc["000001", "weight_actual"] == pytest.approx(0.36)
+    assert comb.loc["000001", "n_tranches"] == 2
+    assert comb.loc["000003", "n_tranches"] == 1
+

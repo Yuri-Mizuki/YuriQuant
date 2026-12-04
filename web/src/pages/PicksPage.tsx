@@ -1,13 +1,20 @@
 import { useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
 import { EChart } from "../components/EChart";
+import { PageHead, Panel, Seg } from "../components/ui";
 import type { PicksData } from "../types";
 import { fmtNum, fmtPct } from "../utils/format";
+import { ACCENT } from "../utils/colors";
 
 interface Props {
   picks: PicksData;
   dark: boolean;
 }
+
+const SHORT_TRACK: Record<string, string> = {
+  defv: "广度",
+  solo_f50: "集中",
+};
 
 export function PicksPage({ picks, dark }: Props) {
   const [trackKey, setTrackKey] = useState(picks.tracks[0]?.key || "");
@@ -36,99 +43,71 @@ export function PicksPage({ picks, dark }: Props) {
   const indOption = useMemo<EChartsOption>(() => {
     const inds = (snap?.industry_rank || []).slice(0, 15).reverse();
     return {
-      tooltip: { trigger: "axis" },
-      grid: { left: 82, right: 24, top: 10, bottom: 26 },
+      tooltip: { trigger: "axis", valueFormatter: (v) => `${v}%` },
+      grid: { left: 76, right: 20, top: 8, bottom: 24 },
       xAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
       yAxis: { type: "category", data: inds.map((r) => String(r.industry || "")) },
       series: [
         {
-          name: "Top 分位占比",
           type: "bar",
+          barMaxWidth: 14,
           data: inds.map((r) => Number(((Number(r.top_frac_share) || 0) * 100).toFixed(2))),
-          itemStyle: { color: "#2563eb", borderRadius: [0, 4, 4, 0] },
+          itemStyle: { color: ACCENT, borderRadius: [0, 4, 4, 0] },
         },
       ],
     };
   }, [snap]);
 
-  if (!track) {
-    return (
-      <div className="panel">
-        <p className="muted">暂无出榜数据。</p>
-      </div>
-    );
-  }
+  if (!track) return <div className="empty">暂无出榜数据</div>;
 
   return (
     <div>
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">本期出榜</h1>
-          <p className="page-sub">全 A 每日模型推理排名、可交易过滤与申万一级行业热度</p>
-        </div>
-        <div className="controls">
-          {picks.tracks.map((t) => (
-            <button
-              key={t.key}
-              className={`btn ${t.key === track.key ? "active" : ""}`}
-              onClick={() => {
-                setTrackKey(t.key);
-                setDate(t.dates[0] || "");
-              }}
-            >
-              {t.label}
-            </button>
+      <PageHead title="本期出榜">
+        {picks.tracks.length > 1 && (
+          <Seg
+            items={picks.tracks.map((t) => ({ key: t.key, label: SHORT_TRACK[t.key] || t.label }))}
+            value={track.key}
+            onChange={(k) => {
+              const next = picks.tracks.find((t) => t.key === k);
+              setTrackKey(k);
+              setDate(next?.dates[0] || "");
+            }}
+          />
+        )}
+        <select className="select num" value={effDate} onChange={(e) => setDate(e.target.value)}>
+          {track.dates.map((d) => (
+            <option key={d} value={d}>{d}</option>
           ))}
-          <select className="select num" value={effDate} onChange={(e) => setDate(e.target.value)}>
-            {track.dates.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
+        </select>
+      </PageHead>
 
       <div className="grid-2">
-        <div className="panel">
-          <div className="panel-head">
-            <h2 className="panel-title">申万一级行业 Top 分位占比（前 15）</h2>
-          </div>
-          <EChart option={indOption} height={360} dark={dark} />
-        </div>
+        <Panel title="行业分布">
+          <EChart option={indOption} height={380} dark={dark} />
+        </Panel>
 
-        <div className="panel">
-          <div className="panel-head">
-            <h2 className="panel-title">出榜筛选</h2>
-            <span className="muted" style={{ fontSize: 12 }}>
-              显示 {rows.length} / {snap?.picks.length || 0} 条（前 120 名）
-            </span>
-          </div>
+        <Panel title="个股排名" extra={<span className="num">{rows.length}</span>}>
           <div className="controls" style={{ marginBottom: 12 }}>
             <input
               className="input"
-              placeholder="搜代码 / 股票名 / 行业..."
+              placeholder="代码 / 名称 / 行业"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              style={{ flex: 1, minWidth: 180 }}
+              style={{ flex: 1, minWidth: 160 }}
             />
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
-              <input
-                type="checkbox"
-                checked={onlyTradable}
-                onChange={(e) => setOnlyTradable(e.target.checked)}
-              />
-              仅看可交易
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-muted)" }}>
+              <input type="checkbox" checked={onlyTradable} onChange={(e) => setOnlyTradable(e.target.checked)} />
+              仅可交易
             </label>
           </div>
-          <div className="table-wrap" style={{ maxHeight: 315, overflowY: "auto" }}>
+          <div className="table-wrap" style={{ maxHeight: 332, overflowY: "auto" }}>
             <table className="dt">
               <thead>
                 <tr>
-                  <th>排名</th>
+                  <th>#</th>
                   <th>代码</th>
                   <th>名称</th>
-                  <th>一级行业</th>
+                  <th>行业</th>
                   <th className="right">打分</th>
                   <th className="right">分位</th>
                   <th>状态</th>
@@ -137,10 +116,10 @@ export function PicksPage({ picks, dark }: Props) {
               <tbody>
                 {rows.map((r, i) => (
                   <tr key={i}>
-                    <td className="num muted">#{String(r.rank ?? i + 1)}</td>
+                    <td className="num muted">{String(r.rank ?? i + 1)}</td>
                     <td className="num">{String(r.code ?? "")}</td>
                     <td style={{ fontWeight: 600 }}>{String(r.name ?? "")}</td>
-                    <td>{String(r.industry_l1 ?? "")}</td>
+                    <td className="muted">{String(r.industry_l1 ?? "")}</td>
                     <td className="right num">{fmtNum(r.score, 4)}</td>
                     <td className="right num">{fmtPct(r.pct_rank, 1)}</td>
                     <td>
@@ -157,7 +136,7 @@ export function PicksPage({ picks, dark }: Props) {
               </tbody>
             </table>
           </div>
-        </div>
+        </Panel>
       </div>
     </div>
   );

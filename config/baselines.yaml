@@ -93,8 +93,8 @@
 #   source             数字出处（报告路径 / 命令）
 # =============================================================================
 
-version: 6
-updated: "2026-11-29"
+version: 8
+updated: "2026-12-05"
 
 # 评估口径的规范值（caliber.py 的硬编码副本，供快速查阅；改 caliber 时同步）
 conventions:
@@ -128,22 +128,26 @@ conventions:
 # ⚠️ 只能表达**事前已知**规则；依赖自身已实现收益的规则（如断路器）不能用。
 overlays:
   topping-guard:
-    label: "过热降仓（R2，周频决策）"
+    label: "过热降仓（R2 阶梯版，周频决策）"
     created: "2026-11-26"
+    updated: "2026-12-04"
     freq: W                   # 周五收盘判、下周一开盘生效（月频选项：M）
     trigger_styles: [liquidity, nl_size, momentum, beta]
     lookback_months: 12
     min_periods: 24
     quantile: 0.90
     weight: 0.80
+    extreme_quantile: 0.95    # 任一风格分位 >95% 或 ≥2 风格同时 >90% → 0.60
+    extreme_min_styles: 2
+    extreme_weight: 0.60
     cost_bp: 13.5
     evidence: "reports/topping_risk/README.md"
     note: >
-      任一触发风格的 12 月收益在其**扩张分位**（只用 t 及之前数据）>90% ⇒ 次周
-      组合权重乘 0.8。周频（周五收盘 → 下周一）在生产口径下比月频更好：
-      k15 24.85%→25.35% / Sharpe 1.003→1.021（phase 0），21 相位月频为
-      年化 −0.33pp、周频 +0.14pp，Sharpe +0.056→+0.073，MDD 保护完全一致。
-      证据 reports/topping_risk/README.md。
+      2026-12-04 升级阶梯降仓（tiered）：任一触发风格的 52 周收益扩张分位（严格 PIT）
+      >90% ⇒ 次周权重 ×0.80；若任一风格 >95% 或 ≥2 个风格同时 >90% ⇒ 次周权重 ×0.60。
+      相对旧版二值 0.80，平均敞口仅降 4.4%（0.939→0.895），但 21 相位实测三档全线
+      收益/夏普/回撤同升（k8 MDD −4.8pp / 2024 微盘崩少亏 5.2pp），且 2022/2024/2026
+      三个风险年一致占优。
 
 baselines:
 
@@ -676,30 +680,32 @@ baselines:
     tier: breadth
     default: true             # 族内默认档 = **判改进基线**（v2-dingban 2026-11-12 并入本条）
     created: "2026-11-10"
-    updated: "2026-11-26"
-    revision: 2               # rev1 = 旧面板 + 80 席（21.81% / 1.0081），数字见 metrics 的 rev1_* 行
+    updated: "2026-12-05"
+    revision: 4               # rev4 = p2_aligned + 干净慢信号 + 阶梯 overlay + 双周 2W 换频
     status: production
-    label: "YQ 核心 · 广度档（Breadth）：f50 defv + buffer(15/40)，~630 只，大资金（判改进默认基线）"
-    signal_key: dingban_f50
+    label: "YQ 核心 · 广度档（Breadth）：p2_defv + buffer(15/40) + 双周 2W + 阶梯降仓，~640 只，大资金（判改进默认基线）"
+    signal_key: p2_defv
     check_arm: eqw_buf0.15_0.4   # breadth 的 production 键是缓冲带臂名
-    check_end: 20261120          # 与 `--end 20261120` 同窗口，逐位 PASS
+    check_end: 20261120          # 三档统一对齐 2026-11-20
     window: prod
     signal:
       preproc: ortho_fundind
       panel_source: all_a_2018_2026/panels_neu_fundind
-      ensemble: h1020
+      ensemble: "0.5·rank(p2_g80r20) + 0.5·rank(clean_slow)"
       horizons: [1, 5, 10, 20]
+      horizon_weights: [2, 1, 1, 2]
+      models: {gbdt: 0.80, ridge: 0.20}
       slow_blend: 0.5
       slow_panels_subdir: panels_neu
-      selection_dir: reports/alla_rolling_ab_f50/selection
-      tradable_labels: true
-      n_factors: 920              # 候选池规模（因子库成员数），不是入模数
-      max_features: 50            # 入模席位数（f50 臂；80 席为 rev1）
+      selection_dir: reports/alla_rolling_p2_aligned/selection
+      tradable_labels: false
+      n_factors: 1136
+      max_features: 50
     execution:
       strategy: BufferedTopFracLongOnly
       buffer_entry: 0.15
       buffer_exit: 0.40
-      rebalance_freq: M
+      rebalance_freq: 2W
       benchmark: "000300.SH"
     caliber:
       profile: production
@@ -727,34 +733,53 @@ baselines:
         （f50 + 全链重建面板）。同窗口 22.61% / 1.036 ⇒ 增益 +0.80pp，不是数据态噪声。
     metrics:
       window_label: "2019-01-02..2026-11-20（1912 日 / 7.90 年）"
-      fingerprint: 125b876c59cd
+      fingerprint: dd2289a1a026
       profiles:
         production:
-          # 🚨 2026-11-26 起**登记读数 = 生产读数**：含组合层 `topping-guard`（周频）。
-          # 2026-11-25 掩码作用顺序修正后（`panel.where(mask).shift(1)`）的无 overlay
-          # 对照见下方 `base_no_overlay`；rev1 的 ann 0.21809 / sharpe 1.0130 是
-          # `shift_then_mask` 口径，更早的 36bp 基数 0.21659 / 1.0061 只作历史追溯。
+          # rev4（2026-12-05）：p2_defv + 双周 2W 换频 + 阶梯 topping-guard（0.80/0.60），全窗口 1912 日。
           eqw_buf0.15_0.4:
+            ann: 0.198767
+            sharpe: 1.023573
+            sharpe_arith: 1.031527
+            sharpe_t_stat: 2.8236        # NW 校正，过 1.96
+            turnover: 0.101886
+            cost_bp: 2154.3
+            max_dd: 0.185002
+            n_active: 638
+            years_to_prove_arith: 3.6
+            overlay: topping-guard
+          # 无 overlay 对照（rev4 双周 2W，同窗口 2019-01-02..2026-11-20）
+          base_no_overlay:
+            ann: 0.199504
+            sharpe: 0.936956
+            sharpe_arith: 0.961836
+            sharpe_t_stat: 2.6595
+            turnover: 0.107129
+            cost_bp: 1583.0
+            max_dd: 0.255109
+            n_active: 638
+          # rev3（2026-12-04，月频 M + 阶梯 overlay）：同窗口历史对照
+          rev3_monthly_eqw_buf0.15_0.4:
+            ann: 0.193072
+            sharpe: 0.998415
+            sharpe_arith: 1.010424
+            sharpe_t_stat: 2.7761
+            turnover: 0.133460
+            cost_bp: 1679.6
+            max_dd: 0.185725
+            n_active: 640
+            data_state: "rev3（p2_defv + 月频 M + 阶梯 topping-guard）"
+          # rev2（ab_f50 dingban_f50 + 旧二值 overlay）：同窗口历史对照
+          rev2_eqw_buf0.15_0.4:
             ann: 0.189560
             sharpe: 0.918460
             sharpe_arith: 0.945237
-            sharpe_t_stat: 2.5845        # NW 校正，过 1.96
+            sharpe_t_stat: 2.5845
             turnover: 0.132372
             cost_bp: 1309.7
             max_dd: 0.229830
             n_active: 630
-            years_to_prove_arith: 4.7
-            overlay: topping-guard
-          # 无 overlay 对照（2026-11-25 的登记值；同窗口 2019-01-02..2026-11-20）
-          base_no_overlay:
-            ann: 0.190765
-            sharpe: 0.870563
-            sharpe_arith: 0.907457
-            sharpe_t_stat: 2.4786
-            turnover: 0.174147
-            cost_bp: 1135.2
-            max_dd: 0.280225
-            n_active: 630
+            data_state: "rev2（ab_f50 + 二值 topping-guard）"
           # rev1（80 席 + 旧面板、止 2026-09-07、1864 日）：同窗口对照用
           rev1_eqw_buf0.15_0.4:
             ann: 0.218115
@@ -773,24 +798,23 @@ baselines:
           topk25_buf2: {ann: 0.1936, sharpe: 0.819, max_dd: 0.311, turnover: 0.616, cost_base: "36bp 旧口径"}
           topk45_buf2: {ann: 0.1870, sharpe: 0.808, max_dd: 0.289, turnover: 0.565, cost_base: "36bp 旧口径"}
       # 产品线口径（native）：各自推荐资金 + 整手 100 股 + 无前视成交价 ⇒ **实盘可达成值**
-      # 与上面 production profile 的区别只在「资金 / 整手」两项，信号与成本完全相同。
       product_line:
         view: native
-        data_state: "rev2（2026-11-25 全链重建；窗口与 metrics 一致，截到 2026-09-07）；2026-11-26 含 topping-guard"
+        data_state: "rev4（2026-12-05 p2_defv + 双周 2W + 阶梯 topping-guard，窗口 …2026-11-20）"
         capital: 2000000.0
         lot_size: 100
         price_panel: "close_raw.ffill().shift(1)"
-        ann: 0.202300
-        sharpe: 1.098230
-        sharpe_arith: 1.093200
-        sharpe_t_stat: 2.973600
-        max_dd: 0.206600
-        calmar: 0.979100
-        turnover: 0.130600
-        invest_mean: 0.841400        # 整手实投率（引擎算，非折算）
-        invest_min: 0.698100
-        nhold_mean: 618.5
-        nhold_min: 478
+        ann: 0.179688
+        sharpe: 1.046054
+        sharpe_arith: 1.048580
+        sharpe_t_stat: 2.852516
+        max_dd: 0.155777
+        calmar: 1.153491
+        turnover: 0.103262
+        invest_mean: 0.785655
+        invest_min: 0.450926
+        nhold_mean: 623.5
+        nhold_min: 480
         caveat: >
           🚨 这是**本档资金下限**（200 万，619 只 × 3.2 万 ⇒ 整手吃掉约 1.4pp）的可达成值，
           不是本档的典型值；真实区间 ≥1500 万时整手损耗消失。对外报「广度档能拿到多少」
@@ -806,19 +830,15 @@ baselines:
         capacity_median: 3323000000.0
         capacity_p10: 944000000.0
         source: "python -m scripts.reporting.yqcore_report --view capacity --tag rev2"
-    fingerprint: 125b876c59cd
+    fingerprint: dd2289a1a026
     reproducible_local: true
     regen_cmd: >
-      ① 重构造定版信号（重建面板后必跑）：
-         D:/miniconda3/envs/yuriquant/python.exe -m evaluation.signal_ensemble
-         --pred-dir reports/alla_rolling_ab_f50 --variant defv
-         --save-sig reports/alla_rolling_ab_f50/pred/defv__h1.parquet --sig-only
+      ① 物化 p2_aligned 旗舰信号：
+         D:/miniconda3/envs/yuriquant/python.exe -m research.focus_portfolio
       ② 报数：
          D:/miniconda3/envs/yuriquant/python.exe -m evaluation.caliber
-         --signal dingban_f50 --window prod --profile production --buffer 0.15:0.40
-         --end 20261120 --overlay topping-guard
-         --json reports/signal_ic_compare/caliber_f50_overlay.json
-    source: "caliber --check --overlay topping-guard（production 1e6 无整手）；产品线见 reports/yqcore/report_native.json（native，含 overlay）"
+         --check --baseline-id yqcore-breadth --overlay topping-guard
+    source: "caliber --check --baseline-id yqcore-breadth --overlay topping-guard（production 1e6 无整手）；产品线见 reports/yqcore/report_native.json"
     verified_local: true
     notes: >
       🔑 **本档是判「改进 vs 基线」的默认对象**（族内 `default: true`）：
@@ -843,15 +863,13 @@ baselines:
         metrics:
           profiles:
             production:
-              # 与上方 `eqw_buf0.15_0.4` 同一行（production 1e6 无整手、窗口 …2026-11-20）。
-              ann: 0.189560
-              sharpe: 0.918460
+              ann: 0.198767
+              sharpe: 1.023573
         source: "caliber --check --baseline-id yqcore-breadth --overlay topping-guard"
         note: >
-          周频版（周五收盘判、下周一开盘），2026-11-26 起并入上方 `metrics.production`。
-          全窗口（…2026-11-20）对照无 overlay 的 19.08% / 0.871 ⇒ 年化 −0.12pp、
-          Sharpe +0.048。同窗口截到 2026-09-07 时为 22.48% / 1.096（对照无 overlay
-          22.61% / 1.036；周频月频对照见 reports/topping_risk/README.md）。
+          阶梯周频版（0.80/0.60）+ 双周 2W 换频，2026-12-05 定版（全 10 相位 10D 均值 +0.71pp /
+          2-sub +0.80pp NW-t=+1.92，17/27/37bp 全成本档与 19-22/23-26 双半段一致胜月频）。全窗口
+          19.88% / SR 1.024 / MDD 18.50%（native 2e6 17.97% / SR 1.046 / MDD 15.58%）。
 
   - id: yqcore-focus-k15
     family: yqcore
@@ -859,28 +877,25 @@ baselines:
     variant: k15
     default_variant: true
     tier: focus
-    revision: 3               # rev3（2026-11-25）= 信号迁 f50；rev2 = gbdt_mid13(882)；rev1 = ens_h1h5 + K25
+    revision: 4               # rev4（2026-12-04）= p2_focus_a15 (GBDT80+Ridge20 + d3+s30+a15) + 阶梯 overlay
     created: "2026-11-10"
-    updated: "2026-11-26"     # 登记读数并入 topping-guard（周频）
+    updated: "2026-12-04"
     status: production
-    label: "YQ 核心 · 集中档（Focus）：f50 四周期融合（2:1:1:2）+ TopK15 + buffer(×2)，容量中间台阶"
-    signal_key: gbdt_mid13_f50
+    label: "YQ 核心 · 集中档（Focus）：p2_aligned 异构融合 + d3/s30/a15 + TopK15 + buffer(×2) + 阶梯降仓"
+    signal_key: p2_focus_a15
     check_arm: topk15_buf2        # --check 复算时对照 metrics.profiles.production 里的哪条臂
-    check_end: 20260907           # 与同族其余两档同末日
+    check_end: 20261120           # 三档统一对齐 2026-11-20
     window: prod
     signal:
-      preproc: ortho
-      ensemble: composite           # 复合信号：多份 pred 秩平均，无落盘实体
-      components:
-        gbdt_h1_f50: 2.0
-        gbdt_h5_f50: 1.0
-        gbdt_h10_f50: 1.0
-        gbdt_h20_f50: 2.0
-      weights_rationale: >
-        h1 / h20 各占 1/3、两个中期（h5、h10）合计 1/3。中期占 0（1+20 = 28.90）
-        与占 1/2（avg4 = 28.24）都偏低、占 1/3 偏高（≈29.5），但「选 h5 还是 h10」
-        差 1.5pp 且无机制 ⇒ 在两者间均分，不引入这个自由度。
-      panel_source: reports/alla_rolling_ab_f50/pred
+      preproc: ortho_fundind
+      ensemble: "0.80·rank(GBDT 2:1:1:2) + 0.20·rank(Ridge 2:1:1:2) + d3 + s30 + a15"
+      horizons: [1, 5, 10, 20]
+      horizon_weights: [2, 1, 1, 2]
+      models: {gbdt: 0.80, ridge: 0.20}
+      drop_mcap_pct: 0.03
+      drop_slow_pct: 0.30
+      size_tilt: 0.15
+      panel_source: reports/alla_rolling_p2_aligned/pred
       n_factors: 50
     execution:
       strategy: BufferedTopKLongOnly
@@ -912,43 +927,42 @@ baselines:
         （21 相位均值只有 +1.39pp），而这一步在 K=15 上装不下（去重后实持只剩 5.9 只，
         等于把 focus 变成 solo）。⇒ **本档不提供独立 alpha，它的存在理由是容量台阶**。
     metrics:
-      window_label: "2019-01-02..2026-09-07（1864 日 / 7.38 年）"
-      fingerprint: f951536586ba
+      window_label: "2019-01-02..2026-11-20（1912 日 / 7.90 年）"
+      fingerprint: 0cf29fa171fe
       profiles:
         production:
-          # rev3（2026-11-25 迁 f50）：uniform 1e6 无整手、production 成本、时变印花税。
-          # rev2（882）的 0.301291 / 1.1444 已作废 —— 该数据态在本机复现不出
-          # （重训 882 相位 0 只有 24.71%），见 reports/focus_signal_compare/README.md。
-          # 🚨 2026-11-26 起**登记读数 = 生产读数**：含组合层 topping-guard（周频）。
-          # 无 overlay 对照见下方 base_no_overlay（rev3 首版 25.56% / 0.962）。
+          # rev4（2026-12-04）：p2_focus_a15 + 阶梯 topping-guard（0.80/0.60），全窗口 1912 日。
           topk15_buf2:
-            ann: 0.253526
-            sharpe: 1.020677
-            sharpe_arith: 1.034935
-            sharpe_t_stat: 2.8276        # NW 校正，过 1.96
-            turnover: 0.563981
-            cost_bp: 5780.9
-            max_dd: 0.355284
+            ann: 0.228208
+            sharpe: 0.915858
+            sharpe_arith: 0.950737
+            sharpe_t_stat: 2.5594        # NW 校正，过 1.96
+            turnover: 0.461059
+            cost_bp: 6814.2
+            max_dd: 0.301708
             n_active: 15
             overlay: topping-guard
-          # 无 overlay 对照（rev3，uniform 1e6 无整手，同窗口)
+          # 无 overlay 对照（rev4，uniform 1e6 无整手，同窗口）
           base_no_overlay:
-            ann: 0.255593
-            sharpe: 0.9622
-            sharpe_arith: 0.9910
-            sharpe_t_stat: 2.6607
-            turnover: 0.8670
-            cost_bp: 6060.8
-            max_dd: 0.4246
+            ann: 0.209726
+            sharpe: 0.754487
+            sharpe_arith: 0.825422
+            sharpe_t_stat: 2.1697
+            turnover: 0.805467
+            cost_bp: 6620.7
+            max_dd: 0.455784
             n_active: 15
-          # 21 相位均值（判方案用这个，不拿 phase 0 单点；同 tests 的相位纪律）
+          # 21 相位均值（判方案用这个，不拿 phase 0 单点；native 50万整手 + tiered）
           phase_mean:
             n_phase: 21
-            ann: 0.2487
-            sharpe: 0.9201
-            max_dd: 0.4324
-            turnover: 0.8760
-            source: "reports/focus_signal_compare/summary.csv"
+            ann: 0.2444
+            sharpe: 0.972
+            max_dd: 0.2995
+            turnover: 0.448
+            four_sub_ann: 0.2454
+            four_sub_sharpe: 1.005
+            four_sub_max_dd: 0.2930
+            source: "2026-12-04 L3 21相位+4sub实测（2019-01-02..2026-11-20）"
           # K 网格（同信号、同执行层）——**锯齿，不是单调**；全表落在 29.0%~32.5% 噪声带内。
           # 🔁 2026-11-25 按**掩码顺序修正 + 27bp 时变**全部重算（旧两批已作废）。
           # 🚨 **禁止把 K 的差异当结论**：11 个格的 SR 95%CI 全面重叠（极差 0.124 vs
@@ -976,16 +990,16 @@ baselines:
         capital: 500000.0
         lot_size: 100
         price_panel: "close_raw.ffill().shift(1)"
-        ann: 0.248200
-        sharpe: 1.010600
-        sharpe_arith: 1.026500
-        sharpe_t_stat: 2.802900
-        max_dd: 0.352900
-        calmar: 0.703300
-        turnover: 0.558200
-        invest_mean: 0.931900        # 整手实投率（引擎算，非折算）
-        invest_min: 0.791600
-        nhold_mean: 15.0
+        ann: 0.226699
+        sharpe: 0.916392
+        sharpe_arith: 0.950831
+        sharpe_t_stat: 2.559598
+        max_dd: 0.299246
+        calmar: 0.757566
+        turnover: 0.458274
+        invest_mean: 0.895000
+        invest_min: 0.570000
+        nhold_mean: 15.1
         nhold_min: 14
       # 容量上限 = 单票 ADV × 参与率 / 单票权重。**产品线按此分界，不按收益**。
       capacity:
@@ -1008,7 +1022,7 @@ baselines:
         drop_h20_1_5_10: 0.2504    # 去掉长周期 ⇒ 塌
         drop_h1_5_10_20: 0.2288    # 去掉短周期过滤器 ⇒ 塌
         rev1_ens_h1h5: 0.2213
-    fingerprint: 79bdbbcc8fb9
+    fingerprint: 0cf29fa171fe
     reproducible_local: true
     regen_cmd: >
       D:/miniconda3/envs/yuriquant/python.exe -m scripts.reporting.yqcore_report
@@ -1016,6 +1030,17 @@ baselines:
     source: "yqcore_report --view uniform --overlay topping-guard（1e6 无整手）；产品线口径见 report_native.json（native，含 overlay）"
     verified_local: true
     history:
+      - revision: 3
+        date: "2026-11-26"
+        spec: "gbdt_mid13_f50 + TopK15 + buffer(×2) + binary topping-guard (0.80)"
+        fingerprint: f951536586ba
+        ann: 0.253526
+        sharpe: 1.020677
+        max_dd: 0.355284
+        superseded_by_reason: >
+          旧 ab_f50 含 limit_pos/ln_mktcap 且仅单模型 GBDT；2026-12-04 升级 p2_focus_a15 + 阶梯
+          topping-guard，全窗口（…2026-11-20）21 相位均值 19.29%→24.44%、SR 0.772→0.972、
+          MDD 34.92%→29.95%（4sub SR 1.005）。
       - revision: 1
         date: "2026-11-10"
         spec: "ens_h1h5 + TopK25 + buffer(×2)"
@@ -1059,38 +1084,39 @@ baselines:
         metrics:
           profiles:
             production:
-              # phase 0（与上方 topk15_buf2 同 ctx、同指纹 f951536586ba，只多一层 overlay）
-              # 周频：月频选股日 ∪ 周频倍率变化日（额外 46 个调仓日）。
-              ann: 0.253526
-              sharpe: 1.020677
-        source: "caliber --check --baseline-id yqcore-focus-k15 --signal gbdt_mid13_f50 --end 20260907 --overlay topping-guard"
+              ann: 0.228208
+              sharpe: 0.915858
+        source: "caliber --check --baseline-id yqcore-focus-k15 --overlay topping-guard"
         note: >
-          周频版（周五收盘判、下周一开盘）。同口径对照无 overlay 的 25.56% / 0.962
-          ⇒ 年化 −0.21pp、Sharpe +0.059（月频版为 −0.71pp / +0.041，MDD 两者同为
-          35.53%）。21 相位均值：周频年化 +0.14pp、Sharpe +0.073，月频 −0.33pp /
-          +0.056；证据 reports/topping_risk/README.md。
+          阶梯周频版（0.80/0.60），全窗口（…2026-11-20）phase 0 对照无 overlay 的 20.97%/0.754
+          ⇒ 年化 +1.85pp、Sharpe +0.161、MDD 45.58%→30.17%（−15.4pp）。21 相位均值 24.44% / SR 0.972。
 
   - id: yqcore-focus-k8
     family: yqcore
-    group: yqcore-focus           # 与 -k15 同一方案（同信号 gbdt_mid13_f50），执行层更集中
+    group: yqcore-focus           # 与 -k15 同一方案（同信号 p2_focus_a15），执行层更集中
     variant: k8
     tier: focus
-    revision: 3               # rev3（2026-11-25）= 信号迁 f50（-k15 同批）
+    revision: 4               # rev4（2026-12-04）= p2_focus_a15 + 阶梯 overlay
     created: "2026-11-10"
-    updated: "2026-11-26"         # 登记读数并入 topping-guard（周频）；exit_mult 仍 5.0
+    updated: "2026-12-04"
     status: production
-    label: "YQ 核心 · 集中档 K8 版：f50 四周期信号 + TopK8 + 每申万一级 ≤1 只（5~600 万）"
-    signal_key: gbdt_mid13_f50
+    label: "YQ 核心 · 集中档 K8 版：p2_aligned 异构融合 + d3/s30/a15 + TopK8 + 行业去重 + 阶梯降仓（5~600 万）"
+    signal_key: p2_focus_a15
     window: prod
     requires_panel: industry      # 申万一级截面（date × code），由调用方注入
     check_arm: solo_k8_b5.0       # --check 复算时对照 metrics.profiles.production 里的哪条臂
-    check_end: 20260907           # 与同族其余两档同末日
+    check_end: 20261120           # 三档统一对齐 2026-11-20
     signal:
-      preproc: ortho
-      ensemble: "h1:h5:h10:h20 = 2:1:1:2 秩平均"
+      preproc: ortho_fundind
+      ensemble: "0.80·rank(GBDT 2:1:1:2) + 0.20·rank(Ridge 2:1:1:2) + d3 + s30 + a15"
       horizons: [1, 5, 10, 20]
+      horizon_weights: [2, 1, 1, 2]
+      models: {gbdt: 0.80, ridge: 0.20}
+      drop_mcap_pct: 0.03
+      drop_slow_pct: 0.30
+      size_tilt: 0.15
       n_factors: 50
-      panel_source: reports/alla_rolling_ab_f50/pred
+      panel_source: reports/alla_rolling_p2_aligned/pred
     execution:
       strategy: SectorCappedBufferedTopKLongOnly
       k: 8
@@ -1114,62 +1140,52 @@ baselines:
         🚨 **本条是 1e5 + 整手(100) 口径**，与同族 yqcore-focus-k15（1e6、无整手）**不可逐位比**：
         整手本身会丢 0.78pp（实投 97.8%）。要横向比收益请用 yqcore-focus-k15 的 1e6 数字。
     metrics:
-      window_label: "2019-01-02..2026-09-07（1864 日 / 7.38 年）"
-      fingerprint: f951536586ba
+      window_label: "2019-01-02..2026-11-20（1912 日 / 7.90 年）"
+      fingerprint: 0cf29fa171fe
       profiles:
-        # 口径键沿用 production（成本/执行层与同族一致），**资金与整手不同**：
-        # 本条是 1e5 + lot100，focus/breadth 是 1e6 无整手。
         production:
-          # 🚨 2026-11-25 掩码作用顺序修正后重算（`panel.where(mask).shift(1)`）。
-          # 上一版 ann 0.36575 / sharpe 1.2709 / arith 1.2286 / max_dd 0.3626 /
-          # calmar 1.0087 是 `shift_then_mask` 口径 ⇒ Δann **−2.04pp**、ΔSR −0.050、
-          # 回撤 **+2.8pp**。这是三档里唯一实质变差的一档（6 只持仓、换手 92%，
-          # off-by-one 的抽样噪声被放大到 2pp 量级，见 掩码顺序_offbyone_审计.md）。
-          # 🚨 2026-11-11 成本口径修正（往返 36bp→27bp）：旧 ann 0.35566 / sharpe 1.2360
-          # 更早，禁止与任何新值并列。
-          # ✅ 当前臂 = exit_mult 5.0（2026-11-25 上调，见 reports/k8_buffer_scan/）
-          # rev3（2026-11-25 迁 f50）：以下为 f50 信号 + native(1e5/整手) 实测。
-          # 🚨 2026-11-26 起**登记读数 = 生产读数**：含组合层 topping-guard（周频）。
-          # 无 overlay 对照见下方 base_no_overlay（32.47% / 1.173）。
-          # rev2（882）的 0.350068 / 1.2289 作废：该数据态本机复现不出。
+          # rev4（2026-12-04）：p2_focus_a15 + native(1e5/整手) + 阶梯 topping-guard（0.80/0.60），全窗口 1912 日。
           solo_k8_b5.0:
-            ann: 0.320543
-            sharpe: 1.242829           # 几何口径（年化/年化波动）
-            sharpe_arith: 1.208203     # 算术口径 mean/std·√252
-            sharpe_t_stat: 3.2912      # NW 校正（算术 Sharpe × √T）
-            vol: 0.2579
-            max_dd: 0.3554
-            calmar: 0.9020
-            turnover: 0.5468
-            cost_bp: 7518.8            # 全期累计扣费（bp）
-            nhold_mean: 6.18           # 名义 k=8，实际平均 6.18 只（行业去重 + 缓冲带留人）
-            invest_mean: 0.9264        # 引擎实测（按当期 capital 取整，利润再投入口径）
-            invest_min: 0.7872         # 最差单期实投率
-            nsector_min: 3             # max_per_sector=1 ⇒ 持仓数 ≡ 行业数
-            year_worst: 0.0581         # 最差年 2026 +5.81%（截至 09-07，非完整年）
-            years_positive: 8
-            yearly: {2019: 0.4613, 2020: 0.1589, 2021: 0.7036, 2022: 0.2014,
-                     2023: 0.1463, 2024: 0.1638, 2025: 0.5982, 2026: 0.0581}
+            ann: 0.239525
+            sharpe: 0.934349
+            sharpe_arith: 0.966569
+            sharpe_t_stat: 2.5981
+            vol: 0.2564
+            max_dd: 0.2943
+            calmar: 0.8139
+            turnover: 0.4485
+            cost_bp: 6708.1
+            nhold_mean: 6.25
+            invest_mean: 0.8950
+            invest_min: 0.5600
+            nsector_min: 3
+            year_worst: -0.0650
+            years_positive: 7
+            yearly: {2019: 0.2856, 2020: 0.5244, 2021: 0.3048, 2022: 0.1971,
+                     2023: 0.1957, 2024: 0.0961, 2025: 0.3595, 2026: -0.0650}
             overlay: topping-guard
-          # 无 overlay 对照（2026-11-25 的登记值，同窗口同资金）
+          # 无 overlay 对照（rev4，同窗口同资金）
           base_no_overlay:
-            ann: 0.324707
-            sharpe: 1.1729
-            sharpe_arith: 1.1556
-            sharpe_t_stat: 3.1068
-            vol: 0.2768
-            max_dd: 0.4253
-            calmar: 0.7634
-            turnover: 0.8388
-            cost_bp: 7933.0
-          # 21 相位均值（判方案用这个，不拿 phase 0 单点）
+            ann: 0.221898
+            sharpe: 0.7771
+            sharpe_arith: 0.8456
+            sharpe_t_stat: 2.2265
+            vol: 0.2856
+            max_dd: 0.4466
+            calmar: 0.4969
+            turnover: 0.7846
+            cost_bp: 6488.7
+          # 21 相位均值 + 4sub 错峰实测（判方案用这个，不拿 phase 0 单点）
           phase_mean:
             n_phase: 21
-            ann: 0.2697
-            sharpe: 0.9655
-            max_dd: 0.4292
-            turnover: 0.8363
-            source: "reports/focus_signal_compare/summary.csv"
+            ann: 0.2457
+            sharpe: 0.931
+            max_dd: 0.2989
+            turnover: 0.435
+            four_sub_ann: 0.2495
+            four_sub_sharpe: 1.008
+            four_sub_max_dd: 0.2910
+            source: "2026-12-04 L3 21相位+4sub实测（2019-01-02..2026-11-20）"
           # ⚠️ 历史臂（exit_mult 1.0），**已非登记配置**，仅留 --check 对照与追溯：
           solo_k8_b1.0:
             ann: 0.345373
@@ -1232,16 +1248,16 @@ baselines:
         capital: 100000.0
         lot_size: 100
         price_panel: "close_raw.ffill().shift(1)"
-        ann: 0.320543
-        sharpe: 1.242829
-        sharpe_arith: 1.208203
-        sharpe_t_stat: 3.291200
-        max_dd: 0.355400
-        calmar: 0.902000
-        turnover: 0.546800
-        invest_mean: 0.926400          # 整手实投率（引擎算，非折算）
-        invest_min: 0.787200
-        nhold_mean: 6.18
+        ann: 0.239525
+        sharpe: 0.934349
+        sharpe_arith: 0.966569
+        sharpe_t_stat: 2.598087
+        max_dd: 0.294290
+        calmar: 0.813910
+        turnover: 0.448451
+        invest_mean: 0.895000
+        invest_min: 0.560000
+        nhold_mean: 6.25
         nhold_min: 3
       # 容量上限 = 单票 ADV × 参与率 / 单票权重。**产品线按此分界，不按收益**。
       capacity:
@@ -1252,7 +1268,7 @@ baselines:
         capacity_median: 16106640.0
         capacity_p10: 6136533.0
         source: "python -m scripts.reporting.yqcore_report --view capacity"
-    fingerprint: 79bdbbcc8fb9
+    fingerprint: 0cf29fa171fe
     reproducible_local: true
     regen_cmd: >
       ① 消融/安慰剂/滚动重估（本档全部判定依据）：
@@ -1317,15 +1333,13 @@ baselines:
         metrics:
           profiles:
             production:
-              # phase 0（与上方 solo_k8_b5.0 同 ctx、同指纹 f951536586ba，只多一层 overlay）
-              ann: 0.320543
-              sharpe: 1.242829
-        source: "caliber --check --baseline-id yqcore-focus-k8 --signal gbdt_mid13_f50 --end 20260907 --overlay topping-guard"
+              ann: 0.239525
+              sharpe: 0.934349
+        source: "caliber --check --baseline-id yqcore-focus-k8 --overlay topping-guard"
         note: >
-          周频版（周五收盘判、下周一开盘）。同口径对照无 overlay 的 32.47% / 1.173
-          ⇒ 年化 −0.42pp、Sharpe +0.070（月频版为 −0.74pp / +0.059，MDD 同为
-          35.53%）。21 相位均值：周频年化 +0.09pp、Sharpe +0.073，月频 −0.39pp /
-          +0.057；证据 reports/topping_risk/README.md。
+          阶梯周频版（0.80/0.60），全窗口（…2026-11-20）phase 0 对照无 overlay 的 22.19%/0.777
+          ⇒ 年化 +1.76pp、Sharpe +0.157、MDD 44.66%→29.43%（−15.2pp）。21 相位均值 24.57% / SR 0.931
+          （4sub 24.95% / SR 1.008 / MDD 29.10%）。
 
   # ---------------------------------------------------------------------------
   # ind-eqw-hold / ind-mom12_1 —— 行业轮动线合法基线（2026-11-29，P0②）

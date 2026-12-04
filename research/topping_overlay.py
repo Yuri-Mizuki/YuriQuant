@@ -1,25 +1,16 @@
-"""「过热降仓」overlay 的落地实现（2026-11-26 建，2026-11-29 晋升库层）。
+"""「过热降仓」overlay 的落地实现（2026-11-26 建，2026-11-29 晋升库层，2026-12-04 升级阶梯降仓）。
 
-规则（R2，参数全部从 ``config/baselines.yaml`` 的 ``overlays.topping-guard`` 读）
-------------------------------------------------------------------------------
-t 月末，若 ``liquidity / nl_size / momentum / beta`` 中**任一**风格的
-**过去 12 个月复利收益**在该风格**自身扩张窗口**（只用 t 及之前的数据）里的分位
-超过 ``quantile``（默认 90%），则 t+1 月组合权重乘 ``weight``（默认 0.8）。
-其余月份权重 1.0。降仓部分留现金（rf=0），月度切换成本由回测引擎按实际换手计。
+规则（R2 阶梯版，参数全部从 ``config/baselines.yaml`` 的 ``overlays.topping-guard`` 读）
+--------------------------------------------------------------------------------------
+t 期收盘（周频 = 周五收盘，月频 = 月末收盘），计算 ``liquidity / nl_size / momentum / beta``
+四个风格过去 12 个月（周频 52 周）复利收益在**自身扩张窗口**（仅用 t 及之前数据，严格 PIT）的分位：
+- 任一风格分位 > ``quantile``（默认 0.90）⇒ t+1 期权重乘 ``weight``（默认 0.80）；
+- 若配置了阶梯参数 ``extreme_weight``（默认 0.60），且任一风格分位 > ``extreme_quantile``
+  （默认 0.95）**或** ≥ ``extreme_min_styles``（默认 2）个风格同时 > ``quantile`` ⇒
+  t+1 期权重乘 ``extreme_weight``（0.60）。
+- 未配置 ``extreme_weight`` 时退化为二值降仓（1.0 / ``weight``），完全向后兼容。
 
-周频决策（2026-11-26 加，仅研究 / 择时对比，**不进生产**）
---------------------------------------------------------
-同一公式改成**周五收盘**算、**下周一**生效：12 月 lookback → 52 周、min_periods
-24 月 → 104 周。目的：把「过热 → 降仓」的滞后从 ≤21 天压到 ≤5 天。代价是切换
-更频繁（周频成本按每周 |Δw|×13.5bp 计）。结论见 ``reports/topping_risk/README.md``。
-
-为什么是这套触发
-----------------
-三档超额的来源是**慢速风格动量**（暴露与过去 12 月风格收益正相关 0.32~0.51），
-regime 反转时正好追在顶部。风格自身 12 月收益的历史高位，是「这套暴露已经拥挤」
-的可观测代理。实测 21 相位：年化 −0.33pp / Sharpe +0.056 / MDD −7.0pp / 2024-01
-微盘崩 +6.2pp，且相对同平均敞口的常数仓仍 +1.15pp ⇒ 是择时，不是单纯降杠杆。
-证据 ``reports/topping_risk/README.md``。
+降仓部分留现金（rf=0），换手与成本由回测引擎按实际调仓计。
 
 边界
 ----
@@ -29,7 +20,7 @@ regime 反转时正好追在顶部。风格自身 12 月收益的历史高位，
 用法::
 
     python -m research.topping_overlay --weights      # 打印月度倍率
-    python -m research.topping_overlay --weekly       # 打印周频倍率（研究用）
+    python -m research.topping_overlay --weekly       # 打印周频倍率
 """
 from __future__ import annotations
 
@@ -71,16 +62,50 @@ def expanding_pct(s: pd.Series, min_periods: int = 24) -> pd.Series:
     return s.expanding(min_periods=int(min_periods)).apply(_one, raw=True)
 
 
-def hot_flags(styles: pd.DataFrame, trigger_styles: tuple[str, ...],
-              quantile: float, lookback: int = 12,
-              min_periods: int = 24) -> pd.Series:
-    """任一触发风格的 ``lookback`` 月收益扩张分位 > ``quantile`` ⇒ 过热。"""
-    flags = {}
+def style_percentiles(styles: pd.DataFrame, trigger_styles: tuple[str, ...],
+                      lookback: int = 12,
+                      min_periods: int = 24) -> pd.DataFrame:
+    """各触发风格的 ``lookback`` 期复利收益扩张分位矩阵（严格 PIT）。"""
+    cols = {}
     for name in trigger_styles:
         f = styles[name]
         r = (1 + f).rolling(int(lookback)).apply(np.prod, raw=True) - 1
-        flags[name] = expanding_pct(r, min_periods) > float(quantile)
-    return pd.concat(flags, axis=1).any(axis=1)
+        cols[name] = expanding_pct(r, min_periods)
+    return pd.DataFrame(cols, index=styles.index)
+
+
+def hot_flags(styles: pd.DataFrame, trigger_styles: tuple[str, ...],
+              quantile: float, lookback: int = 12,
+              min_periods: int = 24) -> pd.Series:
+    """任一触发风格的 ``lookback`` 期收益扩张分位 > ``quantile`` ⇒ 过热。"""
+    pcts = style_percentiles(styles, trigger_styles, lookback, min_periods)
+    return (pcts > float(quantile)).any(axis=1)
+
+
+def raw_target_weights(styles: pd.DataFrame, spec: dict,
+                       lookback: int, min_periods: int) -> pd.Series:
+    """按 t 期收盘数据计算**面向 t+1 期**的未移位目标仓位倍率（支持二值与两档阶梯）。"""
+    pcts = style_percentiles(styles, tuple(spec["trigger_styles"]),
+                             lookback, min_periods)
+    q = float(spec["quantile"])
+    w_hot = float(spec["weight"])
+    n_hot = (pcts > q).sum(axis=1)
+    w = pd.Series(1.0, index=pcts.index, dtype=float)
+    w[n_hot >= 1] = w_hot
+    if spec.get("extreme_weight") is not None:
+        eq = float(spec.get("extreme_quantile", 0.95))
+        emin = int(spec.get("extreme_min_styles", 2))
+        ew = float(spec["extreme_weight"])
+        extreme = (pcts.max(axis=1) > eq) | (n_hot >= emin)
+        w[extreme] = ew
+    return w
+
+
+def weights_from_styles(styles: pd.DataFrame, spec: dict,
+                        lookback: int, min_periods: int) -> pd.Series:
+    """由风格收益表计算严格 PIT 倍率序列（t 期过热 ⇒ t+1 期生效）。"""
+    raw = raw_target_weights(styles, spec, lookback, min_periods)
+    return raw.shift(1).fillna(1.0)
 
 
 def monthly_weights(overlay_id: str = DEFAULT_ID) -> pd.Series:
@@ -88,14 +113,11 @@ def monthly_weights(overlay_id: str = DEFAULT_ID) -> pd.Series:
     spec = overlay_spec(overlay_id)
     styles = style_monthly()
     styles.index = styles.index.to_period("M")
-    hot = hot_flags(styles,
-                    tuple(spec["trigger_styles"]),
-                    float(spec["quantile"]),
-                    int(spec.get("lookback_months", 12)),
-                    int(spec.get("min_periods", 24)))
-    w = pd.Series(1.0, index=hot.index)
-    w[hot.shift(1).fillna(False).astype(bool)] = float(spec["weight"])
-    return w
+    return weights_from_styles(
+        styles, spec,
+        int(spec.get("lookback_months", 12)),
+        int(spec.get("min_periods", 24)),
+    )
 
 
 def weekly_weights(overlay_id: str = DEFAULT_ID) -> pd.Series:
@@ -107,22 +129,54 @@ def weekly_weights(overlay_id: str = DEFAULT_ID) -> pd.Series:
     styles = style_weekly()
     look_w = int(round(float(spec.get("lookback_months", 12)) * 52 / 12))
     min_w = int(round(float(spec.get("min_periods", 24)) * 52 / 12))
-    hot = hot_flags(styles,
-                    tuple(spec["trigger_styles"]),
-                    float(spec["quantile"]),
-                    look_w, min_w)
-    w = pd.Series(1.0, index=hot.index)
-    w[hot.shift(1).fillna(False).astype(bool)] = float(spec["weight"])
+    w = weights_from_styles(styles, spec, look_w, min_w)
     w.index = w.index.to_period("W-FRI")
     return w
 
 
+def live_weight(as_of: pd.Timestamp | str | None = None,
+                overlay_id: str = DEFAULT_ID) -> tuple[float, pd.Period | None]:
+    """实盘查询某执行日（或最新一期）对应的 PIT 仓位倍率，返回 ``(weight, period)``。
+
+    处理周五收盘后查询下周一执行的边界：若目标期恰为风格收益表末期的下一期，
+    直接取末期收盘算出的未移位目标倍率（严格无前视）。
+    """
+    spec = overlay_spec(overlay_id)
+    is_weekly = str(spec.get("freq", "M")).upper().startswith("W")
+    if is_weekly:
+        styles = style_weekly()
+        look = int(round(float(spec.get("lookback_months", 12)) * 52 / 12))
+        min_p = int(round(float(spec.get("min_periods", 24)) * 52 / 12))
+        freq = "W-FRI"
+    else:
+        styles = style_monthly()
+        look = int(spec.get("lookback_months", 12))
+        min_p = int(spec.get("min_periods", 24))
+        freq = "M"
+    raw = raw_target_weights(styles, spec, look, min_p)
+    raw.index = raw.index.to_period(freq)
+    shifted = raw.shift(1).fillna(1.0)
+    if raw.empty:
+        return 1.0, None
+    next_per = raw.index[-1] + 1
+    extended = pd.concat([shifted, pd.Series([float(raw.iloc[-1])], index=[next_per])])
+    if as_of is None:
+        return float(extended.iloc[-1]), extended.index[-1]
+    per = pd.Timestamp(as_of).to_period(freq)
+    if per in extended.index:
+        return float(extended.loc[per]), per
+    past = extended.loc[extended.index <= per]
+    if not past.empty:
+        return float(past.iloc[-1]), past.index[-1]
+    return 1.0, None
+
+
 def overlay_plan(index: pd.DatetimeIndex, freq: str = "M",
-                 overlay_id: str = DEFAULT_ID, execution: str = "open"
-                 ) -> tuple[pd.DatetimeIndex, set]:
+                 overlay_id: str = DEFAULT_ID, execution: str = "open",
+                 phase: int = 0) -> tuple[pd.DatetimeIndex, set]:
     """引擎调仓计划：``(signal_days, inner_exec_days)``。
 
-    - ``signal_days``：调仓信号日 T —— 月频选股日 ∪ 周频倍率变化日（周五）。
+    - ``signal_days``：调仓信号日 T —— 月频选股日（支持 ``phase`` 偏移）∪ 周频倍率变化日（周五）。
     - ``inner_exec_days``：需要**重新选股**的日期（引擎实际调用策略的日子）：
       ``execution="close"`` 时 = 选股日 T，T+1 成交时 = 执行日 E=T+1。
       其余周频调仓日复用上一次选股权重，只换倍率。
@@ -130,7 +184,7 @@ def overlay_plan(index: pd.DatetimeIndex, freq: str = "M",
     月频 overlay 时 ``signal_days`` 就等于选股日，行为与旧版一致。
     """
     idx = pd.DatetimeIndex(index)
-    msig = pd.DatetimeIndex(rebalance_days(idx, freq=freq))
+    msig = pd.DatetimeIndex(rebalance_days(idx, freq=freq, phase=phase))
     pos = {d: i for i, d in enumerate(idx)}
     if execution == "close":
         inner = set(msig)
@@ -164,8 +218,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--weekly", action="store_true", help="用周频决策（周五收盘）")
     a = ap.parse_args(argv)
     spec = overlay_spec(a.overlay)
+    tier_str = (
+        f"  extreme(q>{spec.get('extreme_quantile', 0.95)} or ≥{spec.get('extreme_min_styles', 2)}样式)→w={spec['extreme_weight']}"
+        if spec.get("extreme_weight") is not None else ""
+    )
     print(f"{a.overlay}: 触发 {spec['trigger_styles']}  "
-          f"q={spec['quantile']}  w={spec['weight']}")
+          f"q={spec['quantile']}  w={spec['weight']}{tier_str}")
     w = weekly_weights(a.overlay) if a.weekly else monthly_weights(a.overlay)
     freq = "周" if a.weekly else "月"
     cut = w[w < 1.0]

@@ -1,86 +1,54 @@
 import { useState } from "react";
+import { Kpi, PageHead, Panel, Seg } from "../components/ui";
 import type { LiveData } from "../types";
-import { fmtMoney, fmtPct, fmtSignedPct, kindLabel, signClass } from "../utils/format";
+import { fmtMoney, fmtPct, fmtSignedPct, signClass } from "../utils/format";
 
 interface Props {
   live: LiveData;
 }
 
+const SHORT_ACC: Record<string, string> = {
+  "yqcore-focus-k8": "K8",
+  etf_monthly: "ETF",
+  inc_pure: "增持事件",
+};
+
 export function LivePage({ live }: Props) {
   const [activeKey, setActiveKey] = useState(live.accounts[0]?.key || "");
   const acc = live.accounts.find((a) => a.key === activeKey) || live.accounts[0];
 
-  if (!acc) {
-    return (
-      <div className="panel">
-        <p className="muted">暂无模拟持仓账户数据。</p>
-      </div>
-    );
-  }
+  if (!acc) return <div className="empty">暂无持仓数据</div>;
 
   return (
     <div>
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">模拟持仓</h1>
-          <p className="page-sub">已开立的纸面实盘账户实时持仓与最新重估水位</p>
-        </div>
-        <div className="controls">
-          {live.accounts.map((a) => (
-            <button
-              key={a.key}
-              className={`btn ${a.key === acc.key ? "active" : ""}`}
-              onClick={() => setActiveKey(a.key)}
-            >
-              {a.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <PageHead title="模拟持仓">
+        <Seg
+          items={live.accounts.map((a) => ({ key: a.key, label: SHORT_ACC[a.key] || a.label }))}
+          value={acc.key}
+          onChange={setActiveKey}
+        />
+      </PageHead>
 
       {acc.kind === "alpha" && (
         <>
           <div className="grid-kpi">
-            <div className="kpi-box">
-              <div className="kpi-label">信号日 / 建仓日</div>
-              <div className="kpi-val num" style={{ fontSize: 16 }}>
-                {String(acc.meta.signal_date || "—")} / {String(acc.meta.exec_date || "—")}
-              </div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">最新重估日</div>
-              <div className="kpi-val num" style={{ fontSize: 16 }}>
-                {String(acc.meta.mark_date || "—")}
-              </div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">本期组合收益</div>
-              <div className={`kpi-val num ${signClass(acc.meta.portfolio_ret)}`}>
-                {fmtSignedPct(acc.meta.portfolio_ret)}
-              </div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">本金 / 现金占比</div>
-              <div className="kpi-val num" style={{ fontSize: 16 }}>
-                {fmtMoney(acc.meta.capital)} · {fmtPct(acc.meta.cash_ratio, 1)}
-              </div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">持仓只数</div>
-              <div className="kpi-val num">{String(acc.meta.n_holdings ?? acc.holdings.length)}</div>
-            </div>
+            <Kpi label="建仓日" value={String(acc.meta.exec_date || "—")} />
+            <Kpi label="重估日" value={String(acc.meta.mark_date || "—")} />
+            <Kpi
+              label="本期收益"
+              value={fmtSignedPct(acc.meta.portfolio_ret)}
+              cls={signClass(acc.meta.portfolio_ret)}
+            />
+            <Kpi label="本金" value={fmtMoney(acc.meta.capital)} sub={`现金 ${fmtPct(acc.meta.cash_ratio, 1)}`} />
+            <Kpi label="持仓" value={`${String(acc.meta.n_holdings ?? acc.holdings.length)} 只`} />
           </div>
 
-          <div className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">当前持仓明细</h2>
-              <span className={`badge ${acc.kind}`}>{kindLabel(acc.kind)}</span>
-            </div>
+          <Panel title="持仓明细">
             <div className="table-wrap">
               <table className="dt">
                 <thead>
                   <tr>
-                    <th>排名</th>
+                    <th>#</th>
                     <th>代码</th>
                     <th>名称</th>
                     <th>行业</th>
@@ -88,18 +56,18 @@ export function LivePage({ live }: Props) {
                     <th className="right">成交价</th>
                     <th className="right">最新价</th>
                     <th className="right">市值</th>
-                    <th className="right">实际权重</th>
-                    <th className="right">区间收益</th>
-                    <th className="right">盈亏(元)</th>
+                    <th className="right">权重</th>
+                    <th className="right">收益</th>
+                    <th className="right">盈亏</th>
                   </tr>
                 </thead>
                 <tbody>
                   {acc.holdings.map((h, i) => (
                     <tr key={i}>
-                      <td className="num muted">#{String(h.rank ?? "")}</td>
+                      <td className="num muted">{String(h.rank ?? i + 1)}</td>
                       <td className="num">{String(h.code ?? "")}</td>
                       <td style={{ fontWeight: 600 }}>{String(h.name ?? "")}</td>
-                      <td>{String(h.industry ?? "")}</td>
+                      <td className="muted">{String(h.industry ?? "")}</td>
                       <td className="right num">{String(h.shares ?? "")}</td>
                       <td className="right num">{typeof h.open_exec === "number" ? h.open_exec.toFixed(2) : "—"}</td>
                       <td className="right num">{typeof h.last_close === "number" ? h.last_close.toFixed(2) : "—"}</td>
@@ -114,78 +82,64 @@ export function LivePage({ live }: Props) {
                 </tbody>
               </table>
             </div>
-          </div>
+          </Panel>
         </>
       )}
 
       {acc.kind === "etf" && (
-        <div className="panel">
-          <div className="panel-head">
-            <h2 className="panel-title">
-              ETF 目标配置（信号日 {String(acc.meta.signal_date || "—")} · 调仓日{" "}
-              {String(acc.meta.asof_rebalance || "—")}）
-            </h2>
-            <span className="badge etf">池规模 {String(acc.meta.pool_size || 50)}</span>
+        <>
+          <div className="grid-kpi">
+            <Kpi label="信号日" value={String(acc.meta.signal_date || "—")} />
+            <Kpi label="调仓日" value={String(acc.meta.asof_rebalance || "—")} />
+            <Kpi label="持仓" value={`${acc.holdings.length} 只`} />
+            <Kpi label="ETF 池" value={`${String(acc.meta.pool_size || 50)} 只`} />
           </div>
-          <div className="table-wrap">
-            <table className="dt">
-              <thead>
-                <tr>
-                  <th>代码</th>
-                  <th>名称</th>
-                  <th>类别</th>
-                  <th className="right">目标权重</th>
-                  <th className="right">金额(万)</th>
-                  <th className="right">60日日均额(亿)</th>
-                  <th className="right">拥挤度</th>
-                  <th className="right">折溢价</th>
-                  <th>状态</th>
-                </tr>
-              </thead>
-              <tbody>
-                {acc.holdings.map((h, i) => (
-                  <tr key={i}>
-                    <td className="num">{String(h.code ?? "")}</td>
-                    <td style={{ fontWeight: 600 }}>{String(h.name ?? "")}</td>
-                    <td>{String(h.category ?? "")}</td>
-                    <td className="right num" style={{ fontWeight: 700 }}>{String(h.weight ?? "")}</td>
-                    <td className="right num">{String(h.amount_wan ?? "")}</td>
-                    <td className="right num">{String(h.amt60_yi ?? "")}</td>
-                    <td className="right num">{String(h.crowd_pct ?? "")}</td>
-                    <td className="right num">{String(h.prem20 ?? "")}</td>
-                    <td><span className="badge active">{String(h.flag ?? "OK")}</span></td>
+          <Panel title="目标配置">
+            <div className="table-wrap">
+              <table className="dt">
+                <thead>
+                  <tr>
+                    <th>代码</th>
+                    <th>名称</th>
+                    <th>类别</th>
+                    <th className="right">权重</th>
+                    <th className="right">金额(万)</th>
+                    <th className="right">日均额(亿)</th>
+                    <th className="right">拥挤度</th>
+                    <th className="right">折溢价</th>
+                    <th>状态</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                </thead>
+                <tbody>
+                  {acc.holdings.map((h, i) => (
+                    <tr key={i}>
+                      <td className="num">{String(h.code ?? "")}</td>
+                      <td style={{ fontWeight: 600 }}>{String(h.name ?? "")}</td>
+                      <td className="muted">{String(h.category ?? "")}</td>
+                      <td className="right num" style={{ fontWeight: 600 }}>{String(h.weight ?? "")}</td>
+                      <td className="right num">{String(h.amount_wan ?? "")}</td>
+                      <td className="right num">{String(h.amt60_yi ?? "")}</td>
+                      <td className="right num">{String(h.crowd_pct ?? "")}</td>
+                      <td className="right num">{String(h.prem20 ?? "")}</td>
+                      <td><span className="badge active">{String(h.flag ?? "OK")}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
+        </>
       )}
 
       {acc.kind === "event" && (
         <>
           <div className="grid-kpi">
-            <div className="kpi-box">
-              <div className="kpi-label">更新日期</div>
-              <div className="kpi-val num" style={{ fontSize: 16 }}>{String(acc.meta.asof || "—")}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">总本金</div>
-              <div className="kpi-val num">{fmtMoney(acc.meta.capital)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">剩余现金</div>
-              <div className="kpi-val num">{fmtMoney(acc.meta.cash)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">在途事件持仓</div>
-              <div className="kpi-val num">{String(acc.meta.n_positions ?? acc.holdings.length)}</div>
-            </div>
+            <Kpi label="更新日" value={String(acc.meta.asof || "—")} />
+            <Kpi label="总本金" value={fmtMoney(acc.meta.capital)} />
+            <Kpi label="现金" value={fmtMoney(acc.meta.cash)} />
+            <Kpi label="在途持仓" value={`${String(acc.meta.n_positions ?? acc.holdings.length)} 只`} />
           </div>
-          <div className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">董监高增持在途持仓</h2>
-            </div>
+          <Panel title="在途持仓">
             <div className="table-wrap">
               <table className="dt">
                 <thead>
@@ -193,7 +147,7 @@ export function LivePage({ live }: Props) {
                     <th>代码</th>
                     <th>名称</th>
                     <th>买入日</th>
-                    <th>计划卖出日</th>
+                    <th>卖出日</th>
                     <th className="right">股数</th>
                     <th className="right">参考价</th>
                     <th className="right">增持强度</th>
@@ -214,7 +168,7 @@ export function LivePage({ live }: Props) {
                 </tbody>
               </table>
             </div>
-          </div>
+          </Panel>
         </>
       )}
     </div>

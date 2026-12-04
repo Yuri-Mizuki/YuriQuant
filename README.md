@@ -2,190 +2,86 @@
 
 **A 股全市场量化研究与生产系统。**
 
-从原始行情到每日可执行榜单，覆盖数据采集、因子研究、模型训练、组合构建、回测、
-风险归因、生产调度与报告交付的完整链路，单机可跑通全流程。
+覆盖数据采集、因子研究、模型训练、组合构建、回测归因、生产监控、定时调度与 Web 控制台交付的完整链路，单机可跑通全流程。
 
-系统的设计围绕三条原则：**回测不使用未来信息、研究结论可样本外复现、策略可直接投产**。
-研究代码与生产代码共用同一套数据层、因子层与回测引擎——任何一个在报告里出现的策略，
-都可以用同一份代码在每日生产里跑出来。
+核心原则：**回测不使用未来信息、研究结论可样本外复现、研究代码与生产代码共享同一套数据层、因子层与回测引擎**。
 
 ---
 
-## 一、核心策略
+## 一、核心策略与控制台
 
-### 1.1 yqcore 定版策略
+### 1.1 `yqcore` 全 A 多因子策略
 
-同一信号族的三档配置，差异在持仓集中度与执行层。回测窗口 2019-01 至 2026-09，
-初始资金 100 万元。
+同一信号族（`f50` 特征预算 + 四周期 GBDT 融合）的三档配置，叠加周频过热降仓 overlay（`topping-guard`），差异在持仓集中度与执行层；口径真源见 [config/baselines.yaml](config/baselines.yaml)（27bp 时变成本、T+1 开盘成交）。
 
-| 档位 | 形态 | 持仓 | 年化 | Sharpe | 最大回撤 | 年换手 |
-|---|---|---|---|---|---|---|
-| **宽基档** `breadth` | 全因子正交面板 + 月频 Top10% 等权，带缓冲带 | 均 614 只 | **21.81%** | 1.008 | 27.3% | 16.8% |
-| **集中档** `focus-k15` | 四周期融合信号 + TopK15，带缓冲带 | 15 只 | **30.13%** | 1.144 | 39.7% | 87.8% |
-| **小资金档** `focus-k8` | 同上 + 每行业 ≤1 只 | 均 5.9 只 | **34.54%** | 1.221 | 39.0% | 92.5% |
+| 档位 | 形态与口径 | 年化 | Sharpe | 最大回撤 |
+| --- | --- | ---: | ---: | ---: |
+| **宽基档** `yqcore-breadth` | 正交面板 + 月频 Top10% 等权缓冲带（uniform，1e6 无整手，截至 2026-11-20） | **18.96%** | 0.918 | 23.0% |
+| **集中档** `yqcore-focus-k15` | `gbdt_mid13_f50` + TopK15 缓冲带（uniform，1e6 无整手） | **25.35%** | 1.021 | — |
+| **小资金档** `yqcore-focus-k8` | 同上 + 每申万一级行业 ≤1 只（native，10 万本金整手） | **32.05%** | 1.243 | — |
 
-`focus-k8` 在 8 个完整年度中全部为正，最差年度 +8.69%（2022）。
+> 说明：Barra 五风格归因已证三档超额主体来自「低流动性 + 微盘凸性」风格租金，对外按风格产品定性；`breadth`/`k15` 与 `k8` 资金整手口径不同，不可直接相减。无 overlay 对照留存于 `config/baselines.yaml::metrics.base_no_overlay`。
 
-三档并非「收益越高越推荐」：集中档的高收益来自持仓集中度，代价是接近 40% 的回撤与
-小资金下的整手摩擦。**选择依据是资金规模与风险承受度，而非历史收益排序。**
+### 1.2 ETF 多资产轮动
 
-### 1.2 ETF 轮动
-
-跨资产 ETF 池 50 只（宽基 / 行业 / 主题 / 债券 / 商品 / 跨境），两套方案按风险偏好分开运行：
-口径为「调仓日收盘后出信号、次日开盘成交」（T+1 open），正常资金无白名单：
+跨资产 ETF 池 50 只（宽基 / 行业 / 主题 / 债券 / 商品 / 跨境），T+1 开盘成交，对外引用 5 相位均值：
 
 | 方案 | 形态 | 年化 | Sharpe | 最大回撤 |
-|---|---|---|---|---|
-| **monthly**（默认） | 月频 Top5 + 逆波动（σ 下限 10%）+ 12% 波动目标 + 债金防御腿 | 10.65% | 0.94 | 15.97% |
-| **balanced** | Top5 · 周频 · ERC 等风险贡献 | 13.33% | 0.64 | 29.89% |
+| --- | --- | ---: | ---: | ---: |
+| **monthly**（默认） | 月频 Top3 + 同主题上限 1 + 逆波动（σ 下限 10%）+ 12% 波动目标 + 黄金趋势债金防御腿 | **12.79%** | 1.12 | 14.20% |
+| **balanced**（备选） | 周频 Top5 + ERC 等风险贡献 | **13.33%** | 0.64 | 29.89% |
 
-上表为**调仓相位均值**（monthly 月内五相位 13.08 / 11.68 / 10.17 / 9.11 / 9.23，
-极差 3.97pp；balanced 周内五相位 13.27 / 11.01 / 13.98 / 16.07 / 12.32，极差 5.06pp）。
-单相位最好值分别可达 13.08%（monthly）与 16.07%（balanced），但都含相位红利，
-不能按最好相位做预期。两档调仓节奏不同（月频 / 周频），**按两个独立账户分别运行**；
-「60% monthly + 40% balanced」的合并方案经测试后判否（两腿调仓日不同步，合并等价于
-两个账户，报告 §14.10）。
+> `core` 集中档已退役（相位极差 14.06pp、Calmar 0.36）；参数真源在 [research/etf_contest_spec.py](research/etf_contest_spec.py)。
 
-> **2026-11-19 两次口径修正**：① 池子由比赛期 45 只恢复为 50 只全量，方案改英文
-> 功能名，删除「不少于 5 只」合规补位档；② **原 `core`（Top3 集中档）退役** ——
-> 其 k=1 单相位 24.24%/0.89 看似最高，但五相位均值仅 14.27%/0.52/MDD 39.2%
-> （最差相位 46.7%、Calmar 0.36），被 `monthly`（Calmar 0.67）支配，且相位极差
-> 14.06pp 远大于 balanced 的 5.14pp。比赛期 45 只数字（core 30.63%/1.16）只作历史
-> 复现，不可与本表混引。
+### 1.3 事件驱动策略 `inc_pure`
 
-收益来源已做分解：选标与集中放大是两件事，前者贡献主要超额，后者的效果取决于池内
-右尾厚度而非普遍规律；而集中度带来的**执行相位依赖**在正常资金口径下是负资产
-（core 的教训），故默认档选月频。
+董监高主动增持事件（T+1 开盘集合竞价买入，持有 20 交易日）：毛年化超额 `+14.53%`、扣费净超额 `+11.95%`（t = 3.23），实现见 [strategy/event_driven.py](strategy/event_driven.py) 与 [scripts/live/inc_pure_live.py](scripts/live/inc_pure_live.py)。
 
-### 1.3 因子看板
+### 1.4 统一 Web 控制台（`web/`）
 
-888 个因子 × 4 组期限的分层业绩，每个因子真跑两端分位组合，13 类逻辑族筛选，
-输出单文件 HTML（零后端、可离线打开）。
+采用 **React 19 + Vite 6 + ECharts 5** 静态单页应用，与 Python 后端彻底解耦——仅通过 [scripts/reporting/export_site_data.py](scripts/reporting/export_site_data.py) 导出的纯 JSON（`reports/site/data/*.json`）通信，由 [scripts/reporting/serve.py](scripts/reporting/serve.py) 本地按需预览：
 
-看板定位是**横向比较工具**，用于观察因子在全市场上的相对强弱，与上述策略业绩不可并列。
-
-### 1.4 策略总览页
-
-`reports/strategies/index.html` 是统一前端入口：按 `横截面策略 / 事件驱动策略 / ETF 策略`
-分组列出 6 张卡片（股票线 K8 / K15 / 广度、事件驱动、ETF 两档），卡片指标统一为
-**年化 / Sharpe / MDD**，点击进入该策略的**历史回测**详情页（净值 / 回撤 / 分年度）。
-**模拟持仓是独立入口**：`reports/strategies/live.html`
-只列已开立纸面账户的策略（当前仅 K8），点开看持仓与持仓期表现。ETF 详情页曲线为
-单相位 k=1，与 §1.2 的五相位均值不可混引；事件驱动详情页（`inc_pure.html`）的数字
-由策略层 `strategy/event_driven.py` 现算，与 `scripts/live/inc_pure_live.py` 共用同一套
-事件定义。卡片由 `strategy/catalog.py` 的 `CATALOG` 生成（策略登记表：key / 入口 /
-报告目录，只登记不搬实现）；策略参数真源仍是 `etf_contest_spec.PROFILES`、
-`strategy/registry.TIERS` 与 `strategy/event_driven.py`。
+- **策略总览 & 回测详情**：策略目录卡片（真源 `strategy/catalog.py`）、净值/回撤交互曲线与分年收益表
+- **模拟持仓 & 本期出榜**：K8 / ETF / `inc_pure` 纸面账户台账与申万行业热度分布
+- **因子看板**：全库 **1,114 个因子** 多期限指标检索、家族筛选与侧滑抽屉交互曲线
+- **监控运维**：生产模型实盘滚动 RankIC / 五风格中性化 IC / 信号-市值漂移走势、因子库 IC 漂移体检（`critical`/`warning`/`normal`）及调度登记表
 
 ---
 
 ## 二、系统能力
 
-### 数据层
-
-- **数据源可插拔**：商业 SDK / CSV / Mock 三态切换，只改配置不动业务代码
-- **本地 Parquet 增量缓存**：15+ 类表（行情 / 分钟 / 财务三表 / 行业 / 股本 / 股东 /
-  涨跌停停牌 / 指数成分），带增量水位与数据指纹
-- **Point-in-time 纪律**：股票池取指数成分的历史快照，财务三表按公告日展开为日频面板，
-  行业归属与自由流通市值同样按公告日构造
-- **可交易性掩码**：停牌、涨停封板、跌停封板、ST 显式建模，回测中不存在「买到买不到的票」
-- **分钟数据内存映射**：GB 级分钟行情按年分区 `np.memmap` 稠密化 `[日, bar, 股票]`，
-  之上直接计算 95 个分钟→日频统计特征与时段切片特征
-- **另类数据自建通道**：巨潮快讯（2014 年起自建存档 119 万条）、增减持 26.6 万行、
-  宏观日历 6.5 万行、董监高与实控人变动
-- **中金所股指期货日线通道**：IF/IH/IC/IM 全部历史合约（含已到期）整段缓存，
-  主连/次近月拼接与基差、年化基差、期限价差派生（`data/futures.py`）
-
-### 因子层
-
-- **因子库**：**888 个登记因子 × 5565 只股票（含退市回补）× 2016–2026**，
-  `registry` / `panels` / `evals` 三件套，血缘与公式全程可溯
-- **多因子谱系**：50+ 算子注册表、通达信口径指标 57 个、Alpha101/158/191/360、
-  券商特征族 36 个、论文复现 21 式
-- **五种挖掘引擎**：穷举、遗传规划、GFlowNet、AlphaPool 强化学习、LLM-MCTS
-- **合成七法**：IC 加权、PCA、IC_IR 最大、半衰加权、等权、正交、ML Stacking
-- **预处理**：去极值 → 行业 + 市值中性化 → 标准化，向量化实现 2.96 倍提速且与
-  逐日实现逐位一致
-
-### 模型层
-
-- **预测器**：Ridge / LightGBM / TabICL，滚动时序交叉验证；表格基础模型三级对照显示
-  中小池 TabICL 最优、全 A 大截面 GBDT 不可替代
-- **标签工程**：多 horizon × 多变换 × 超额口径 × 隔夜窗口，embargo = horizon 防泄漏
-- **模型即因子**：预测面板回写因子库，模型与因子血缘双向溯源
-
-### 组合与风控层
-
-- **组合优化**：QP 五法（min_var / tev / mvo / risk_parity / Black-Litterman）+ HRP，
-  约束覆盖预算、上下限、行业中性、基准偏离、逐股变动上限
-- **风险归因**：α/β 分解（Newey-West t）、Brinson（Carino 链接）、Euler 风险分解 +
-  VaR/CVaR 成分
-- **执行层**：日 / 周 / 月调仓，整手约束，逐股冲击成本 `η·σ·√(Q/ADV)`
-- **容量表**：集中度 × AUM 二维实测，回答「这个策略能装多少钱」而非只报百分比
-
-### 回测引擎
-
-- 向量化实现，交易成本、涨跌停与停牌过滤、T+1 开盘可执行口径为全链默认
-- 反过拟合三件套：CSCV PBO（12870 个组合秒级）、Deflated Sharpe Ratio、
-  三段式 train / valid / test + 配置冻结
-
-### 生产与交付
-
-- **每日盘后自动推理**：增量更新数据 → 尾部重算 → 重训 → 全 A 排名与可交易候选，
-  单条命令一次配齐协同参数
-- **面板月度重建**：守卫式重建，避开收盘后的出榜窗口
-- **生产 IC 台账**：按日推进的 IC / 中性化 IC / 风格暴露序列，历史段与每日增量共用
-  同一段指标代码，可直接拼成一条不含断点的序列
-- **交付物**：自包含 HTML 看板（A 股红涨绿跌）、XLSX、邮件日报
+- **数据层（`data/`）**：可插拔数据源（商业 SDK / CSV / Mock）；本地 Parquet 增量缓存；PIT 财报与行业面板；方向性可交易掩码（停牌/涨跌停/ST）与信号日可交易性守卫；`np.memmap` 稠密分钟面板；巨潮/财联社/akshare 另类数据与中金所股指期货通道。
+- **因子层（`factor/` & `research/factor_lib/`）**：**1,114 个登记因子**（`float32 + snappy` 存储），覆盖 Alpha101/158/191/360、通达信指标、因子字典与论文复现；内置穷举 / 遗传规划 / GFlowNet / AlphaPool RL / LLM-MCTS 五套挖掘引擎；向量化去极值与行业/市值中性化；完整冗余去重与公式 AST 反解析。
+- **模型与评估层（`model/` & `evaluation/`）**：Ridge / LightGBM / TabICL / Causilo 滚动截面预测与 embargo 防泄漏标签；`evaluation/caliber.py` 为全仓唯一回测评估口径真源。
+- **策略、优化与回测（`strategy/`、`optimize/`、`backtest/`、`stats/`）**：向量化回测引擎（T+1 开盘、时变成本、整手约束与冲击成本）；QP / HRP / BL / AIM / RL 组合优化储备组件；CSCV PBO、DSR 与 Newey-West 稳健统计检验。
+- **生产调度与监控（`scripts/pipelines/daily_close.py` & `monitoring/`）**：Windows 计划任务收口为 **2 个任务**（06:00 月度守卫重建 `YuriQuant RebuildPanels` + 18:00 统一盘后 9 步串行链 `YuriQuant DailyClose`，内置 14 天日志轮转）；精简 `monitoring/` 计算实盘 IC/风格漂移与因子库健康度并直接落 JSON 供前端展示。
 
 ---
 
 ## 三、架构
 
 ```
-data/        数据层 —— 数据源抽象、增量缓存、PIT、可交易掩码、分钟面板、另类数据；
-             全A行情面板（`panels`）、财报 TTM/单季与基本面因子面板（`fundamental`）
-factor/      因子层 —— 算子库、挖掘引擎、合成、预处理
-model/       模型层 —— 特征漏斗、标签、预测器、训练评价、注册表
-strategy/    策略层 —— 因子值 → 组合权重
-optimize/    优化层 —— QP / HRP / BL、成本建模、风险归因、多期执行
-backtest/    回测层 —— 向量化引擎、成本模型、绩效指标
-research/    研究层 —— IC 与分层、归因、DPP 选样、因子库、报告渲染；
-             全A实验共享底座（`alla_common`）、Barra 风格收益（`style_returns`）、
-             过热降仓 overlay（`topping_overlay`）；
-             **判据真源**（`factor_criteria` 准入与 IS/OOS 分段 /
-             `dup_criteria` 重复性；原晋升系统 2026-11-22 退役），脚本只准调用、不准另写一份
-stats/       统计层 —— 稳健统计、PBO / DSR、显著性检验
-monitoring/  监控层 —— IC 台账、告警、账本、拥挤度
-evaluation/  评估口径层 —— 统一评估口径**唯一真源**（caliber）、定版信号构造
-             （signal_ensemble）、基本面慢信号（fundamental_blend）、horizon 混合
-             （horizon_mix）；2026-11-29 自 scripts/evaluation 晋升库层
-scripts/     入口层 —— 115 个可执行入口（统一 `python -m scripts.<域>.<入口>`）：
-             ingest 数据拉取 / builders 因子面板构建 / pipelines 生产链（出榜·面板重建·
-             另类·SDK 事件）/ factors 因子全生命周期 /
-             portfolio 组合研究 / reporting 页面渲染 / live 纸面账户出单与重估 /
-             common 调度中枢（task_scheduler）/ data_tools 治理工具 /
-             textmining 文本因子 / model_train 研报复现训练 / timing 个人纪律件
-             入口层纪律（test_layering 守卫）：依赖单向（只准 import 库层）、实验入口
-             禁止被其它脚本反向 import、真源不落本层（超参在 model.params 等）、
-             库层不得反向 import 本层。
-config/      参数真源 —— settings.yaml（环境与数据源）/ baselines.yaml（基线登记表）/
-             schedule.yaml（调度登记表）
-tests/       123 个测试文件，覆盖库层与生产链
-reports/     实验结果与交付物（本地证据库，不进版本库）
+config/        参数真源 —— settings.yaml / baselines.yaml / schedule.yaml / factor_pool.yaml
+data/          数据层 —— 数据源抽象、增量缓存、原子 IO、PIT、可交易掩码、分钟面板、另类/文本/期货
+factor/        因子层 —— 算子库、公开因子集、预处理/合成、GP / GFlowNet / LLM-MCTS / AlphaPool 挖掘
+model/         模型层 —— 标签构建、超参真源、截面预测器、指数/日历状态特征、观点注入
+strategy/      策略层 —— 策略基类、目录/注册表、横截面/ETF/事件驱动策略、纯权重 overlay
+optimize/      优化层 —— QP 求解器、约束、成本惩罚/AIM、风险归因、多期执行、RL 组合环境
+backtest/      回测层 —— 调仓日历、向量化引擎、成本模型、绩效指标
+stats/         统计层 —— IC 统计、秩平均、HRP、PBO / DSR、稳健推断、显著性检验
+evaluation/    评估口径层 —— 唯一评估真源 caliber、定版信号融合、基本面慢信号、horizon 混合
+research/      研究底座层 —— 因子库 facade + factor_lib/（schema/stats/dup/analytics/formula_extract）、
+               全A底座 alla_common、ETF 规格与引擎、Barra 归因、过热降仓 topping_overlay
+monitoring/    监控层 —— 生产实盘 IC/风格暴露（production_ic）、因子库 IC 漂移体检（metrics/alerts/runner）
+scripts/       入口层 —— 84 个可执行 CLI（ingest / builders / pipelines / factors / live / portfolio /
+               reporting / common / data_tools / textmining / evaluation / timing）
+web/           前端控制台 —— React 19 + Vite 6 + ECharts 5 静态应用（只读 reports/site/data/*.json）
+tests/         测试层 —— 104 个单测文件（1,658 用例），按 8 个功能域分目录组织
+reports/       本地产物与证据库（不进 git，已分区整理；历史收口实验归档于 reports/archive/）
+logs/          定时任务运行日志（不进 git，超过 14 天自动轮转清理）
 ```
 
-**为什么主要功能在 `scripts/` 下**：本仓库分两层——库层（上列包）放**可复用的科学
-代码**，入口层放**可执行程序**（生产链、研究跑批、治理工具）。生产链是从实验脚本
-原地长出来的（出榜链 ← rolling_grid_alla 实验、纸面账户 ← 评估实验、调度中枢 ←
-common 工具），与研究代码共享同一份数据层与回测引擎，不另起炉灶；因此「生产」不
-体现在目录名上，体现在 `config/schedule.yaml`（生产任务登记）与
-`strategy/catalog.py`（策略登记）。判断一段代码属于库层还是入口层：
-会被多个入口复用、或承载口径/真源语义 → 库层；是一次性或编排性质 → 入口层。
-
-依赖方向单向：`scripts → strategy/optimize/model/factor/data`，`tests` 同时覆盖库层与
-生产链脚本。研究代码与生产代码共享同一份数据层与回测引擎，不存在「报告一套代码、
-上线另一套代码」的分叉。
+> 分层守卫由 [tests/pipelines_ops/test_layering.py](tests/pipelines_ops/test_layering.py) 静态强制：库层禁止反向 import `scripts/`；`scripts/{reporting,live,builders}` 禁止反向 import `pipelines`/`portfolio` CLI；跨模块禁止引用私有名。
 
 ---
 
@@ -196,36 +92,43 @@ git clone https://github.com/Yuri-Mizuki/YuriQuant.git
 cd YuriQuant
 pip install -e ".[dev]"
 
-pytest -q                      # 1767 个用例，无需数据凭证
+# 运行测试（无需数据凭证；支持按域运行如 tests/strategy/）
+pytest -o addopts="" -q
 ```
 
-**没有商业数据源也能跑通全链**：把 `config/settings.yaml` 的 `datasource.type` 切成 `csv`，
-或给任意管线加 `--mock`，全部在合成数据上执行。
+**无商业数据源也可全链验证**：将 `config/settings.yaml` 中 `datasource.type` 改为 `csv`，或给管线传入 `--mock`。
 
-接入真实数据后：
+接入真实数据后的常用生产与控制台命令：
 
 ```bash
-python -m scripts.ingest.update_data                          # 增量更新 Parquet 缓存
-python -m scripts.pipelines.rolling_grid_alla                 # 全 A 多年度 walk-forward
-python -m scripts.live.yqcore rank --preset dingban           # 每日出榜
-python -m scripts.reporting.yqcore_dashboard --open           # 定版看板
-python -m scripts.reporting.factor_board                      # 因子看板
-python -m scripts.reporting.strategy_home                     # 策略首页（回测详情）+ 模拟持仓页
-python -m evaluation.caliber --signal <key>                   # 单策略回测
+# 1. 查看盘后统一流水线计划 / 手动执行全部 9 步
+python -m scripts.pipelines.daily_close --dry-run
+python -m scripts.pipelines.daily_close --log-file logs/daily_close_task_{date}.log
+
+# 2. 导出控制台纯 JSON 并启动本地 Web 预览（http://127.0.0.1:8765）
+python -m scripts.reporting.export_site_data
+python -m scripts.reporting.serve --port 8765
+
+# 3. 定时任务体检与单策略口径回测
+python -m scripts.common.task_scheduler doctor
+python -m evaluation.caliber --signal <key>
+
+# 4. 仅在修改前端 UI 代码时重编译 web/
+cd web && npm install && npm run build
 ```
 
-> **数据源说明**：主数据源 AmazingData 为商业分发的 SDK（非公开，需自行获取授权）。
-> 这不影响复用全部架构与算法代码——数据层抽象允许任何数据源（包括自有 CSV）接入同一条管线。
+> **数据源说明**：主数据源 AmazingData 为商业分发 SDK（需自行获取授权），数据层抽象允许任何合规数据源或本地 CSV 无缝接入同一条管线。
 
 ---
 
-## 五、文档
+## 五、文档导航
 
 | 文件 | 内容 |
-|---|---|
-| `scripts/README.md` | 每个入口脚本的用途与参数 |
-| `reports/docs/README.md` | 设计文档、口径核对与研究笔记的导航 |
-| `TODO.md` | 当前推进中的工作 |
+| --- | --- |
+| [AGENTS.md](AGENTS.md) | 仓库 AI 协作与工程纪律 |
+| [TODO.md](TODO.md) | 当前活跃待办与已否清单（历史归档见 `TODO_ARCHIVE.md`） |
+| [scripts/README.md](scripts/README.md) | 全部 84 个入口脚本索引 |
+| [reports/README.md](reports/README.md) | 本地产物目录地图与实验结论速查 |
 
 ---
 

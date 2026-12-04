@@ -140,6 +140,8 @@ class TierSpec:
     variant: str | None = None
     #: 该 group 的默认版本 —— ``get_tier("<group>")`` 返回它。每组恰有一个。
     default_variant: bool = False
+    #: 调仓频率（自 ``config/baselines.yaml::execution.rebalance_freq`` 读取，默认 ``"M"``）。
+    rebalance_freq: str = "M"
 
     @property
     def runnable_signal(self) -> str:
@@ -166,6 +168,14 @@ _FACTORIES = {
     "BufferedTopKLongOnly": BufferedTopKLongOnly,
     "BufferedTopFracLongOnly": BufferedTopFracLongOnly,
     "SectorCappedBufferedTopKLongOnly": SectorCappedBufferedTopKLongOnly,
+}
+
+#: ``yqcore`` 三档产品线统一评测常量（单一真源：yqcore_report / style_attribution 共用）
+YQCORE_END_ALIGN: int = 20261120
+YQCORE_NATIVE_CAPITAL: dict[str, float] = {
+    "yqcore-focus-k8": 1.0e5,
+    "yqcore-focus-k15": 5.0e5,
+    "yqcore-breadth": 2.0e6,
 }
 
 FAMILY = "yqcore"
@@ -236,13 +246,14 @@ def tier_wiring(tier_id: str, registry: dict | None = None) -> dict:
         "strategy": strategy,
         "params": _strategy_params(tier_id, execution, strategy),
         "panel": b.get("requires_panel"),
+        "rebalance_freq": str(execution.get("rebalance_freq") or "M"),
     }
 
 
 TIERS: dict[str, TierSpec] = {
     "yqcore-breadth": TierSpec(
         name="yqcore-breadth",
-        label="广度档（Breadth）· f50 定版信号 + buffer(15/40)",
+        label="广度档（Breadth）· p2_defv 异构融合 + 干净慢信号 + buffer(15/40) · 双周 2W",
         **tier_wiring("yqcore-breadth"),
         min_capital=1.5e7,
         notes=(
@@ -257,7 +268,7 @@ TIERS: dict[str, TierSpec] = {
     ),
     "yqcore-focus-k15": TierSpec(
         name="yqcore-focus-k15",
-        label="集中档 · **K15 版（默认）** · f50 四周期融合信号 + buffer(×2)",
+        label="集中档 · **K15 版（默认）** · p2_focus_a15（异构融合 + d3/s30/a15）+ buffer(×2)",
         **tier_wiring("yqcore-focus-k15"),
         min_capital=6.0e6,
         max_capital=1.5e7,
@@ -284,7 +295,7 @@ TIERS: dict[str, TierSpec] = {
     ),
     "yqcore-focus-k8": TierSpec(
         name="yqcore-focus-k8",
-        label="集中档 · **K8 版** · f50 四周期信号 + TopK8 + 每申万一级 ≤1 只",
+        label="集中档 · **K8 版** · p2_focus_a15（异构融合 + d3/s30/a15）+ TopK8 + 每申万一级 ≤1 只",
         **tier_wiring("yqcore-focus-k8"),
         panel_arg="sectors",
         min_capital=5.0e4,

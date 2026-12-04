@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
 import { X } from "lucide-react";
 import { EChart } from "../components/EChart";
+import { Kpi, PageHead, Panel, Seg } from "../components/ui";
 import type { FactorDetailData, FactorRow, FactorsSummaryData } from "../types";
 import { fmtNum, fmtPct, fmtSignedPct, signClass } from "../utils/format";
+import { DOWN, UP } from "../utils/colors";
 
 interface Props {
   data: FactorsSummaryData | null;
@@ -11,6 +13,13 @@ interface Props {
 }
 
 type WinKey = "all" | "5y" | "3y" | "1y";
+
+const WINS: { key: WinKey; label: string }[] = [
+  { key: "all", label: "全部" },
+  { key: "5y", label: "5Y" },
+  { key: "3y", label: "3Y" },
+  { key: "1y", label: "1Y" },
+];
 
 export function FactorsPage({ data, dark }: Props) {
   const [win, setWin] = useState<WinKey>("all");
@@ -55,7 +64,6 @@ export function FactorsPage({ data, dark }: Props) {
     if (col === "q5_ann") return `q5_net_${win}_ann`;
     if (col === "q1_ann") return `q1_net_${win}_ann`;
     if (col === "q5_sharpe") return `q5_net_${win}_sharpe`;
-    if (col === "q1_sharpe") return `q1_net_${win}_sharpe`;
     return col;
   };
 
@@ -97,13 +105,13 @@ export function FactorsPage({ data, dark }: Props) {
     const c = detail?.curves;
     return {
       tooltip: { trigger: "axis" },
-      legend: { top: 0 },
-      grid: { left: 48, right: 16, top: 32, bottom: 28 },
+      legend: { top: 0, right: 0, itemWidth: 12, itemHeight: 2 },
+      grid: { left: 44, right: 14, top: 28, bottom: 26 },
       xAxis: { type: "category", data: c?.dates || [], boundaryGap: false },
       yAxis: { type: "value", scale: true },
       series: [
-        { name: "Q5 净值(多头)", type: "line", data: c?.q5_net || [], showSymbol: false, lineStyle: { color: "#dc2626", width: 2 } },
-        { name: "Q1 净值(空头)", type: "line", data: c?.q1_net || [], showSymbol: false, lineStyle: { color: "#16a34a", width: 2 } },
+        { name: "Q5", type: "line", data: c?.q5_net || [], showSymbol: false, lineStyle: { color: UP, width: 1.8 }, itemStyle: { color: UP } },
+        { name: "Q1", type: "line", data: c?.q1_net || [], showSymbol: false, lineStyle: { color: DOWN, width: 1.8 }, itemStyle: { color: DOWN } },
       ],
     };
   }, [detail]);
@@ -113,16 +121,15 @@ export function FactorsPage({ data, dark }: Props) {
     const vals = m?.ic || [];
     return {
       tooltip: { trigger: "axis" },
-      grid: { left: 48, right: 16, top: 18, bottom: 28 },
+      grid: { left: 44, right: 14, top: 14, bottom: 26 },
       xAxis: { type: "category", data: m?.months || [] },
       yAxis: { type: "value" },
       series: [
         {
-          name: "月均 RankIC",
           type: "bar",
           data: vals.map((v) => ({
             value: v != null ? Number(v.toFixed(4)) : null,
-            itemStyle: { color: (v || 0) >= 0 ? "#dc2626" : "#16a34a" },
+            itemStyle: { color: (v || 0) >= 0 ? UP : DOWN },
           })),
         },
       ],
@@ -132,74 +139,55 @@ export function FactorsPage({ data, dark }: Props) {
   const indIcOption = useMemo<EChartsOption>(() => {
     const entries = Object.entries(detail?.industry_ic || {})
       .filter(([, v]) => typeof v === "number")
-      .sort((a, b) => (b[1] as number) - (a[1] as number));
+      .sort((a, b) => (a[1] as number) - (b[1] as number));
     return {
       tooltip: { trigger: "axis" },
-      grid: { left: 74, right: 16, top: 10, bottom: 24 },
+      grid: { left: 72, right: 14, top: 8, bottom: 22 },
       xAxis: { type: "value" },
-      yAxis: { type: "category", data: entries.map(([k]) => k).reverse() },
+      yAxis: { type: "category", data: entries.map(([k]) => k) },
       series: [
         {
           type: "bar",
-          data: entries
-            .map(([, v]) => ({
-              value: Number((v as number).toFixed(4)),
-              itemStyle: { color: (v as number) >= 0 ? "#dc2626" : "#16a34a" },
-            }))
-            .reverse(),
+          barMaxWidth: 12,
+          data: entries.map(([, v]) => ({
+            value: Number((v as number).toFixed(4)),
+            itemStyle: { color: (v as number) >= 0 ? UP : DOWN, borderRadius: 2 },
+          })),
         },
       ],
     };
   }, [detail]);
 
-  if (!data) {
-    return (
-      <div className="panel">
-        <p className="muted">正在加载因子库数据...</p>
-      </div>
-    );
-  }
+  if (!data) return <div className="empty">加载中…</div>;
+
+  const arrow = (c: string) => (sortCol === c ? (sortAsc ? " ↑" : " ↓") : "");
 
   return (
     <div>
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">因子看板</h1>
-          <p className="page-sub">
-            共 {data.meta.n_cached} 个因子 · 截止 {data.meta.data_end || "—"} · 点击任意行实时展开净值与 IC 曲线
-          </p>
-        </div>
-        <div className="controls">
-          {(["all", "5y", "3y", "1y"] as WinKey[]).map((w) => (
-            <button
-              key={w}
-              className={`btn ${win === w ? "active" : ""}`}
-              onClick={() => {
-                setWin(w);
-                setPage(0);
-              }}
-            >
-              {w === "all" ? "全区间" : w.toUpperCase()}
-            </button>
-          ))}
-        </div>
-      </div>
+      <PageHead title="因子看板">
+        <span className="meta num">{filtered.length} / {data.meta.n_cached}</span>
+        <Seg
+          items={WINS}
+          value={win}
+          onChange={(w) => {
+            setWin(w);
+            setPage(0);
+          }}
+        />
+      </PageHead>
 
-      <div className="panel">
+      <Panel>
         <div className="controls" style={{ marginBottom: 12 }}>
           <input
             className="input"
-            placeholder="搜索因子名 / 中文标签 / 公式..."
+            placeholder="搜索名称 / 标签 / 公式"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
               setPage(0);
             }}
-            style={{ width: 280 }}
+            style={{ width: 260 }}
           />
-          <span className="muted" style={{ fontSize: 12 }}>
-            匹配 {filtered.length} 个因子
-          </span>
         </div>
 
         <div className="chip-row">
@@ -210,7 +198,7 @@ export function FactorsPage({ data, dark }: Props) {
               setPage(0);
             }}
           >
-            全部 ({data.factors.length})
+            全部
           </button>
           {data.families.map((fam) => (
             <button
@@ -230,30 +218,16 @@ export function FactorsPage({ data, dark }: Props) {
           <table className="dt">
             <thead>
               <tr>
-                <th>因子名</th>
-                <th>逻辑族</th>
-                <th>中文名</th>
-                <th className="right sortable" onClick={() => onSort("coverage")}>
-                  覆盖率
-                </th>
-                <th className="right sortable" onClick={() => onSort("ic_mean")}>
-                  IC 均值 {sortCol === "ic_mean" ? (sortAsc ? "↑" : "↓") : ""}
-                </th>
-                <th className="right sortable" onClick={() => onSort("ic_ir")}>
-                  ICIR {sortCol === "ic_ir" ? (sortAsc ? "↑" : "↓") : ""}
-                </th>
-                <th className="right sortable" onClick={() => onSort("ic_t")}>
-                  NW-t {sortCol === "ic_t" ? (sortAsc ? "↑" : "↓") : ""}
-                </th>
-                <th className="right sortable" onClick={() => onSort("q5_ann")}>
-                  Q5 年化 {sortCol === "q5_ann" ? (sortAsc ? "↑" : "↓") : ""}
-                </th>
-                <th className="right sortable" onClick={() => onSort("q1_ann")}>
-                  Q1 年化 {sortCol === "q1_ann" ? (sortAsc ? "↑" : "↓") : ""}
-                </th>
-                <th className="right sortable" onClick={() => onSort("q5_sharpe")}>
-                  Q5 Sharpe {sortCol === "q5_sharpe" ? (sortAsc ? "↑" : "↓") : ""}
-                </th>
+                <th>因子</th>
+                <th>族</th>
+                <th>标签</th>
+                <th className="right sortable" onClick={() => onSort("coverage")}>覆盖{arrow("coverage")}</th>
+                <th className="right sortable" onClick={() => onSort("ic_mean")}>IC{arrow("ic_mean")}</th>
+                <th className="right sortable" onClick={() => onSort("ic_ir")}>ICIR{arrow("ic_ir")}</th>
+                <th className="right sortable" onClick={() => onSort("ic_t")}>NW-t{arrow("ic_t")}</th>
+                <th className="right sortable" onClick={() => onSort("q5_ann")}>Q5{arrow("q5_ann")}</th>
+                <th className="right sortable" onClick={() => onSort("q1_ann")}>Q1{arrow("q1_ann")}</th>
+                <th className="right sortable" onClick={() => onSort("q5_sharpe")}>Sharpe{arrow("q5_sharpe")}</th>
               </tr>
             </thead>
             <tbody>
@@ -266,12 +240,8 @@ export function FactorsPage({ data, dark }: Props) {
                 const q5s = f[metricKey("q5_sharpe")];
                 return (
                   <tr key={f.name} className="clickable" onClick={() => setSelected(f)}>
-                    <td className="num" style={{ fontWeight: 600 }}>
-                      {f.name}
-                    </td>
-                    <td>
-                      <span className="badge">{f.family || "其他"}</span>
-                    </td>
+                    <td className="num" style={{ fontWeight: 600 }}>{f.name}</td>
+                    <td><span className="badge">{f.family || "其他"}</span></td>
                     <td className="muted">{String(f.label || "—").slice(0, 18)}</td>
                     <td className="right num">{fmtPct(f.coverage, 0)}</td>
                     <td className={`right num ${signClass(ic)}`}>{fmtNum(ic, 4)}</td>
@@ -287,10 +257,8 @@ export function FactorsPage({ data, dark }: Props) {
           </table>
         </div>
 
-        <div className="controls" style={{ justifyContent: "space-between", marginTop: 12 }}>
-          <span className="muted" style={{ fontSize: 12 }}>
-            第 {page + 1} / {totalPages} 页
-          </span>
+        <div className="controls" style={{ justifyContent: "space-between", marginTop: 14 }}>
+          <span className="meta num">{page + 1} / {totalPages}</span>
           <div className="controls">
             <button className="btn" disabled={page <= 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
               上一页
@@ -304,85 +272,54 @@ export function FactorsPage({ data, dark }: Props) {
             </button>
           </div>
         </div>
-      </div>
+      </Panel>
 
       {selected && (
         <div className="drawer-backdrop" onClick={() => setSelected(null)}>
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="panel-head" style={{ marginBottom: 14 }}>
+            <div className="panel-head" style={{ marginBottom: 16 }}>
               <div>
-                <h2 style={{ margin: 0, fontSize: 18 }} className="num">
-                  {selected.name}
-                </h2>
-                <div className="muted" style={{ fontSize: 12.5 }}>
-                  {selected.family || "其他"} · {selected.label || "—"} · 来源 {selected.source || "—"}
-                </div>
+                <h2 style={{ margin: 0, fontSize: 18 }} className="num">{selected.name}</h2>
+                <div className="meta">{selected.family || "其他"} · {selected.label || "—"}</div>
               </div>
-              <button className="btn" onClick={() => setSelected(null)}>
-                <X size={15} /> 关闭
+              <button className="icon-btn" onClick={() => setSelected(null)} aria-label="close">
+                <X size={16} />
               </button>
             </div>
 
             {selected.formula && (
-              <div style={{ marginBottom: 14 }}>
-                <div className="kpi-label">公式 / 定义</div>
+              <div style={{ marginBottom: 16 }}>
                 <div className="formula-box">{String(selected.formula)}</div>
               </div>
             )}
 
             {loadingDetail ? (
-              <p className="muted">正在加载单因子净值与 IC 序列...</p>
+              <div className="empty">加载中…</div>
             ) : detail ? (
               <>
                 <div className="grid-kpi">
-                  <div className="kpi-box">
-                    <div className="kpi-label">全期 IC 均值</div>
-                    <div className={`kpi-val num ${signClass(detail.ic?.all?.ic_mean)}`}>
-                      {fmtNum(detail.ic?.all?.ic_mean, 4)}
-                    </div>
-                  </div>
-                  <div className="kpi-box">
-                    <div className="kpi-label">全期 ICIR</div>
-                    <div className="kpi-val num">{fmtNum(detail.ic?.all?.ic_ir, 2)}</div>
-                  </div>
-                  <div className="kpi-box">
-                    <div className="kpi-label">全期 NW-t</div>
-                    <div className="kpi-val num">{fmtNum(detail.ic?.all?.ic_t, 2)}</div>
-                  </div>
-                  <div className="kpi-box">
-                    <div className="kpi-label">有效交易日</div>
-                    <div className="kpi-val num">{detail.n_days ?? "—"}</div>
-                  </div>
+                  <Kpi label="IC 均值" value={fmtNum(detail.ic?.all?.ic_mean, 4)} cls={signClass(detail.ic?.all?.ic_mean)} />
+                  <Kpi label="ICIR" value={fmtNum(detail.ic?.all?.ic_ir, 2)} />
+                  <Kpi label="NW-t" value={fmtNum(detail.ic?.all?.ic_t, 2)} />
+                  <Kpi label="交易日" value={detail.n_days ?? "—"} />
                 </div>
 
-                <div className="panel">
-                  <h3 className="panel-title" style={{ marginBottom: 8 }}>
-                    Q5（高分组）vs Q1（低分组）扣费净值曲线
-                  </h3>
-                  <EChart option={navOption} height={260} dark={dark} />
-                </div>
+                <Panel title="Q5 vs Q1 净值">
+                  <EChart option={navOption} height={240} dark={dark} />
+                </Panel>
 
-                <div className="panel">
-                  <h3 className="panel-title" style={{ marginBottom: 8 }}>
-                    月度 RankIC 分布
-                  </h3>
-                  <EChart option={icOption} height={220} dark={dark} />
-                </div>
+                <Panel title="月度 RankIC">
+                  <EChart option={icOption} height={200} dark={dark} />
+                </Panel>
 
                 {Object.keys(detail.industry_ic || {}).length > 0 && (
-                  <div className="panel">
-                    <h3 className="panel-title" style={{ marginBottom: 8 }}>
-                      分行业 IC 分布
-                    </h3>
-                    <EChart option={indIcOption} height={320} dark={dark} />
-                  </div>
+                  <Panel title="行业 IC">
+                    <EChart option={indIcOption} height={340} dark={dark} />
+                  </Panel>
                 )}
               </>
             ) : (
-              <p className="muted">
-                未能加载单因子详情（需通过 <code>python -m scripts.reporting.serve</code> 或{" "}
-                <code>export_site_data --with-factor-details</code> 提供）。
-              </p>
+              <div className="empty">暂无曲线数据</div>
             )}
           </div>
         </div>

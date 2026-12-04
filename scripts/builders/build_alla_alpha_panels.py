@@ -244,6 +244,33 @@ def _upsert_registry(ds_dir: Path, df: pd.DataFrame) -> None:
                  stat["before"], stat["after"], stat["added"], stat["updated"])
 
 
+def upsert_ic_table(out_path: Path, new_df: pd.DataFrame) -> pd.DataFrame:
+    """只增不减地并入 ``ic_h{h}.parquet``（与 ``_upsert_registry`` 同纪律）。
+
+    2026-12-03 修：旧实现直接 ``write_parquet_atomic(merged, ic_h{h}.parquet)``
+    会把非 alpha 族（fundamental/holder/alt/p5 等 338 列）整批冲掉，导致
+    ``ic_h*`` 从 1136 列退化成 798 列。改为保留既有表中不在本次 run 内的列，
+    再与新列按日期并集对齐后原子覆写。
+    """
+    new_df = new_df.copy()
+    new_df.index = pd.DatetimeIndex(new_df.index)
+    if out_path.exists():
+        old = pd.read_parquet(out_path)
+        old.index = pd.DatetimeIndex(old.index)
+        keep_cols = [c for c in old.columns if c not in new_df.columns]
+        if keep_cols:
+            idx = old.index.union(new_df.index).sort_values()
+            merged = pd.concat(
+                [old[keep_cols].reindex(idx), new_df.reindex(idx)], axis=1)
+        else:
+            merged = new_df
+    else:
+        merged = new_df
+    merged.index.name = "date"
+    write_parquet_atomic(merged.astype(np.float32), out_path)
+    return merged
+
+
 def _merge_outputs(dataset: str, n_workers: int = 1):
     """合并各 worker 的统计与 IC 分片 → registry.csv + ic_h{h}.parquet。
 
@@ -295,8 +322,9 @@ def _merge_outputs(dataset: str, n_workers: int = 1):
                 f"ic_h{h} 合并出现 {len(dup)} 个重复列（如 {dup[:3]}）——"
                 f"ic_parts/ 下有非本次 run 的残留分片，清理后重跑")
         merged.index.name = "date"
-        write_parquet_atomic(merged.astype(np.float32), ds_dir / f"ic_h{h}.parquet")
-        log.info("ic_h%d: %d 因子 × %d 日", h, merged.shape[1], len(merged))
+        final = upsert_ic_table(ds_dir / f"ic_h{h}.parquet", merged)
+        log.info("ic_h%d: 本次 %d 因子 -> 合并后共 %d 因子 × %d 日",
+                 h, merged.shape[1], final.shape[1], len(final))
     log.info("本次 run: %d 因子 | IC(h1) 中位数 %.4f, |IC|>0.01 的 %d 个",
              len(df), df["ic_mean_h1"].median(),
              int((df["ic_mean_h1"].abs() > 0.01).sum()))

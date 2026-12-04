@@ -6232,3 +6232,24 @@ Q1−Q5 年化 +12.9%（t 2.24），但多头端 15% 超额仅 **+0.196%/月（t
 - 好机器环境搭建（迁移清单 / tabpfn 版本口径 / 资源标注）→ 册Ⅲ §一 + 批次 8；
   批次 1–14 命令与验收全文 → 册Ⅲ（复现存档）。
 - 已收口研读笔记索引 → `reports/docs/research_notes/`（治理见 `reports/README.md`）。
+
+
+---
+
+## 2026-11-25 ~ 2026-12-03 收口批次（自 TODO.md 归档）
+
+- **② 行业合法基线（2026-11-29 完成）**：`baselines.yaml` 落 `ind-eqw-hold`（−0.13% / MDD 34.8%）与 `ind-mom12_1`（+1.40%）；`reports/industry_rotation/{panels/,baselines.json}`。
+- **③ `sue_low` 判负（2026-11-29 收口）**：前视修复后两窗均为负（−0.35pp / −1.53pp），行业选因子线整体收口；`reports/industry_rotation/{README.md,metrics.csv}`。
+- **④ 反转/低位类欠拟合（2026-11-29 判负）**：resforce 注入臂相对同数据态对照 Δ+0.17~0.21pp 属噪声级，882 对照锚同日退役，默认信号切 `dingban_f50`；`reports/caliber/{resforce,ortho_ctrl}_prod.json`。
+- **⑥ `week30`（2026-11-29 搁置）**：同撞周换手成本墙与容量上界；`reports/archive/report_replica/README.md`。
+- **⑬ yqcore 三档 Barra 风格归因（2026-11-25 完成）**：控 5 风格后三档 α 均不显著（t < 2），本质为「低流动性 + 微盘凸性」风格产品；`reports/breadth_alpha/README.md`、`reports/style_exposure/README.md`。
+- **⑭ focus 切 `f50`（2026-11-25 完成）**：21 相位均值 k15 +2.14pp（t 2.34）、k8 +4.09pp（t 3.01），`baselines.yaml` 切 `gbdt_mid13_f50`；`reports/focus_signal_compare/README.md`。
+- **⑮ 追顶风险控制 `topping-guard`（2026-11-26 落地生产）**：周频过热降仓（周五判、下周一开盘生效）三档 `caliber --check` PASS（k15 25.35%/1.021、k8 32.05%/1.243、breadth 18.96%/0.918）；组合层事件闸门判否；`reports/topping_risk/README.md`。
+- **⑯ 东吴端到端基本面迁移（2026-11-28 判负）**：20 因子残差信息显著但组合 M 频超额中位 −1.99pp 双 FAIL；同时暴露 `income/cash_flow` 合并累计行（st=1）历史缺失；`reports/archive/f50-fundfresh-cf/README.md`。
+- **⑰ 数据层止血（2026-11-28 完成）**：补齐 SDK 六表 19 万行并新增 `scripts/ingest/update_sdk_events.py`；修复宏观日历接口改名与无线网卡掉线表级重试（`fetch_altdata_daily.py`）。
+- **全仓架构清理、前端统一、监控与调度收口（2026-12-03 完成，commit `814df70`）**：
+  - 上线 `web/`（React 19 + Vite 6 + ECharts 5）+ `export_site_data.py` + `serve.py`，删除 8 个旧 HTML 生成脚本；
+  - 精简 `monitoring/`（9→4 文件，删死模块与 HTML 渲染），修复 `production_ic` 默认基线并接入前端「监控运维」页；
+  - 8 个 Windows 定时任务收口为 2 个（`YuriQuant RebuildPanels` 06:00 + `YuriQuant DailyClose` 18:00 9 步串行，含 14 天日志自动轮转）；删除无效 `scripts/common/power.py`；
+  - 因子库统一 `float32 + snappy` 落盘（省 4.61 GB）、`factor_library.py` 拆入 `research/factor_lib/`、下沉 5 处脚本反向依赖至库层并加 `test_layering.py` 守卫；
+  - `reports/` 清理废弃重产物释放 1.03 GB、98 个收口实验归档至 `reports/archive/`；`tests/` 合并碎片并按 8 个功能域分目录收纳。

@@ -599,3 +599,60 @@ def test_ranker_top_is_opt_in_and_preserves_default_grid():
     assert full_grid["ranker_top"]["key"] == "ranker"
     assert full_grid["ranker_top"]["params"]["bin_edges"] == (0.0, 0.5, 0.8, 0.95, 1.0)
 
+
+def test_label_neutralize_fp_only_changes_when_enabled(monkeypatch):
+    """LABEL_NEUTRALIZE 默认 none 不改变存量 _predict_fp，开启 barra6 时触发重训。"""
+    from scripts.pipelines import rolling_grid_alla as R
+
+    monkeypatch.setattr(R, "LABEL_NEUTRALIZE", "none")
+    fp_none = R._predict_fp([2024])
+    monkeypatch.setattr(R, "LABEL_NEUTRALIZE", "barra6")
+    fp_b6 = R._predict_fp([2024])
+    assert fp_b6 != fp_none
+
+
+def test_upsert_ic_table_preserves_non_alpha_columns(tmp_path):
+    """build_alla_alpha_panels.upsert_ic_table 必须只增不减，绝不冲掉非 alpha 列。"""
+    from scripts.builders.build_alla_alpha_panels import upsert_ic_table
+
+    idx = pd.bdate_range("2024-01-02", periods=5)
+    old = pd.DataFrame(
+        {"alpha101_001": [0.1] * 5, "bp": [0.2] * 5, "lhb_count_20d": [0.3] * 5},
+        index=idx,
+    )
+    out_path = tmp_path / "ic_h1.parquet"
+    old.to_parquet(out_path)
+
+    new_idx = pd.bdate_range("2024-01-02", periods=6)
+    new_alpha = pd.DataFrame(
+        {"alpha101_001": [0.9] * 6, "alpha101_002": [0.4] * 6},
+        index=new_idx,
+    )
+    merged = upsert_ic_table(out_path, new_alpha)
+    assert set(merged.columns) == {"alpha101_001", "alpha101_002", "bp", "lhb_count_20d"}
+    assert len(merged) == 6
+    assert merged["alpha101_001"].iloc[0] == pytest.approx(0.9, abs=1e-5)
+    assert merged["bp"].iloc[0] == pytest.approx(0.2, abs=1e-5)
+
+
+def test_ic_source_fp_and_ln_mktcap_removed_from_fundamental(tmp_path, monkeypatch):
+    """IC_SOURCE 进入 _selection_fp；ln_mktcap 已移出 FUNDAMENTAL_FAMILY_SETS，float_ratio 保留。"""
+    from research.alla_common import FUNDAMENTAL_FAMILY_SETS
+    from scripts.pipelines import rolling_grid_alla as R
+
+    assert "ln_mktcap" not in FUNDAMENTAL_FAMILY_SETS
+    assert "float_ratio" in FUNDAMENTAL_FAMILY_SETS
+
+    monkeypatch.setattr(R, "IC_SOURCE", "raw")
+    fp_raw = R._selection_fp()
+    assert R._ic_cache_path(tmp_path, 1) == tmp_path / "ic_h1.parquet"
+
+    monkeypatch.setattr(R, "IC_SOURCE", "fundind")
+    assert R._selection_fp() != fp_raw
+    with pytest.raises(SystemExit, match="ic_h1_fundind.parquet"):
+        R._ic_cache_path(tmp_path, 1)
+    (tmp_path / "ic_h1_fundind.parquet").write_bytes(b"x")
+    assert R._ic_cache_path(tmp_path, 1) == tmp_path / "ic_h1_fundind.parquet"
+
+
+

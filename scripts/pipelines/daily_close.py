@@ -1,14 +1,17 @@
 """统一盘后日更流水线（替代原 7 个傍晚碎片计划任务，单一入口串行编排）。
 
-按真实数据依赖串行执行，避免 AmazingData SDK 单账号并发撞车与下游抢跑：
+按真实数据依赖串行执行，避免 AmazingData SDK 单账号并发撞车与下游抢跑（共 10 步）：
 
-1. ``etf_daily``   ETF 50 只池日线/复权/份额/IOPV（SDK）
-2. ``sdk_events``  两融/龙虎榜/大宗/质押/预告/快报/解禁增量（SDK）
-3. ``update_data`` 全 A 日线/复权/财报/状态表增量（SDK）
-4. ``altdata``     akshare 另类数据 7 表（独立容错，不影响出榜）
-5. ``daily_rank``  全 A 定版每日出榜（``--preset dingban --skip-update``）
-6. ``yqcore_live`` K8 纸面账户按最新收盘重估
-7. ``site_data``   导出统一前端控制台 JSON（``reports/site/data/*.json``）
+1.  ``etf_daily``     ETF 50 只池日线/复权/份额/IOPV（SDK）
+2.  ``sdk_events``    两融/龙虎榜/大宗/质押/预告/快报/解禁增量（SDK）
+3.  ``update_data``   全 A 日线/复权/财报/状态表增量（SDK）
+4.  ``data_contract`` 数据湖契约快速体检（财报 st=1 / IC 列齐 / 覆盖层洁净）
+5.  ``altdata``       akshare 另类数据 7 表（独立容错，不影响出榜）
+6.  ``daily_rank``    全 A 定版每日出榜（``--preset dingban --skip-update``）
+7.  ``yqcore_live``   K8 纸面账户按最新收盘重估
+8.  ``prod_ic``       生产实盘 IC / 风格漂移监控
+9.  ``factor_health`` 因子库 IC 漂移体检
+10. ``site_data``     导出统一前端控制台 JSON（``reports/site/data/*.json``）
 
 每步独立子进程隔离运行：单步失败记 ERROR 并继续跑无强依赖的后续步骤，
 最终任意步骤失败返回非零退出码以便 ``task_scheduler doctor`` 检出。
@@ -50,6 +53,8 @@ STEPS: tuple[Step, ...] = (
     Step("sdk_events", "SDK 事件表日更", "scripts.ingest.update_sdk_events",
          ("--tables", "all"), 5400),
     Step("update_data", "全A基础数据日更", "scripts.ingest.update_data", (), 1800),
+    Step("data_contract", "数据湖契约快速体检", "scripts.pipelines.data_contract",
+         ("--mode", "quick"), 120),
     Step("altdata", "另类数据日更", "scripts.pipelines.fetch_altdata_daily",
          ("--tables", "all"), 5400),
     Step("daily_rank", "全A每日出榜(dingban)", "scripts.pipelines.alla_daily_rank",

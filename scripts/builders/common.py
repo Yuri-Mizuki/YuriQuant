@@ -147,13 +147,9 @@ def resolve_panel_file(ds: Path, name: str) -> Path | None:
     **永远拿不到中性化面板和 ic 列**（2026-11-12 的 12 个 ``pap_*`` 即如此）。
     统一走本函数，两条通道都能命中。
     """
-    from research.factor_library import name_slug
+    from research.factor_pool import resolve_panel_path
 
-    for p in (ds / "panels" / f"{name}.parquet",
-              ds / "panels" / f"{name_slug(name)}.parquet"):
-        if p.exists():
-            return p
-    return None
+    return resolve_panel_path(ds, name, preproc="raw")
 # 日期列解析的唯一实现在 data.financials（PIT 展开也走它），这里只转出口；
 # 用 `X as X` 的写法让 linter 明白这是刻意重导出而不是未使用的 import。
 
@@ -549,7 +545,7 @@ def neutralize_one(task: tuple[str, str, str, bool]) -> tuple[str, float]:
     变体（基本面/股东族只剥行业、保留市值风格）。
     """
     name, ds_str, out_subdir, industry_only = task
-    from factor.preprocessing import preprocess_factor
+    from research.factor_pool import neutralize_factor_panel
 
     ds = Path(ds_str)
     base = _NEU_BASE_DIR
@@ -559,16 +555,9 @@ def neutralize_one(task: tuple[str, str, str, bool]) -> tuple[str, float]:
     p = pd.read_parquet(panel_file)
     mc = pd.read_parquet(base / "market_cap.parquet")
     ind = pd.read_parquet(base / "cov_industry.parquet")
-    common = mc.index.intersection(p.index)
-    p = p.reindex(index=common)
-    mc = mc.reindex(index=common, columns=p.columns)
-    ind = ind.reindex(index=common, columns=p.columns)
-    if industry_only:
-        # E5：只剥行业，保市值（价值/红利）风格信息
-        x = preprocess_factor(p, industry_panel=ind)
-    else:
-        x = preprocess_factor(p, market_cap_panel=mc, industry_panel=ind)
-    x = x.replace([np.inf, -np.inf], np.nan).astype(np.float32).clip(-10.0, 10.0)
+    x = neutralize_factor_panel(
+        p, name=name, market_cap=mc, industry=ind, industry_only=industry_only,
+    )
     cov = float(x.notna().mean().mean())
     # 原子写 + 抗瞬时占用（Windows os.replace 撞杀软/索引器；见 atomic_io）
     from data.atomic_io import write_parquet_atomic

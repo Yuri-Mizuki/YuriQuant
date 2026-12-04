@@ -103,32 +103,23 @@ DEDUP_TOP_CANDIDATES = 150      # 进入 DPP 去冗余的候选数
 #: 基本面慢变量族保留席位数（IC 弱于量价，避免被 DPP 质量项边缘化）
 RESERVED_FUNDAMENTAL_SLOTS = 8
 
-# ---------------------------------------------------------------------------
-# 另类数据族（2026-09-12 接入）：事件 / 资金流(含两融) / 停牌状态
-# 双重原因使其永远进不了 |IC| 前 150 候选池：
-#   ① IC 量级 0.02~0.04，而量价 |IC| 前 150 门槛 ~0.05；
-#   ② 覆盖率天然低（龙虎榜/大宗/停牌是稀疏事件，全A 覆盖 2%~40%）——旧
-#      MIN_COVERAGE 门槛会误杀 IC 最强的 lhb_count_20d（已删除）。
-# 故单列保留席位；席位按子族轮转避免强者独占。覆盖率不再是门槛，统一按
-# 质量窗内有效 IC 天数（MIN_IC_DAYS）判断证据是否充足。
-# ---------------------------------------------------------------------------
-ALT_EVENT_SETS = {
-    "notice_sue", "notice_profit_ttm", "notice_forecast_hit",
-    "express_profit_yoy", "express_rev_yoy", "express_reporting",
-    "unlock_ratio_20d", "sue_notice_cs", "sue_notice_20d",
-    "sue_express_cs", "sue_express_20d",
-}
-ALT_FLOW_SETS = {
-    "lhb_net_buy", "lhb_count_20d", "lhb_net_20d",
-    "block_amt_20d", "block_vol_20d", "block_disc_1d", "block_disc_20d",
-    "block_prem_20d", "margin_bal_chg_5d", "margin_bal_chg_20d",
-    "financing_chg_1d", "securities_chg_1d",
-}
-ALT_STATUS_SETS = {
-    "suspend_ratio_60d", "suspend_count_60d", "is_st", "st_days", "limit_pos",
-}
-ALT_SUBFAMILIES = (ALT_EVENT_SETS, ALT_FLOW_SETS, ALT_STATUS_SETS)
-ALT_FAMILY_SETS = ALT_EVENT_SETS | ALT_FLOW_SETS | ALT_STATUS_SETS
+# 另类数据族与永久排除清单真源已收口至 research.factor_pool（此处转出口保兼容）。
+from research.factor_pool import (  # noqa: E402
+    ALT_EVENT_SETS,
+    ALT_FAMILY_SETS,
+    ALT_FLOW_SETS,
+    ALT_STATUS_SETS,
+    ALT_SUBFAMILIES,
+    pool_exclusions,
+)
+from research.feature_select import (  # noqa: E402
+    SelectConfig,
+    reserve_alt as _reserve_alt_impl,
+    score_quality as _score_quality,
+    select_features_for_year as _select_features_impl,
+    select_top_candidates as _select_top_candidates,
+)
+from research.rolling_config import RollingConfig, stable_fp as _fp  # noqa: E402
 RESERVED_ALT_SLOTS = 6          # 另类族保留席位（3 子族各 2 席）
 
 # 消融开关：False 时 A+B 完全退出候选池/保留席位（对照组=纯量价）。--ablation 置 False，
@@ -192,6 +183,14 @@ USE_TRADABLE_LABELS: bool = False
 LABEL_MODE: str = "rank"
 LABEL_WINDOW: str = "cc"
 LABEL_METHOD: str = "return"
+#: 训练标签截面中性化口径（2026-12-03 接入，攻克 Barra M2 α）：
+#:   "none"   = 原始收益（默认，零回归、指纹不变）；
+#:   "barra6" = 逐日截面剥离 Barra 核心 6 风格（lncap/nl_size/liquidity/
+#:              resid_vol/btop/momentum）+ 申万一级行业后的残差收益再 rank。
+LABEL_NEUTRALIZE: str = "none"
+LABEL_NEUTRALIZE_STYLES: tuple[str, ...] = (
+    "lncap", "nl_size", "liquidity", "resid_vol", "btop", "momentum",
+)
 
 # ---------------------------------------------------------------------------
 # 市场状态特征（2026-09-23 接入，国金19 转译）：指数点位派生的日级广播特征。
@@ -267,6 +266,9 @@ INCLUDE_RRE = RRE_MIN_AUTOCORR > 0.0
 # ---------------------------------------------------------------------------
 ALPHA360_CAP: int = -1
 QUALITY_METRIC: str = "ic"
+#: select 阶段 IC 缓存源："raw"=ic_h{h}.parquet（历史默认，零回归）；
+#: "fundind"=ic_h{h}_fundind.parquet（与 --preproc ortho_fundind 同源，消除筛训错位）。
+IC_SOURCE: str = "raw"
 FREQ_BY_HORIZON = {1: ["D", "W", "M"], 5: ["M"], 10: ["M"], 20: ["2M"]}
 NEUT_VARIANTS = [True, False]
 FRACS = [0.20, 0.10]
@@ -512,286 +514,81 @@ def stage_prep():
 # ---------------------------------------------------------------------------
 # Phase B: 特征筛选（每年 × horizon，仅用过去数据）
 # ---------------------------------------------------------------------------
-#: 截面池永久排除清单缓存（``config/factor_pool.yaml``，2026-11-05 建立）
-_POOL_EXCLUDE: set[str] | None = None
-
-
-def pool_exclusions() -> set[str]:
-    """读 ``config/factor_pool.yaml`` 的 ``exclude`` 名单（进程内缓存一次）。
-
-    语义 = **审查判定「不能作为截面选股变量」**，与 ``--exclude-features`` 的
-    实验消融不同：这里永久生效、进版本库、理由可复核。
-
-    为什么要读文件而不是写死在代码里：排除理由（市场级广播 / 定义性常数）
-    与证据指针必须和因子名放在一起，否则半年后没人知道为什么少了一个因子。
-    文件缺失时**告警**并返回空集——不静默，因为清单丢了会让已知无效因子
-    重新进池，而症状（假面板）只在跑完之后才可见。
-    """
-    global _POOL_EXCLUDE
-    if _POOL_EXCLUDE is not None:
-        return _POOL_EXCLUDE
-    import yaml
-
-    p = ROOT / "config" / "factor_pool.yaml"
-    out: set[str] = set()
-    if not p.exists():
-        log.warning("config/factor_pool.yaml 缺失：截面池排除清单为空（已知无效因子会重新进池）")
-        _POOL_EXCLUDE = out
-        return out
-    cfg = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    for item in cfg.get("exclude") or []:
-        name = item.get("name") if isinstance(item, dict) else item
-        if name:
-            out.add(str(name))
-    _POOL_EXCLUDE = out
-    return out
-
-
 def _reserve_alt(quality: pd.Series) -> list[str]:
-    """另类数据族保留席位：子族轮转 + 按 |IC| 择优 + 同值去重。
-
-    quality 已按 |IC| 降序。子族轮转保证事件/资金流/状态各有代表，否则
-    IC 较强的资金流族会独占全部席位。同值去重用于剔除公式重复的因子
-    （如 notice_profit_ttm 与 notice_forecast_hit 同源、|IC| 完全相同）。
-    """
-    per = max(1, RESERVED_ALT_SLOTS // max(1, len(ALT_SUBFAMILIES)))
-
-    def _dup(qv: float, chosen: list[str]) -> bool:
-        return any(abs(qv - float(quality[m])) < 1e-9
-                   for m in chosen if m in quality.index)
-
-    out: list[str] = []
-    for sub in ALT_SUBFAMILIES:
-        for n in quality.index:
-            if len([m for m in out if m in sub]) >= per:
-                break
-            if n not in sub or n in out:
-                continue
-            qv = float(quality[n])
-            if not np.isfinite(qv) or _dup(qv, out):
-                continue
-            out.append(n)
-    if len(out) < RESERVED_ALT_SLOTS:
-        for n in quality.index:
-            if len(out) >= RESERVED_ALT_SLOTS:
-                break
-            if n not in ALT_FAMILY_SETS or n in out:
-                continue
-            qv = float(quality[n])
-            if not np.isfinite(qv) or _dup(qv, out):
-                continue
-            out.append(n)
-    return out
+    return _reserve_alt_impl(quality, reserved_slots=RESERVED_ALT_SLOTS)
 
 
-def _score_quality(ic_q: pd.DataFrame, metric: str = "ic") -> pd.Series:
-    """质量窗内因子打分（严格 PIT，只用质量窗内已知 IC）。
-
-    - ``"ic"``：历史口径，``|mean(IC)|`` 降序；
-    - ``"icir"``：``|mean(IC)| / std(IC)`` 降序，并施加前后半窗同号约束
-      （当两半窗各自有效 IC 天数 ≥15 且均值反号时剔除；稀疏事件因子两半不足 15 天不误杀）。
-    """
-    if metric == "ic":
-        return ic_q.mean().abs().sort_values(ascending=False)
-    if metric != "icir":
-        raise ValueError(f"未知 quality_metric: {metric!r}（可选 'ic' / 'icir'）")
-    mu = ic_q.mean()
-    sd = ic_q.std().replace(0.0, np.nan)
-    score = (mu / sd).abs()
-    mid = len(ic_q) // 2
-    if mid >= 15:
-        h1, h2 = ic_q.iloc[:mid], ic_q.iloc[mid:]
-        both_dense = (h1.notna().sum() >= 15) & (h2.notna().sum() >= 15)
-        sign_flip = both_dense & ((h1.mean() * h2.mean()) <= 0.0)
-        score = score.where(~sign_flip)
-    return score.dropna().sort_values(ascending=False)
-
-
-def _select_top_candidates(quality: pd.Series, top_n: int,
-                           alpha360_cap: int = -1) -> list[str]:
-    """从质量排序里取进入 DPP 的前 ``top_n`` 候选，可选限制 ``alpha360_*`` 席位。
-
-    - ``alpha360_cap < 0``：历史行为，直接取前 ``top_n``；
-    - ``alpha360_cap == 0``：跳过全部 ``alpha360_*``；
-    - ``alpha360_cap > 0``：``alpha360_*`` 按 OHLCVV 通道（OPEN/HIGH/LOW/CLOSE/VOLUME/VWAP）
-      轮转择优至多取 ``alpha360_cap`` 席，其余名额由非 alpha360 因子按质量补足 ``top_n``。
-    """
-    if alpha360_cap < 0:
-        return list(quality.index)[:top_n]
-    non_a360 = [n for n in quality.index if not n.startswith("alpha360_")]
-    if alpha360_cap == 0:
-        return non_a360[:top_n]
-
-    import re as _re
-    buckets: dict[str, list[str]] = {}
-    for n in quality.index:
-        if not n.startswith("alpha360_"):
-            continue
-        m = _re.match(r"^alpha360_([A-Za-z]+)", n)
-        ch = m.group(1).upper() if m else "OTHER"
-        buckets.setdefault(ch, []).append(n)
-    # 通道按其最优代表的质量降序排列，轮转各取 1 席直至达到 alpha360_cap
-    ch_order = sorted(buckets, key=lambda ch: float(quality[buckets[ch][0]]), reverse=True)
-    picked_a360: list[str] = []
-    pos = {ch: 0 for ch in ch_order}
-    while len(picked_a360) < alpha360_cap:
-        progressed = False
-        for ch in ch_order:
-            if len(picked_a360) >= alpha360_cap:
-                break
-            idx_c = pos[ch]
-            if idx_c < len(buckets[ch]):
-                picked_a360.append(buckets[ch][idx_c])
-                pos[ch] += 1
-                progressed = True
-        if not progressed:
-            break
-
-    keep_non = non_a360[:max(0, top_n - len(picked_a360))]
-    chosen = set(picked_a360) | set(keep_non)
-    # 保持原 quality 降序排列
-    return [n for n in quality.index if n in chosen]
+def current_config() -> RollingConfig:
+    """将当前运行参数快照为不可变 RollingConfig（指纹与筛选的唯一来源）。"""
+    sel = SelectConfig(
+        max_features=MAX_FEATURES,
+        min_ic_days=MIN_IC_DAYS,
+        dpp_sigma=DPP_SIGMA,
+        dedup_top_candidates=DEDUP_TOP_CANDIDATES,
+        reserved_fundamental_slots=RESERVED_FUNDAMENTAL_SLOTS,
+        reserved_alt_slots=RESERVED_ALT_SLOTS,
+        quality_window=QUALITY_WINDOW,
+        rre_min_autocorr=RRE_MIN_AUTOCORR,
+        rre_stride=RRE_STRIDE,
+        alpha360_cap=ALPHA360_CAP,
+        quality_metric=QUALITY_METRIC,
+        include_fundamental=INCLUDE_FUNDAMENTAL,
+        include_alt=INCLUDE_ALT,
+    )
+    return RollingConfig(
+        out_dir=OUT,
+        panels_dir=PANELS_DIR,
+        name_dir=NAME_DIR,
+        select=sel,
+        exclude_features=frozenset(EXCLUDE_FEATURES),
+        force_features=tuple(FORCE_FEATURES),
+        ic_source=IC_SOURCE,
+        tradable_labels=USE_TRADABLE_LABELS,
+        label_mode=LABEL_MODE,
+        label_window=LABEL_WINDOW,
+        label_method=LABEL_METHOD,
+        label_neutralize=LABEL_NEUTRALIZE,
+        market_features=MARKET_FEATURES_ON,
+        market_indices=tuple(MARKET_FEATURE_INDICES),
+        macro_features=MACRO_FEATURES_ON,
+        news_features=NEWS_FEATURES_ON,
+        news_panels=tuple(NEWS_FEATURE_PANELS),
+        news_version=NEWS_FEAT_VERSION,
+        model_filter=tuple(MODEL_FILTER),
+        n_folds=N_FOLDS,
+        n_folds_long=N_FOLDS_LONG,
+        min_train=MIN_TRAIN,
+    )
 
 
 def select_features_for_year(year: int, horizon: int, ic_cache: pd.DataFrame,
                              registry: pd.DataFrame, store: FeatureStore,
                              all_days: pd.DatetimeIndex,
                              cut: pd.Timestamp | None = None,
-                             include_alt: bool = INCLUDE_ALT,
-                             include_rre: bool = INCLUDE_RRE,
+                             include_alt: bool | None = None,
+                             include_rre: bool | None = None,
                              exclude: set[str] | None = None,
                              alpha360_cap: int | None = None,
                              quality_metric: str | None = None) -> list[str]:
-    """某年 OOS 用的特征：质量窗 IC + 有效 IC 天数 + DPP 集合去冗余。
+    """委托 ``research.feature_select.select_features_for_year``（纯函数无全局状态）。"""
+    from dataclasses import replace as _dc_replace
 
-    覆盖率不再参与筛选：原始非空率混了上市前/退市后/结构性缺失，不是质量门槛。
-
-    去冗余用项目正典 DPP（research.dpp_selection::dpp_select，log-det 最大化）——
-    研报国金 AlphaEval 框架确认：DPP 是收益端增益来源（图表40），两两贪心去重
-    （pairwise_dedup）遇三角相关结构会连锁误杀、长 horizon 只剩 3~16 个特征，
-    替换为 DPP 后在 h≥5 能跨族保留互补特征。
-
-    exclude: 硬剔除的特征名（消融臂用，默认 None = 原行为零改动）。剔除在 ``quality``
-        上做一次即覆盖三条入选路径——DPP 候选池 ``cands``、基本面保留席位、
-        ``_reserve_alt`` 另类席位、以及两处 ``_extra`` 兜底，四者均以
-        ``quality.index`` 为源，故不会从旁路漏回。
-    """
-    from research.dpp_selection import corr_matrix, dpp_select
-
-    # 实验口径：质量窗截止=上年年末（年内冻结，防前视选择）；
-    # 生产口径（run_model_portfolio）：传 cut=最新完整交易日，质量窗随数据滚动更新。
-    cut = cut if cut is not None else pd.Timestamp(f"{year - 1}-12-31")
-    q_days = all_days[all_days <= cut][-QUALITY_WINDOW:]
-    ic_q = ic_cache.loc[ic_cache.index.intersection(q_days)]
-    q_metric = QUALITY_METRIC if quality_metric is None else quality_metric
-    a360_cap = ALPHA360_CAP if alpha360_cap is None else int(alpha360_cap)
-    quality = _score_quality(ic_q, metric=q_metric)
-    # 证据门槛：质量窗内有效 IC 天数不足 ⇒ 不进候选池（替代旧覆盖率门槛）
-    n_ic_days = ic_q.notna().sum()
-    quality = quality[n_ic_days.reindex(quality.index).fillna(0) >= MIN_IC_DAYS]
-
-    # 截面池永久排除（config/factor_pool.yaml）：在 quality 上 drop 一次即覆盖
-    # 四条入选路径（DPP 候选池 / 基本面席位 / 另类席位 / _extra 兜底），
-    # 机制与 --exclude-features 相同、语义不同（见 pool_exclusions 文档）。
-    _pool = pool_exclusions()
-    if _pool:
-        _pool_hit = [n for n in _pool if n in quality.index]
-        if _pool_hit:
-            log.debug("  截面池排除 %d 个：%s", len(_pool_hit), _pool_hit)
-        quality = quality.drop(index=_pool_hit)
-
-    # 消融：硬剔除指定特征（在 quality 上 drop 一次即覆盖全部入选路径）。
-    # 记录被剔者在当期 |IC| 榜的原位次——若它本就在候选区外，剔除是空操作，
-    # 报告里须如实呈现（否则会把「本来没选」误读成「剔了没影响」）。
-    if exclude:
-        _hit = [n for n in exclude if n in quality.index]
-        if _hit:
-            log.info("  exclude 剔除 %d/%d：%s（当期 |IC| 榜位次 %s）",
-                     len(_hit), len(exclude), _hit,
-                     {n: int(quality.index.get_loc(n)) + 1 for n in _hit})
-        quality = quality.drop(index=_hit)
-
-    # 消融开关必须**显式**移出候选池：此前低覆盖族靠 cov 门槛被动挡住，
-    # 去掉 cov 门槛后若仍只靠「保留席位」实现开关，族内因子会从候选池旁路入选。
-    if not INCLUDE_FUNDAMENTAL:
-        quality = quality.drop(
-            index=[n for n in quality.index if n in FUNDAMENTAL_FAMILY_SETS])
-    if not include_alt:
-        quality = quality.drop(
-            index=[n for n in quality.index if n in ALT_FAMILY_SETS])
-    cands = _select_top_candidates(quality, DEDUP_TOP_CANDIDATES,
-                                   alpha360_cap=a360_cap)
-    # 基本面慢变量族（A族股东结构 + B族财务报表）IC 弱于量价：先为其保留固定席位
-    # （按当期 |IC| 择优），其余席位交 DPP 去冗余填充，避免照 IC 排序或 DPP 质量项
-    # 将其整体挤出而静默缺席。消融（INCLUDE_FUNDAMENTAL=False）时整个族退出。
-    reserved: list[str] = []
-    _extra: list[str] = []
-    if INCLUDE_FUNDAMENTAL:
-        # ``n in cov_ok.index`` 这个守卫是必须的：``quality.index`` 来自 ic
-        # 缓存、``cov_ok`` 来自 registry，两者可以不一致（2026-11-12 退登记
-        # 129 个因子后，ic 缓存仍留着它们的列 ⇒ 无守卫直接 KeyError 崩）。
-        # 另类族那条分支本来就有守卫，这里漏了。
-        ab_ok = [n for n in quality.index if n in FUNDAMENTAL_FAMILY_SETS]
-        reserved = ab_ok[:min(len(ab_ok), RESERVED_FUNDAMENTAL_SLOTS)]
-        _extra = [n for n in quality.index
-                  if n in FUNDAMENTAL_FAMILY_SETS
-                  and n not in cands and n not in reserved]
-    # 另类数据族（事件/资金流/状态）：IC 更弱且覆盖稀疏，单列保留席位 +
-    # 低覆盖率门槛；同时放进 DPP 候选池，让它们与量价在同一去冗余框架下竞争。
-    if include_alt:
-        reserved = reserved + _reserve_alt(quality)
-        _extra = _extra + [n for n in quality.index
-                           if n in ALT_FAMILY_SETS
-                           and n not in cands and n not in reserved]
-    cands = cands + _extra
-    # exclude 对 _extra 路径同样生效：_extra 从 registry（cov_ok）取名而非
-    # quality，会绕过上面的 quality.drop——2026-10-22 批次 12③ 实测踩坑
-    # （排除 7 个缺面板 P5 后仍被基本面补位池捞回，select 采样读面板炸）。
-    # 截面池排除同理合并进来：_extra 一样会从 registry 旁路捞回 pool 里的名字。
-    _excl = set(exclude) if exclude else set()
-    _excl |= _pool
-    if _excl:
-        cands = [n for n in cands if n not in _excl]
-    k_remain = max(0, MAX_FEATURES - len(reserved))
-    if k_remain == 0:
-        return reserved
-    if reserved:
-        cands = [n for n in cands if n not in reserved]
-
-    sample_days = q_days[::RRE_STRIDE]
-    # 采样面板同时覆盖「候选池 + 保留席位」：RRE 需对保留席位也打分，
-    # 否则只能筛 DPP 那一半、漏掉含另类族的席位。未开 RRE 时多读的
-    # 十几个席位面板可忽略，且不改变任何选中结果。
-    sample_names = cands + [n for n in reserved if n not in cands]
-    sample_codes = store.get(sample_names[0]).columns[::2]
-    sample = {n: store.get(n).reindex(index=sample_days, columns=sample_codes)
-              for n in sample_names}
-
-    # RRE 秩稳定性：剔除低自相关（排名天天变=高换手）因子。复用上面的采样
-    # 面板零额外 IO；席位被剔除后 k_remain 变大，缺口由 DPP 从池内补齐，
-    # 故特征总数仍为 MAX_FEATURES。
-    if include_rre:
-        from stats.ic import factor_autocorr
-        ac = pd.Series({n: factor_autocorr(sample[n]) for n in sample_names})
-        keep = set(ac[ac >= RRE_MIN_AUTOCORR].index)
-        n_cand0, n_res0 = len(cands), len(reserved)
-        n_alt_drop = sum(1 for n in reserved
-                         if n in ALT_FAMILY_SETS and n not in keep)
-        cands = [n for n in cands if n in keep]
-        reserved = [n for n in reserved if n in keep]
-        log.info("  RRE(autocorr>=%.2f): 候选剔除 %d/%d，席位剔除 %d/%d（另类 %d）",
-                 RRE_MIN_AUTOCORR, n_cand0 - len(cands), n_cand0,
-                 n_res0 - len(reserved), n_res0, n_alt_drop)
-        if not cands:
-            return reserved[:MAX_FEATURES]
-        k_remain = max(0, MAX_FEATURES - len(reserved))
-        if k_remain == 0:
-            return reserved
-
-    corr = corr_matrix({n: sample[n] for n in cands}, method="cross")
-    res = dpp_select(corr, k=min(len(cands), k_remain),
-                     quality=quality.reindex(cands).fillna(0.0), sigma=DPP_SIGMA)
-    return reserved + res["selected"]
+    sel = current_config().select
+    updates = {}
+    if include_alt is not None:
+        updates["include_alt"] = include_alt
+    if include_rre is not None:
+        updates["rre_min_autocorr"] = (RRE_MIN_AUTOCORR if RRE_MIN_AUTOCORR > 0 else 1e-9) if include_rre else 0.0
+    if alpha360_cap is not None:
+        updates["alpha360_cap"] = int(alpha360_cap)
+    if quality_metric is not None:
+        updates["quality_metric"] = quality_metric
+    if updates:
+        sel = _dc_replace(sel, **updates)
+    return _select_features_impl(
+        year, horizon, ic_cache, registry, store, all_days,
+        cfg=sel, cut=cut, exclude=exclude,
+    )
 
 
 def _panel_path(name: str) -> Path:
@@ -837,6 +634,20 @@ def check_panels_existence(names: list[str], *, horizon: int | None = None,
     return missing
 
 
+def _ic_cache_path(root: Path, h: int) -> Path:
+    """select 阶段读取的日频 IC 缓存路径（支持训练同源 fundind 缓存）。"""
+    if IC_SOURCE == "raw":
+        return root / f"ic_h{h}.parquet"
+    if IC_SOURCE == "fundind":
+        p = root / f"ic_h{h}_fundind.parquet"
+        if not p.exists():
+            raise SystemExit(
+                f"--ic-source fundind 要求 {p}（缺失）。请先运行："
+                "python -m scripts.builders.build_alla_ic_cache --source fundind")
+        return p
+    raise ValueError(f"未知 IC_SOURCE: {IC_SOURCE!r}（可选 raw / fundind）")
+
+
 def stage_select(quick: bool = False,
                  only_horizons: list[int] | None = None):
     t0 = time.time()
@@ -852,7 +663,7 @@ def stage_select(quick: bool = False,
     years = [2019] if quick else YEARS
     sfp = _selection_fp()
     for h in horizons:
-        ic_cache = pd.read_parquet(root / f"ic_h{h}.parquet")
+        ic_cache = pd.read_parquet(_ic_cache_path(root, h))
         check_panels_existence(list(ic_cache.columns), horizon=h)
         for year in years:
             out = sel_dir / f"y{year}__h{h}.json"
@@ -1009,13 +820,29 @@ def stage_predict(quick: bool = False, only_horizons: list[int] | None = None):
     bench_close = None
     if LABEL_METHOD != "return":
         bench_close = (1.0 + base["bench_index"]).cumprod()
+    label_neu_styles: dict[str, pd.DataFrame] | None = None
+    label_neu_ind: pd.DataFrame | None = None
+    if LABEL_NEUTRALIZE == "barra6":
+        from research.alla_common import BASE_DIR as _BASE_DIR
+        barra_dir = root / "panels_barra"
+        label_neu_styles = {
+            nm: pd.read_parquet(barra_dir / f"{nm}.parquet").reindex(
+                index=all_days, columns=close.columns)
+            for nm in LABEL_NEUTRALIZE_STYLES
+        }
+        label_neu_ind = pd.read_parquet(_BASE_DIR / "industry.parquet").reindex(
+            index=all_days, columns=close.columns)
+        log.info("+++ 标签截面中性化（barra6）：剥离 %d 风格 + 申万一级行业",
+                 len(label_neu_styles))
     for h in horizons:
         labels, _embargo = build_labels(close, horizon=h, mode=LABEL_MODE,
                                         tradable_mask=lab_mask,
                                         method=LABEL_METHOD,
                                         bench_close_panel=bench_close,
                                         window=LABEL_WINDOW,
-                                        open_panel=open_panel)
+                                        open_panel=open_panel,
+                                        neutralize_styles=label_neu_styles,
+                                        neutralize_industry=label_neu_ind)
         # 评价口径固定 cc 原始前瞻收益（与基线可比；训练-评价解耦是
         # Label Horizon Paradox 的设计本身，评价侧不跟随训练标签换窗口）
         fwd = close.pct_change(h, fill_method=None).shift(-h)
@@ -1039,7 +866,7 @@ def stage_predict(quick: bool = False, only_horizons: list[int] | None = None):
                 sel_path = OUT / "selection" / f"y{year}__h{h}.json"
                 if not sel_path.exists():
                     # 兜底：predict 单独重跑时缺选择文件则现算（同口径无前视）
-                    ic_cache = pd.read_parquet(root / f"ic_h{h}.parquet")
+                    ic_cache = pd.read_parquet(_ic_cache_path(root, h))
                     registry = pd.read_csv(root / "registry.csv")
                     sel_dir = OUT / "selection"
                     sel_dir.mkdir(parents=True, exist_ok=True)
@@ -1156,14 +983,6 @@ def _exec_sfx(execution: str) -> str:
 # 抓不住不改常量的纯代码逻辑变更（如引擎内部算法重写）——此类变更须
 # 手动清理产物或换 --out-tag。920 重跑走 --out-tag 新目录，天然无历史包袱。
 # ---------------------------------------------------------------------------
-def _fp(obj) -> str:
-    """口径要素 dict → 稳定 md5 短指纹（12 位足够防碰撞，本场景非安全用途）。"""
-    import hashlib
-    import json as _json
-    blob = _json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str)
-    return hashlib.md5(blob.encode("utf-8")).hexdigest()[:12]
-
-
 def _fp_path(path: Path) -> Path:
     return path.parent / (path.name + ".fp.json")
 
@@ -1187,25 +1006,8 @@ def _fp_match(path: Path, fp: str) -> bool:
 
 
 def _selection_fp() -> str:
-    """selection json 的口径指纹：preproc 数据源 + 消融开关 + 选择常量。
-
-    任何一项变化都意味着既有 selection 归属旧口径，必须重算。
-    """
-    return _fp({
-        "panels": str(PANELS_DIR) if PANELS_DIR else None,
-        "name_dir": (sorted((k, str(v)) for k, v in NAME_DIR.items())
-                     if NAME_DIR else None),
-        "exclude": sorted(EXCLUDE_FEATURES),
-        "include_fundamental": INCLUDE_FUNDAMENTAL,
-        "include_alt": INCLUDE_ALT,
-        "rre": [RRE_MIN_AUTOCORR, RRE_STRIDE],
-        "sel_consts": [MAX_FEATURES, MIN_IC_DAYS,
-                       RESERVED_FUNDAMENTAL_SLOTS, RESERVED_ALT_SLOTS,
-                       DEDUP_TOP_CANDIDATES, DPP_SIGMA, QUALITY_WINDOW],
-        # P1 选择治理开关：仅在非默认值时入指纹，默认态与历史指纹逐字节一致
-        **({"alpha360_cap": ALPHA360_CAP} if ALPHA360_CAP >= 0 else {}),
-        **({"quality_metric": QUALITY_METRIC} if QUALITY_METRIC != "ic" else {}),
-    })
+    """selection json 口径指纹（委托 RollingConfig.selection_fp）。"""
+    return current_config().selection_fp()
 
 
 def _sel_files_fingerprint() -> dict:
@@ -1223,47 +1025,18 @@ def _sel_files_fingerprint() -> dict:
 
 
 def _predict_fp(years: list[int]) -> str:
-    """pred parquet 的口径指纹：selection 指纹 + selection 内容 + 标签口径
-    + 模型网格（含超参单一真源）+ 滚动训练常量 + **年份覆盖范围**。
-
-    年份范围入指纹的原因：--quick 冒烟只算 2019 一年，产物文件名与全量
-    完全相同——不入指纹则 quick 先跑、全量后跑会静默复用 1 年冒烟 pred。
-    """
+    """pred parquet 口径指纹（委托 RollingConfig.predict_fp）。"""
     from model.params import DEFAULT_MODEL_PARAMS
-    grid = {k: [v["key"], v["params"], v["window"]]
-            for k, v in _build_model_grid().items()}
-    return _fp({
-        "select": _selection_fp(),
-        "sel_files": _sel_files_fingerprint(),
-        "tradable_labels": USE_TRADABLE_LABELS,
-        # 标签工程臂（10-04）：mode/window/method 任一变化 → pred 失配重训
-        "label": [LABEL_MODE, LABEL_WINDOW, LABEL_METHOD],
-        "grid": grid,
-        "model_params": str(DEFAULT_MODEL_PARAMS),
-        "roll": [N_FOLDS, N_FOLDS_LONG, MIN_TRAIN],
-        "years": list(years),
-        # 市场状态特征臂：开关 + 指数清单 + 特征集版本（改特征定义时
-        # model/index_features.MARKET_FEAT_VERSION 须 +1，此处自动失配重训）。
-        # key 名保持 857df0a 改名前原样：payload 入指纹哈希，key 一变全部存量
-        # pred 指纹失配 ⇒ 全量重训，故模块改名不连带改这里。
-        "market_features": (MARKET_FEATURES_ON, list(MARKET_FEATURE_INDICES),
-                            _market_feat_version()),
-        # 宏观市场状态特征臂（altf P1）：开关 + 特征集版本
-        "macro_features": (MACRO_FEATURES_ON, _macro_feat_version()),
-        # 快讯情绪特征臂（altf P1）：开关 + 面板清单 + 版本
-        "news_features": (NEWS_FEATURES_ON, list(NEWS_FEATURE_PANELS),
-                          NEWS_FEAT_VERSION),
-        # 模型子集（2026-10-26）：只在非空时入指纹，避免给既有全网格产物
-        # 平白制造指纹失配（空 = 历史口径逐字节不变）
-        **({"model_filter": list(MODEL_FILTER)} if MODEL_FILTER else {}),
-        **({
-            "extra_models": {
-                k: [v["key"], v["params"], v["window"]]
-                for k, v in _build_model_grid(include_extra=True).items()
-                if k in MODEL_FILTER and k not in grid
-            }
-        } if MODEL_FILTER and any(k not in grid for k in MODEL_FILTER) else {}),
-    })
+
+    return current_config().predict_fp(
+        years,
+        sel_files_fp=_sel_files_fingerprint(),
+        base_grid=_build_model_grid(),
+        full_grid=_build_model_grid(include_extra=True),
+        default_model_params=DEFAULT_MODEL_PARAMS,
+        market_feat_version=_market_feat_version(),
+        macro_feat_version=_macro_feat_version(),
+    )
 
 
 def _market_feat_version() -> int:
@@ -1769,6 +1542,10 @@ def main():
     ap.add_argument("--quality-metric", default="ic", choices=["ic", "icir"],
                     help="P1 特征治理：质量窗打分口径（ic=历史 |mean(IC)|；"
                          "icir=|ICIR|+前后半窗同号约束；非默认须配 --out-tag）")
+    ap.add_argument("--ic-source", default="raw", choices=["raw", "fundind"],
+                    help="select 阶段 IC 缓存源：raw=原始面板 ic_h*；"
+                         "fundind=训练同源 panels_neu_fundind 的 ic_h*_fundind；"
+                         "非默认须配 --out-tag")
     ap.add_argument("--tradable-labels", action="store_true",
                     help="训练标签掩掉买不进的样本（T+1 成交口径可交易掩码）；"
                          "默认关闭 = 主实验现行口径。须配 --out-tag 防覆盖")
@@ -1789,6 +1566,11 @@ def main():
                     choices=["return", "ir", "calmar"],
                     help="标签工程臂③（AI29）：另类标签。ir/calmar 走超额口径"
                          "（基准 = bench_index 累计复原）。须配 --out-tag 防覆盖")
+    ap.add_argument("--label-neutralize", default="none",
+                    choices=["none", "barra6"],
+                    help="训练标签截面残差化：barra6=逐日剥离 Barra 核心 6 风格"
+                         "(lncap/nl_size/liquidity/resid_vol/btop/momentum)+行业；"
+                         "非 none 须配 --out-tag 防覆盖")
     ap.add_argument("--market-features", action="store_true",
                     help="市场状态特征臂（国金19 转译）：指数点位派生日级广播"
                          "特征旁路并入 GBDT 特征集（不过 select 漏斗）；"
@@ -1818,10 +1600,11 @@ def main():
     global INCLUDE_FUNDAMENTAL, OUT, PANELS_DIR, NAME_DIR, EXCLUDE_FEATURES
     global USE_TRADABLE_LABELS, SC_MODEL, MARKET_FEATURES_ON, FORCE_FEATURES
     global LABEL_MODE, LABEL_WINDOW, LABEL_METHOD, MACRO_FEATURES_ON
+    global LABEL_NEUTRALIZE
     global NEWS_FEATURES_ON
     global MODEL_FILTER
     global PREDICT_YEARS, FORCE_PREDICT
-    global ALPHA360_CAP, QUALITY_METRIC
+    global ALPHA360_CAP, QUALITY_METRIC, IC_SOURCE
     if args.alpha360_cap >= 0:
         if not args.out_tag:
             ap.error("--alpha360-cap >= 0 须配 --out-tag：防覆盖主实验 selection/pred")
@@ -1832,6 +1615,11 @@ def main():
             ap.error("--quality-metric != ic 须配 --out-tag：防覆盖主实验 selection/pred")
         QUALITY_METRIC = args.quality_metric
         log.info("+++ P1 特征治理：质量窗打分口径 = %s（含前后半窗同号约束）", QUALITY_METRIC)
+    if args.ic_source != "raw":
+        if not args.out_tag:
+            ap.error("--ic-source != raw 须配 --out-tag：防覆盖主实验 selection/pred")
+        IC_SOURCE = args.ic_source
+        log.info("+++ 筛训同源 IC 缓存：%s", IC_SOURCE)
     if args.sc_model:
         SC_MODEL = args.sc_model
         log.info("+++ smallcap 信号模型 -> %s（产物加 __%s 后缀）",
@@ -1867,6 +1655,11 @@ def main():
                      "否则会覆盖主实验 pred/（exists-skip 不会重跑，静默混口径）")
         USE_TRADABLE_LABELS = True
         log.info("+++ 训练标签：可交易掩码口径（治本，P0 §六 P1-a）")
+    if args.label_neutralize != "none":
+        if not args.out_tag:
+            ap.error("--label-neutralize != none 须配 --out-tag：防覆盖主实验 pred/")
+        LABEL_NEUTRALIZE = args.label_neutralize
+        log.info("+++ 标签截面残差化：%s（严格 PIT 剥离风格+行业收益）", LABEL_NEUTRALIZE)
     if any((args.label_mode, args.label_window, args.label_method)):
         if not args.out_tag:
             ap.error("--label-mode/--label-window/--label-method 须配 --out-tag："

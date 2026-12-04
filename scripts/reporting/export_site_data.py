@@ -8,6 +8,9 @@
 - ``live.json``             纸面账户持仓/订单/重估水位（K8 / ETF / inc_pure）
 - ``picks.json``            每日出榜与行业热度（defv / solo）
 - ``factors_summary.json``  因子看板全量汇总表（读取 ``reports/factor_board/cache/_summary.csv``）
+- ``monitoring.json``       生产实盘 IC / 因子库健康度
+- ``attribution.json``      风格归因 + 超额归因（α/β、Brinson）
+- ``timing.json``           估值定仓位面板
 - ``factors/<slug>.json``   按需（``--with-factor-details``）导出降采样单因子曲线 JSON
 
 用法::
@@ -565,6 +568,65 @@ def build_single_factor_detail(slug: str, cache_dir: Path | None = None) -> dict
     })
 
 
+def _style_dir() -> Path:
+    """风格归因产物目录：现行目录优先，缺失时回退归档目录。"""
+    cur = REPORTS / "style_attribution"
+    return cur if (cur / "attribution.csv").exists() else REPORTS / "archive" / "style_attribution"
+
+
+def build_attribution_payload() -> dict[str, Any]:
+    """风格归因（Barra 时序回归 + 持仓暴露）与超额归因（α/β + Brinson），输出 ``attribution.json``。"""
+    sdir = _style_dir()
+    style: dict[str, Any] = {}
+    att_csv, beta_csv = sdir / "attribution.csv", sdir / "betas.csv"
+    if att_csv.exists():
+        att = pd.read_csv(att_csv)
+        betas = pd.read_csv(beta_csv) if beta_csv.exists() else pd.DataFrame()
+        for tier, g in att.groupby("tier"):
+            models = [{
+                "model": str(r.model).split("_", 1)[-1],
+                "alpha_ann": r.alpha_ann, "t_alpha": r.t_alpha,
+                "beta_mkt": r.beta_mkt, "r2": r.r2,
+            } for r in g.itertuples()]
+            core = []
+            if not betas.empty:
+                b = betas[(betas.tier == tier) & betas.model.str.startswith("M2")]
+                core = [{"factor": r.factor, "beta": r.beta, "t": r.t,
+                         "carry_ann": r.carry_ann} for r in b.itertuples()]
+            style[str(tier)] = {"models": models, "core_betas": core}
+
+    exposure: dict[str, Any] = {}
+    exp_csv = REPORTS / "style_exposure" / "exposure_snapshot.csv"
+    if exp_csv.exists():
+        ex = pd.read_csv(exp_csv)
+        for tier, g in ex.groupby("tier"):
+            exposure[str(tier)] = {
+                "date": str(g["date"].iloc[0]),
+                "n_hold": int(g["n_hold"].iloc[0]),
+                "items": [{"var": r.var, "exposure": r.exposure, "z": r.z, "p": r.p}
+                          for r in g.itertuples()],
+            }
+
+    excess = _read_json(REPORTS / "excess_attribution" / "attribution.json") or {}
+    for t in (excess.get("tiers") or {}).values():
+        # 上证基准序列在 _base 中覆盖稀疏（n 远小于交易日数），样本不足的回归不展示
+        t["alpha_beta"] = [r for r in t.get("alpha_beta", []) if (r.get("n") or 0) >= 250]
+        for row in t.get("brinson_industry", []):
+            row["industry"] = _SW_L1_NAMES.get(row["industry"], row["industry"])
+
+    return _clean({
+        "style": style,
+        "exposure": exposure,
+        "excess": excess,
+    })
+
+
+def build_timing_payload() -> dict[str, Any]:
+    """估值定仓位面板（``scripts.timing.valuation_position_rule`` 产出的 ``panel.json``）。"""
+    data = _read_json(REPORTS / "valuation_position_rule" / "panel.json")
+    return _clean({"available": data is not None, **(data or {})})
+
+
 def build_monitoring_payload() -> dict[str, Any]:
     """汇总生产实盘 IC/风格暴露 + 因子库 IC 漂移巡检，输出 ``monitoring.json``。"""
     mon_dir = REPORTS / "monitoring"
@@ -618,6 +680,8 @@ def export_all(
     write_json_atomic(picks, out_dir / "picks.json")
     write_json_atomic(factors_summary, out_dir / "factors_summary.json")
     write_json_atomic(monitoring, out_dir / "monitoring.json")
+    write_json_atomic(build_attribution_payload(), out_dir / "attribution.json")
+    write_json_atomic(build_timing_payload(), out_dir / "timing.json")
 
     n_details = 0
     if with_factor_details:

@@ -64,7 +64,7 @@ FAMILY_WHITELIST: frozenset[str] = frozenset({
     # 风格族
     "动量", "反转", "波动率", "价值", "质量", "成长", "流动性", "拥挤度",
     # 来源/主题族
-    "量价", "技术", "日内", "基本面", "事件", "资金流", "股东", "状态",
+    "量价", "技术", "日内", "基本面", "事件", "卖方预期", "资金流", "股东", "状态",
     "情绪", "文本", "论文", "模型", "合成", "非线性组合",
     # 兜底
     "其他",
@@ -116,6 +116,8 @@ SOURCE_PREFIXES: frozenset[str] = frozenset({
     "e4x", "llmmcts",
     # 原始科目增量族（东吴端到端基本面报告迁移，2026-11-28）
     "fundfresh", "cashflow_detail",
+    # P0/P1 增量数据源（2026-12-04）：卖方分析师评级/研报 + 龙虎榜席位 + 主力机构持仓/北向/回购
+    "analyst", "lhb_seat", "inst_hold",
 })
 
 #: 无法识别产出脚本时 ``source_for`` 的默认 producer 段。
@@ -138,9 +140,11 @@ SET_TO_FAMILY: dict[str, str] = {
     "fundfresh": "基本面", "cashflow_detail": "基本面",
     # 股东（持股/质押/折价；holder_dyn = 增减持/内部人交易等**动态**持股，2026-09-20 另类数据 P0）
     "holder": "股东", "pledge": "股东", "disc_holder_dyn": "股东", "holder_dyn": "股东",
+    "inst_hold": "股东",
     # 事件与资金
     "evt": "事件", "event": "事件",
-    "moneyflow": "资金流", "margin": "资金流",
+    "moneyflow": "资金流", "margin": "资金流", "lhb_seat": "资金流",
+    "analyst": "卖方预期",
     # 其余
     "status": "状态",
     # 构造型：E4 = 基本面分桶 × 量价因子的组内 zscore，本质是**两个父因子的组合**
@@ -171,16 +175,17 @@ SET_TO_GROUP: dict[str, str] = {
     "fundamental": "基本面", "constructed": "基本面", "p5": "基本面",
     "style": "基本面", "sue_pledge": "基本面",
     "holder": "股东治理", "holder_dyn": "股东治理",
-    "disc_holder_dyn": "股东治理", "pledge": "股东治理",
+    "disc_holder_dyn": "股东治理", "pledge": "股东治理", "inst_hold": "股东治理",
     "event": "事件与宏观", "evt": "事件与宏观", "status": "事件与宏观",
     "altf": "事件与宏观",
-    "moneyflow": "资金与两融", "margin": "资金与两融",
+    "moneyflow": "资金与两融", "margin": "资金与两融", "lhb_seat": "资金与两融",
+    "analyst": "事件与宏观", "intraday": "日内微结构",
     "paper": "论文策略",
 }
 
 #: 分组展示顺序（看板侧边栏按此排列）。
 GROUP_ORDER: tuple[str, ...] = ("公开 Alpha 库", "原始序列", "基本面", "股东治理",
-                                "事件与宏观", "资金与两融", "论文策略")
+                                "事件与宏观", "资金与两融", "日内微结构", "论文策略")
 
 
 def group_for_set(set_name: str) -> str:

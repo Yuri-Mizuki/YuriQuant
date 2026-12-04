@@ -529,5 +529,38 @@ def test_scripts_do_not_reverse_import_other_cli_layers():
         "脚本层跨目录反向 import CLI（公共逻辑应下沉库层）:\n" + "\n".join(offenders))
 
 
+def test_factor_pool_single_source_of_truth():
+    """离线训练与实盘出榜必须共享 research.factor_pool 唯一真源（排除表/家族/中性化）。"""
+    import importlib
+
+    from research import alla_common as ac
+    from research import factor_pool as fp
+
+    rg = importlib.import_module("scripts.pipelines.rolling_grid_alla")
+    adr = importlib.import_module("scripts.pipelines.alla_daily_rank")
+
+    assert rg.pool_exclusions is fp.pool_exclusions
+    assert rg.ALT_FAMILY_SETS is fp.ALT_FAMILY_SETS
+    assert ac.FUNDAMENTAL_FAMILY_SETS is fp.FUNDAMENTAL_FAMILY_SETS
+    assert set(adr.EXCLUDE_FEATURES) == fp.pool_exclusions(), (
+        "alla_daily_rank.EXCLUDE_FEATURES 与 config/factor_pool.yaml 分叉")
+
+
+def test_yqcore_constants_single_source_of_truth():
+    """yqcore 三档推荐资金与对齐末日真源在 strategy.registry，报数/归因脚本不得分叉。"""
+    from scripts.portfolio import style_attribution as sa
+    from scripts.reporting import yqcore_report as yr
+    from strategy import registry as reg
+
+    assert yr.END_ALIGN == reg.YQCORE_END_ALIGN
+    assert yr.NATIVE_CAPITAL == reg.YQCORE_NATIVE_CAPITAL
+    expect_iso = (
+        f"{reg.YQCORE_END_ALIGN // 10000:04d}-"
+        f"{(reg.YQCORE_END_ALIGN // 100) % 100:02d}-"
+        f"{reg.YQCORE_END_ALIGN % 100:02d}"
+    )
+    assert sa.END_ALIGN == expect_iso
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

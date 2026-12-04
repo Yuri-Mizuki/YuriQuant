@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
-import { ArrowLeft } from "lucide-react";
 import { EChart } from "../components/EChart";
+import { Kpi, PageHead, Panel, Seg } from "../components/ui";
 import type { OverviewData, StrategiesData } from "../types";
-import { fmtMoney, fmtNum, fmtPct, fmtSignedPct, signClass } from "../utils/format";
+import { fmtNum, fmtPct, fmtSignedPct, signClass } from "../utils/format";
+import { DOWN, UP } from "../utils/colors";
 
 interface Props {
   selectedKey: string;
@@ -11,10 +12,24 @@ interface Props {
   strategies: StrategiesData;
   dark: boolean;
   onSelectStrategy: (key: string) => void;
-  onBack: () => void;
 }
 
 type RangeKey = "all" | "5y" | "3y" | "1y";
+
+const RANGES: { key: RangeKey; label: string }[] = [
+  { key: "all", label: "全部" },
+  { key: "5y", label: "5Y" },
+  { key: "3y", label: "3Y" },
+  { key: "1y", label: "1Y" },
+];
+
+const SHORT_KEY: Record<string, string> = {
+  "yqcore-focus-k8": "K8",
+  "yqcore-focus-k15": "K15",
+  "yqcore-breadth": "Breadth",
+  etf_monthly: "ETF",
+  inc_pure: "增持事件",
+};
 
 export function StrategyDetailPage({
   selectedKey,
@@ -22,7 +37,6 @@ export function StrategyDetailPage({
   strategies,
   dark,
   onSelectStrategy,
-  onBack,
 }: Props) {
   const [range, setRange] = useState<RangeKey>("all");
   const card = overview.cards.find((c) => c.key === selectedKey) || overview.cards[0];
@@ -62,39 +76,41 @@ export function StrategyDetailPage({
       tooltip: { trigger: "axis", axisPointer: { type: "cross" } },
       axisPointer: { link: [{ xAxisIndex: "all" }] },
       grid: [
-        { left: 58, right: 36, top: 34, height: "52%" },
-        { left: 58, right: 36, top: "73%", height: "19%" },
+        { left: 48, right: 20, top: 18, height: "56%" },
+        { left: 48, right: 20, top: "74%", height: "18%" },
       ],
       xAxis: [
         { type: "category", data: sliced.dates, boundaryGap: false, axisLabel: { show: false } },
         { type: "category", data: sliced.dates, boundaryGap: false, gridIndex: 1 },
       ],
       yAxis: [
-        { type: "value", scale: true, name: "归一化净值" },
-        { type: "value", gridIndex: 1, name: "回撤%", max: 0 },
+        { type: "value", scale: true },
+        { type: "value", gridIndex: 1, max: 0, axisLabel: { formatter: "{value}%" } },
       ],
       series: [
         {
-          name: selectedKey,
+          name: "净值",
           type: "line",
           data: sliced.navs,
           showSymbol: false,
-          lineStyle: { width: 2, color: "#dc2626" },
-          itemStyle: { color: "#dc2626" },
+          lineStyle: { width: 2, color: UP },
+          itemStyle: { color: UP },
+          areaStyle: { color: "rgba(229,72,77,0.06)" },
         },
         {
-          name: "回撤%",
+          name: "回撤",
           type: "line",
           xAxisIndex: 1,
           yAxisIndex: 1,
           data: sliced.dds,
           showSymbol: false,
-          lineStyle: { width: 1.2, color: "#16a34a" },
-          areaStyle: { color: "rgba(22, 163, 74, 0.18)" },
+          lineStyle: { width: 1.2, color: DOWN },
+          itemStyle: { color: DOWN },
+          areaStyle: { color: "rgba(48,164,108,0.16)" },
         },
       ],
     }),
-    [sliced, selectedKey],
+    [sliced],
   );
 
   const yearlyOption = useMemo<EChartsOption>(() => {
@@ -106,225 +122,106 @@ export function StrategyDetailPage({
     const entries = Object.entries(yrMap || {}).sort(([a], [b]) => a.localeCompare(b));
     return {
       tooltip: { trigger: "axis", valueFormatter: (v) => `${Number(v).toFixed(2)}%` },
-      grid: { left: 48, right: 16, top: 20, bottom: 28 },
+      grid: { left: 44, right: 16, top: 16, bottom: 26 },
       xAxis: { type: "category", data: entries.map(([y]) => y) },
       yAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
       series: [
         {
           type: "bar",
-          barMaxWidth: 38,
+          barMaxWidth: 34,
           data: entries.map(([, v]) => ({
             value: Number((v * 100).toFixed(2)),
-            itemStyle: { color: v >= 0 ? "#dc2626" : "#16a34a", borderRadius: [4, 4, 0, 0] },
+            itemStyle: { color: v >= 0 ? UP : DOWN, borderRadius: [4, 4, 0, 0] },
           })),
         },
       ],
     };
   }, [tier, selectedKey, strategies]);
 
+  const hasYearly =
+    Object.keys((tier ? tier.yearly : selectedKey === "etf_monthly" ? strategies.etf.yearly : strategies.inc_pure.yearly) || {})
+      .length > 0;
+
   return (
     <div>
-      <div className="page-head">
-        <div>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <button className="btn btn-ghost" onClick={onBack}>
-              <ArrowLeft size={15} /> 总览
-            </button>
-            <h1 className="page-title">{card?.label || selectedKey}</h1>
-          </div>
-          <p className="page-sub">生产命令：<code>{card?.runner}</code></p>
-        </div>
-        <div className="controls">
-          {overview.cards.map((c) => (
-            <button
-              key={c.key}
-              className={`btn ${c.key === selectedKey ? "active" : ""}`}
-              onClick={() => onSelectStrategy(c.key)}
-            >
-              {c.key}
-            </button>
-          ))}
-        </div>
-      </div>
+      <PageHead title={card?.label || selectedKey}>
+        <Seg
+          items={overview.cards.map((c) => ({ key: c.key, label: SHORT_KEY[c.key] || c.key }))}
+          value={selectedKey}
+          onChange={onSelectStrategy}
+        />
+      </PageHead>
 
       {tier ? (
-        <>
-          <div className="banner">
-            <strong>口径声明：</strong>信号 <code>{tier.signal_key}</code> · 策略 <code>{tier.strategy}</code> ·
-            Overlay <code>{tier.overlay || "无"}</code> · 初始资金 {fmtMoney(tier.capital)} · 窗口 {tier.window}
-          </div>
-
-          <div className="grid-kpi">
-            <div className="kpi-box">
-              <div className="kpi-label">年化收益</div>
-              <div className={`kpi-val num ${signClass(tier.ann)}`}>{fmtPct(tier.ann)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">Sharpe（几何）</div>
-              <div className="kpi-val num">{fmtNum(tier.sharpe)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">最大回撤</div>
-              <div className="kpi-val num down">{fmtPct(Math.abs(tier.max_dd || 0))}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">Calmar</div>
-              <div className="kpi-val num">{fmtNum(tier.calmar)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">年化换手</div>
-              <div className="kpi-val num">{fmtPct(tier.turnover, 1)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">平均持股数</div>
-              <div className="kpi-val num">{fmtNum(tier.nhold_mean, 1)}</div>
-            </div>
-          </div>
-
-          <div className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">净值曲线 & 同步回撤</h2>
-              <div className="controls">
-                {(["all", "5y", "3y", "1y"] as RangeKey[]).map((r) => (
-                  <button key={r} className={`btn ${range === r ? "active" : ""}`} onClick={() => setRange(r)}>
-                    {r === "all" ? "全部" : r.toUpperCase()}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <EChart option={navDdOption} height={420} dark={dark} />
-          </div>
-
-          <div className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">分年度收益柱状图</h2>
-            </div>
-            <EChart option={yearlyOption} height={260} dark={dark} />
-          </div>
-        </>
+        <div className="grid-kpi">
+          <Kpi label="年化收益" value={fmtPct(tier.ann, 1)} cls={signClass(tier.ann)} />
+          <Kpi label="Sharpe" value={fmtNum(tier.sharpe)} />
+          <Kpi label="最大回撤" value={fmtPct(Math.abs(tier.max_dd || 0), 1)} cls="down" />
+          <Kpi label="Calmar" value={fmtNum(tier.calmar)} />
+          <Kpi label="年化换手" value={fmtPct(tier.turnover, 1)} />
+          <Kpi label="均持股数" value={fmtNum(tier.nhold_mean, 1)} />
+        </div>
       ) : selectedKey === "etf_monthly" ? (
-        <>
-          <div className="banner">{strategies.etf.metrics.note}</div>
-          <div className="grid-kpi">
-            <div className="kpi-box">
-              <div className="kpi-label">5 相位均值年化</div>
-              <div className="kpi-val num up">{fmtPct(strategies.etf.metrics.ann)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">Sharpe</div>
-              <div className="kpi-val num">{fmtNum(strategies.etf.metrics.sharpe)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">最大回撤</div>
-              <div className="kpi-val num down">{fmtPct(strategies.etf.metrics.max_dd)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">最新信号日</div>
-              <div className="kpi-val num">{String(strategies.etf.meta.signal_date || "—")}</div>
-            </div>
-          </div>
-          {sliced.dates.length > 0 && (
-            <div className="panel">
-              <div className="panel-head">
-                <h2 className="panel-title">净值曲线 & 同步回撤</h2>
-                <div className="controls">
-                  {(["all", "5y", "3y", "1y"] as RangeKey[]).map((r) => (
-                    <button key={r} className={`btn ${range === r ? "active" : ""}`} onClick={() => setRange(r)}>
-                      {r === "all" ? "全部" : r.toUpperCase()}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <EChart option={navDdOption} height={400} dark={dark} />
-            </div>
-          )}
-          {Object.keys(strategies.etf.yearly || {}).length > 0 && (
-            <div className="panel">
-              <div className="panel-head"><h2 className="panel-title">分年度收益柱状图</h2></div>
-              <EChart option={yearlyOption} height={240} dark={dark} />
-            </div>
-          )}
-          <div className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">当期 ETF 信号板</h2>
-            </div>
-            <div className="table-wrap">
-              <table className="dt">
-                <thead>
-                  <tr>
-                    <th>代码</th>
-                    <th>名称</th>
-                    <th>类别</th>
-                    <th className="right">权重</th>
-                    <th className="right">目标额(万)</th>
-                    <th className="right">拥挤分位</th>
-                    <th className="right">折溢价</th>
-                    <th>状态</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {strategies.etf.signals.map((r, i) => (
-                    <tr key={i}>
-                      <td className="num">{String(r.code ?? "")}</td>
-                      <td style={{ fontWeight: 600 }}>{String(r.name ?? "")}</td>
-                      <td>{String(r.category ?? "")}</td>
-                      <td className="right num">{String(r.weight ?? "")}</td>
-                      <td className="right num">{String(r.amount_wan ?? "")}</td>
-                      <td className="right num">{String(r.crowd_pct ?? "")}</td>
-                      <td className="right num">{String(r.prem20 ?? "")}</td>
-                      <td>
-                        <span className="badge active">{String(r.flag ?? "OK")}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </>
+        <div className="grid-kpi">
+          <Kpi label="年化收益" value={fmtPct(strategies.etf.metrics.ann, 1)} cls="up" />
+          <Kpi label="Sharpe" value={fmtNum(strategies.etf.metrics.sharpe)} />
+          <Kpi label="最大回撤" value={fmtPct(strategies.etf.metrics.max_dd, 1)} cls="down" />
+          <Kpi label="信号日" value={String(strategies.etf.meta.signal_date || "—")} />
+        </div>
       ) : (
-        <>
-          <div className="banner">{strategies.inc_pure.metrics.note}</div>
-          <div className="grid-kpi">
-            <div className="kpi-box">
-              <div className="kpi-label">扣费净超额</div>
-              <div className="kpi-val num up">{fmtSignedPct(strategies.inc_pure.metrics.ann_excess_net)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">毛超额</div>
-              <div className="kpi-val num up">{fmtSignedPct(strategies.inc_pure.metrics.ann_excess_gross)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">t 统计量</div>
-              <div className="kpi-val num">{fmtNum(strategies.inc_pure.metrics.t_stat)}</div>
-            </div>
-            <div className="kpi-box">
-              <div className="kpi-label">持有周期</div>
-              <div className="kpi-val num">{strategies.inc_pure.metrics.hold_days ?? 20} 交易日</div>
-            </div>
+        <div className="grid-kpi">
+          <Kpi label="净超额" value={fmtSignedPct(strategies.inc_pure.metrics.ann_excess_net, 1)} cls="up" />
+          <Kpi label="毛超额" value={fmtSignedPct(strategies.inc_pure.metrics.ann_excess_gross, 1)} cls="up" />
+          <Kpi label="t 统计量" value={fmtNum(strategies.inc_pure.metrics.t_stat)} />
+          <Kpi label="持有周期" value={`${strategies.inc_pure.metrics.hold_days ?? 20} 日`} />
+        </div>
+      )}
+
+      {sliced.dates.length > 0 && (
+        <Panel title="净值与回撤" extra={<Seg items={RANGES} value={range} onChange={setRange} />}>
+          <EChart option={navDdOption} height={400} dark={dark} />
+        </Panel>
+      )}
+
+      {hasYearly && (
+        <Panel title="分年收益">
+          <EChart option={yearlyOption} height={240} dark={dark} />
+        </Panel>
+      )}
+
+      {selectedKey === "etf_monthly" && strategies.etf.signals.length > 0 && (
+        <Panel title="当期配置">
+          <div className="table-wrap">
+            <table className="dt">
+              <thead>
+                <tr>
+                  <th>代码</th>
+                  <th>名称</th>
+                  <th>类别</th>
+                  <th className="right">权重</th>
+                  <th className="right">目标额(万)</th>
+                  <th className="right">拥挤分位</th>
+                  <th className="right">折溢价</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {strategies.etf.signals.map((r, i) => (
+                  <tr key={i}>
+                    <td className="num">{String(r.code ?? "")}</td>
+                    <td style={{ fontWeight: 600 }}>{String(r.name ?? "")}</td>
+                    <td className="muted">{String(r.category ?? "")}</td>
+                    <td className="right num" style={{ fontWeight: 600 }}>{String(r.weight ?? "")}</td>
+                    <td className="right num">{String(r.amount_wan ?? "")}</td>
+                    <td className="right num">{String(r.crowd_pct ?? "")}</td>
+                    <td className="right num">{String(r.prem20 ?? "")}</td>
+                    <td><span className="badge active">{String(r.flag ?? "OK")}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-          {sliced.dates.length > 0 && (
-            <div className="panel">
-              <div className="panel-head">
-                <h2 className="panel-title">净值曲线 & 同步回撤</h2>
-                <div className="controls">
-                  {(["all", "5y", "3y", "1y"] as RangeKey[]).map((r) => (
-                    <button key={r} className={`btn ${range === r ? "active" : ""}`} onClick={() => setRange(r)}>
-                      {r === "all" ? "全部" : r.toUpperCase()}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <EChart option={navDdOption} height={400} dark={dark} />
-            </div>
-          )}
-          {Object.keys(strategies.inc_pure.yearly || {}).length > 0 && (
-            <div className="panel">
-              <div className="panel-head"><h2 className="panel-title">分年度收益柱状图</h2></div>
-              <EChart option={yearlyOption} height={240} dark={dark} />
-            </div>
-          )}
-        </>
+        </Panel>
       )}
     </div>
   );

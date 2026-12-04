@@ -233,8 +233,70 @@ SIGNALS: dict[str, dict] = {
     "gbdt_mid13_f50": {
         "components": {"gbdt_h1_f50": 2.0, "gbdt_h5_f50": 1.0,
                        "gbdt_h10_f50": 1.0, "gbdt_h20_f50": 2.0},
-        "desc": "ab_f50 · gbdt h1:h5:h10:h20 = 2:1:1:2 秩平均（focus 登记信号）",
+        "desc": "ab_f50 · gbdt h1:h5:h10:h20 = 2:1:1:2 秩平均（旧 focus 登记信号，2026-12-04 迁 p2_focus_a15）",
         "reproducible": True,
+    },
+    # ---- p2_aligned 旗舰信号族（2026-12-04 定版：训练对齐选特征 + GBDT 80% ⊕ Ridge 20% + 无黑名单污染）----
+    "gbdt_h1_p2": {
+        "path": "reports/alla_rolling_p2_aligned/pred/gbdt__h1.parquet",
+        "desc": "p2_aligned · gbdt 单周期 h1（ic-source=fundind, alpha360_cap=6, 无黑名单）",
+        "reproducible": True,
+    },
+    "gbdt_h5_p2": {
+        "path": "reports/alla_rolling_p2_aligned/pred/gbdt__h5.parquet",
+        "desc": "p2_aligned · gbdt 单周期 h5",
+        "reproducible": True,
+    },
+    "gbdt_h10_p2": {
+        "path": "reports/alla_rolling_p2_aligned/pred/gbdt__h10.parquet",
+        "desc": "p2_aligned · gbdt 单周期 h10",
+        "reproducible": True,
+    },
+    "gbdt_h20_p2": {
+        "path": "reports/alla_rolling_p2_aligned/pred/gbdt__h20.parquet",
+        "desc": "p2_aligned · gbdt 单周期 h20",
+        "reproducible": True,
+    },
+    "ridge_h1_p2": {
+        "path": "reports/alla_rolling_p2_aligned/pred/ridge__h1.parquet",
+        "desc": "p2_aligned · ridge 单周期 h1",
+        "reproducible": True,
+    },
+    "ridge_h5_p2": {
+        "path": "reports/alla_rolling_p2_aligned/pred/ridge__h5.parquet",
+        "desc": "p2_aligned · ridge 单周期 h5",
+        "reproducible": True,
+    },
+    "ridge_h10_p2": {
+        "path": "reports/alla_rolling_p2_aligned/pred/ridge__h10.parquet",
+        "desc": "p2_aligned · ridge 单周期 h10",
+        "reproducible": True,
+    },
+    "ridge_h20_p2": {
+        "path": "reports/alla_rolling_p2_aligned/pred/ridge__h20.parquet",
+        "desc": "p2_aligned · ridge 单周期 h20",
+        "reproducible": True,
+    },
+    "p2_g80r20": {
+        "path": "reports/alla_rolling_p2_aligned/pred/p2_g80r20__h1.parquet",
+        "desc": "p2_aligned · GBDT 80% ⊕ Ridge 20%（h1:5:10:20 = 2:1:1:2 异构秩融合基座）",
+        "reproducible": True,
+        "construct": "python -m research.focus_portfolio --pred-dir reports/alla_rolling_p2_aligned",
+        "regen_inputs": "reports/alla_rolling_p2_aligned/pred/{gbdt,ridge}__h{1,5,10,20}.parquet",
+    },
+    "p2_focus_a15": {
+        "path": "reports/alla_rolling_p2_aligned/pred/p2_focus_a15__h1.parquet",
+        "desc": "p2_aligned · GBDT 80% ⊕ Ridge 20% + d3(壳股地板) + s30(干净基本面底线) + a15(显式市值旋钮)（**当前 focus 定版**）",
+        "reproducible": True,
+        "construct": "python -m research.focus_portfolio --pred-dir reports/alla_rolling_p2_aligned",
+        "regen_inputs": "reports/alla_rolling_p2_aligned/pred/{gbdt,ridge}__h{1,5,10,20}.parquet",
+    },
+    "p2_defv": {
+        "path": "reports/alla_rolling_p2_aligned/pred/p2_defv__h1.parquet",
+        "desc": "p2_aligned · 0.5·rank(p2_g80r20) + 0.5·rank(clean_slow)（**当前 breadth 定版**）",
+        "reproducible": True,
+        "construct": "python -m research.focus_portfolio --pred-dir reports/alla_rolling_p2_aligned",
+        "regen_inputs": "reports/alla_rolling_p2_aligned/pred/{gbdt,ridge}__h{1,5,10,20}.parquet",
     },
     # ---- 行业轮动线合法基线（2026-11-29，P0②，baselines.yaml `ind-*` 条目）----
     # ⚠️ **行业层信号（date × 申万一级行业代码），不是个股 pred**：
@@ -936,9 +998,9 @@ def _check(signal: str, window: str, prof_name: str, cost_kind: str,
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--signal", default="dingban_f50", choices=sorted(SIGNALS),
-                    help="默认 = 当前定版锚 dingban_f50（2026-11-29 起；原默认 "
-                         "ens_h1h5 属 882 退役对照锚，历史复算请显式传）")
+    ap.add_argument("--signal", default="p2_defv", choices=sorted(SIGNALS),
+                    help="默认 = 当前定版锚 p2_defv（2026-12-04 起；原 dingban_f50 / "
+                         "ens_h1h5 属历史对照锚，复算请显式传）")
     ap.add_argument("--window", default=DEFAULT_WINDOW, choices=sorted(WINDOWS))
     ap.add_argument("--signal-path", default="",
                     help="直接指定信号面板，覆盖 --signal 的登记路径。用途："

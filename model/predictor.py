@@ -164,16 +164,21 @@ class RidgePredictor(BasePredictor):
         X = long_feature_matrix(features, self.feature_names_, idx, cols)
         y = labels.reindex(index=idx, columns=cols).values.ravel()
 
-        valid = ~np.isnan(X).any(axis=1) & ~np.isnan(y)
+        # 标签 NaN 或全特征缺失的行剔除；单个稀疏特征（如龙虎榜/公告）NaN 按训练段
+        # 均值填充（z=0 → 0 贡献），与 predict() 口径一致（2026-12-03 修：原 any-NaN
+        # 剔除在含稀疏另类因子时把有效样本清零）。
+        valid = ~np.isnan(y) & (~np.isnan(X)).any(axis=1)
         Xv, yv = X[valid], y[valid]
         if len(yv) < max(10, X.shape[1] + 5):
             raise ValueError(
                 f"ridge 有效样本不足: {len(yv)} < {max(10, X.shape[1] + 5)}")
 
-        mu = np.nanmean(Xv, axis=0)
-        sd = np.nanstd(Xv, axis=0)
-        sd = np.where(sd > 0, sd, 1.0)
-        Xs = (Xv - mu) / sd
+        with np.errstate(all="ignore"):
+            mu = np.nanmean(Xv, axis=0)
+            sd = np.nanstd(Xv, axis=0)
+        mu = np.where(np.isfinite(mu), mu, 0.0)
+        sd = np.where(np.isfinite(sd) & (sd > 0), sd, 1.0)
+        Xs = np.nan_to_num((Xv - mu) / sd, nan=0.0, posinf=0.0, neginf=0.0)
         XtX = Xs.T @ Xs + self.alpha * np.eye(Xs.shape[1])
         beta, *_ = np.linalg.lstsq(XtX, Xs.T @ yv, rcond=None)
 

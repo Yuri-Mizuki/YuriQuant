@@ -351,6 +351,10 @@ def _steps(workers: int) -> list[tuple[str, list[str]]]:
         ("panels_status", [py, "-m", b + "build_alla_status_factors"]),
         ("panels_altfactors", [py, "-m", b + "build_alla_altfactors",
                               "--families", "insider,macro,news"]),
+        ("panels_analyst", [py, "-m", b + "build_alla_analyst_factors"]),
+        ("panels_lhb_seat", [py, "-m", b + "build_alla_lhb_seat_factors"]),
+        ("panels_intraday", [py, "-m", b + "build_alla_intraday_factors"]),
+        ("panels_inst_hold", [py, "-m", b + "build_alla_inst_hold_factors"]),
         # ④⑤ 中性化（读 ②③ 的产物）
         # ⚠️ 必须 --force：两个 builder 的跳过判据是「输出文件已存在」，**不看数据是否
         # 已过期**。②③ 全历史重算后旧产物仍在盘上 ⇒ 不加 --force 会 950 个全跳过、
@@ -364,13 +368,15 @@ def _steps(workers: int) -> list[tuple[str, list[str]]]:
         # 市场级广播 ⇒ 截面中性化恒 0 ⇒ 浮点残差被放大成假面板），故由本 builder
         # 按面板形态分派覆盖写回。顺序颠倒 = 把 2026-10-10 修好的 alt 中性化打回原形。
         ("neu_altf", [py, "-m", b + "build_alla_altfactor_neu"]),
-        # ⑦ 冗余索引重建 —— **必须排最后**：索引是对全部面板签名算的静态快照，
-        # 面板全量重算后旧索引的 `built_at` 与 `names` 都已过期，而入库查重
-        # （`_dup_check_fast`）与去重决策表都读它 ⇒ 不重建就一直在用过期近邻。
-        # 这是反复踩了四轮的坑（dedup_execution.md 记了三次 P2 未做）。
-        # ⚠️ 不带 `--apply`：回填 registry 的 `dup_*` 列是独立决策，混进重建链会让
-        # 「重建面板」这个动作顺带改统计列，出问题时无法二分。
-        # 耗时约 25 分钟（965 因子 × 200 采样日），是重建链里最贵的一步。
+        # ⑦ 重建与 ortho_fundind 训练同源的四周期 IC 缓存（并校验 raw 缓存缺列）
+        ("ic_cache_raw", [py, "-m", b + "build_alla_ic_cache",
+                          "--source", "raw", "--missing-only", "--workers", str(max(4, workers))]),
+        ("ic_cache_fundind", [py, "-m", b + "build_alla_ic_cache",
+                              "--source", "fundind", "--workers", str(max(4, workers))]),
+        # ⑧ 数据湖契约收尾门禁（财报 st=1 / ic_h* 列数 / fundind 覆盖层 / 末日对齐）
+        ("data_contract", [py, "-m", "scripts.pipelines.data_contract",
+                           "--mode", "full"]),
+        # ⑨ 冗余索引重建 —— 必须是最后一步（见 test_rebuild_guard.py::test_dup_index_is_last_step）
         ("dup_index", [py, "-m", "scripts.factors.dup_audit",
                        "--dataset", "all_a_2018_2026"]),
     ]

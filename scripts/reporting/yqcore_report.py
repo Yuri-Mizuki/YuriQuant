@@ -51,22 +51,16 @@ if str(ROOT) not in sys.path:
 
 from backtest.metrics import drawdown_series  # noqa: E402
 from evaluation import caliber as cal  # noqa: E402
-from strategy.registry import TIERS, describe, get_tier  # noqa: E402
+from strategy.registry import (  # noqa: E402
+    TIERS,
+    YQCORE_END_ALIGN as END_ALIGN,
+    YQCORE_NATIVE_CAPITAL as NATIVE_CAPITAL,
+    describe,
+    get_tier,
+)
 
-# 2026-12-02 P0-4：f50 四周期与 defv 面板全部已覆盖至 2026-11-20，
-# 三档统一对齐最新全量末日（旧 20260907 系退役 882 面板遗留截断点；
-# 需要复现旧窗可显式传 --end 20260907）。
-END_ALIGN = 20261120
 PROFILE = "production"
 LOT = 100
-
-#: 每档的**推荐资金**（产品线分界依据见 ``reports/yqcore/README.md`` §2.1）
-#: 取该档「整手几乎不 binding 且持仓宽度撑得住」的最小资金。
-NATIVE_CAPITAL = {
-    "yqcore-focus-k8": 1.0e5,
-    "yqcore-focus-k15": 5.0e5,
-    "yqcore-breadth": 2.0e6,
-}
 
 #: 评测视图 → (统一资金或 None=用 NATIVE_CAPITAL, 是否启用整手)
 VIEWS = {
@@ -89,10 +83,9 @@ def panel_for(name: str, ctx: cal.CaliberContext) -> pd.DataFrame:
     return ind.reindex(index=ctx.pred.index, columns=ctx.pred.columns)
 
 
-def run_tier(name: str, cost, capital: float, lot_size: int | None,
-             want_curve: bool = True, overlay: str = "",
-             end_align: int = END_ALIGN) -> tuple[dict, pd.Series | None]:
-    """跑一个档位。返回 (指标记录, 日收益序列或 None)。
+def run_tier_backtest(name: str, cost, capital: float, lot_size: int | None,
+                      overlay: str = "", end_align: int = END_ALIGN):
+    """跑一个档位的回测，返回 ``(res, ctx, spec)``（``res.weights_history`` 可供归因）。
 
     ``overlay`` 非空时套 ``config/baselines.yaml::overlays.<id>`` 的组合层规则
     （只缩权重，换手/成本/整手仍由引擎算；周频规则走「月频选股日 ∪ 周频倍率
@@ -106,24 +99,34 @@ def run_tier(name: str, cost, capital: float, lot_size: int | None,
         overrides[spec.panel] = panel_for(spec.panel, ctx)
     strat = spec.build(**overrides)
 
+    freq = spec.rebalance_freq
     signal_days = None
     if overlay:
         from research.topping_overlay import overlay_plan
         from research.topping_overlay import wrap as wrap_overlay
         signal_days, inner_exec = overlay_plan(
-            ctx.pred.index, freq="M", overlay_id=overlay, execution="open")
+            ctx.pred.index, freq=freq, overlay_id=overlay, execution="open")
         strat = wrap_overlay(strat, overlay, inner_dates=inner_exec)
 
     px = price_panel(ctx) if lot_size else None
-    bt = cal.VectorBacktest(strategy=strat, rebalance_freq="M",
+    bt = cal.VectorBacktest(strategy=strat, rebalance_freq=freq,
                             initial_capital=float(capital), costs=cost)
     res = cal.run_once(bt, ctx, "open", price_panel=px, lot_size=lot_size,
-                       signal_days=signal_days)
+                       freq=freq, signal_days=signal_days)
+    return res, ctx, spec
+
+
+def run_tier(name: str, cost, capital: float, lot_size: int | None,
+             want_curve: bool = True, overlay: str = "",
+             end_align: int = END_ALIGN) -> tuple[dict, pd.Series | None]:
+    """跑一个档位。返回 (指标记录, 日收益序列或 None)。"""
+    res, ctx, spec = run_tier_backtest(name, cost, capital, lot_size,
+                                       overlay=overlay, end_align=end_align)
     m = cal.metrics_row(res, capital)
 
     # 实投率（整手欠配的真实度量；未启用整手时恒 1）
     wh = res.weights_history
-    reb = set(cal.next_day_rebalance(ctx.pred.index))
+    reb = set(cal.next_day_rebalance(ctx.pred.index, freq=spec.rebalance_freq))
     whr = wh.loc[[d for d in wh.index if d in reb]]
     invest = whr.sum(axis=1)
     nhold = (whr > 1e-9).sum(axis=1)
@@ -191,13 +194,14 @@ def run_grid(names: list[str], cost, capitals: list[float],
             if spec.panel is not None:
                 overrides[spec.panel] = panel_for(spec.panel, ctx)
             strat = spec.build(**overrides)
-            bt = cal.VectorBacktest(strategy=strat, rebalance_freq="M",
+            bt = cal.VectorBacktest(strategy=strat, rebalance_freq=spec.rebalance_freq,
                                     initial_capital=float(cap), costs=cost)
             res = cal.run_once(bt, ctx, "open",
-                               price_panel=px_cache[id(ctx)], lot_size=LOT)
+                               price_panel=px_cache[id(ctx)], lot_size=LOT,
+                               freq=spec.rebalance_freq)
             m = cal.metrics_row(res, cap)
             wh = res.weights_history
-            reb = set(cal.next_day_rebalance(ctx.pred.index))
+            reb = set(cal.next_day_rebalance(ctx.pred.index, freq=spec.rebalance_freq))
             whr = wh.loc[[d for d in wh.index if d in reb]]
             inv = whr.sum(axis=1)
             nh = (whr > 1e-9).sum(axis=1)
@@ -234,12 +238,13 @@ def run_capacity(names: list[str], cost, adv_participation: float = 0.10,
         if spec.panel is not None:
             overrides[spec.panel] = panel_for(spec.panel, ctx)
         strat = spec.build(**overrides)
-        bt = cal.VectorBacktest(strategy=strat, rebalance_freq="M",
+        bt = cal.VectorBacktest(strategy=strat, rebalance_freq=spec.rebalance_freq,
                                 initial_capital=float(cap0), costs=cost)
         px = price_panel(ctx)
-        res = cal.run_once(bt, ctx, "open", price_panel=px, lot_size=LOT)
+        res = cal.run_once(bt, ctx, "open", price_panel=px, lot_size=LOT,
+                           freq=spec.rebalance_freq)
         wh = res.weights_history
-        reb = set(cal.next_day_rebalance(ctx.pred.index))
+        reb = set(cal.next_day_rebalance(ctx.pred.index, freq=spec.rebalance_freq))
         whr = wh.loc[[d for d in wh.index if d in reb]]
         amt = ctx.amt.reindex(index=ctx.pred.index, columns=ctx.pred.columns)
         advs, wts = [], []

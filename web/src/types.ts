@@ -281,3 +281,73 @@ export interface MonitoringData {
   production_ic: ProductionIcData;
   factor_health: FactorHealthData;
 }
+
+export interface StyleModelRow {
+  model: string;
+  alpha_ann: number | null;
+  t_alpha: number | null;
+  beta_mkt: number | null;
+  r2: number | null;
+}
+
+export interface ExcessTier {
+  alpha_beta: {
+    bench: string;
+    alpha_annual: number | null;
+    alpha_t_nw: number | null;
+    beta: number | null;
+    r2: number | null;
+    n: number | null;
+  }[];
+  brinson_summary: {
+    active_return?: number | null;
+    allocation?: number | null;
+    selection?: number | null;
+    interaction?: number | null;
+  };
+  brinson_industry: {
+    industry: string;
+    allocation: number | null;
+    selection: number | null;
+    interaction: number | null;
+    total: number | null;
+  }[];
+  excess_curve: { dates: string[]; values: (number | null)[] };
+  excess_yearly: Record<string, { port: number; bench: number; excess: number }>;
+}
+
+export interface AttributionData {
+  style: Record<
+    string,
+    {
+      models: StyleModelRow[];
+      core_betas: { factor: string; beta: number | null; t: number | null; carry_ann: number | null }[];
+    }
+  >;
+  exposure: Record<
+    string,
+    { date: string; n_hold: number; items: { var: string; exposure: number | null; z: number | null; p: number | null }[] }
+  >;
+  excess: { end_align?: number; tiers?: Record<string, ExcessTier> };
+}
+
+export interface TimingData {
+  available: boolean;
+  as_of?: string;
+  period?: string;
+  live_weight?: number | null;
+  exec_weight?: number | null;
+  decomp?: { w_val?: number | null; trend?: number | null; scale?: number | null };
+  indicators?: { name: string; value: string; pct: number | null; status: string; higher_better: boolean }[];
+  position?: { dates: string[]; raw: (number | null)[]; exec: (number | null)[]; bench: (number | null)[] };
+  nav?: { dates: string[]; strategy: (number | null)[]; fixed6040: (number | null)[]; full: (number | null)[] };
+  perf?: {
+    key: string;
+    label: string;
+    annual_return: number | null;
+    annual_vol: number | null;
+    sharpe: number | null;
+    max_drawdown: number | null;
+    calmar: number | null;
+  }[];
+}

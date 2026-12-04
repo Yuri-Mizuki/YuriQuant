@@ -6,11 +6,9 @@
 （``jq_style_report`` / ``rolling_grid_report`` / ``alla_excess_attribution``）
 自己拼 ``<!DOCTYPE html>…</html>``，各写一份 head/body/style 外壳。
 
-本测试钉住两件事：
-1. **外壳唯一性**：除 `research/html_report.py` 外，任何模块（含 scripts/、
-   monitoring/、research/）不得自拼 ``<!DOCTYPE`` / ``<html`` 外壳。
-2. **主题 CSS 无损**：3 个被收编的脚本，其主题 CSS 必须**逐字节**出现在
-   ``page(css=...)`` 的输出里——收编只换外壳，不许改主题。
+本测试钉住：**外壳唯一性**——除 `research/html_report.py` 外，任何模块（含
+scripts/、monitoring/、research/）不得自拼 ``<!DOCTYPE`` / ``<html`` 外壳。
+（``alla_excess_attribution`` 已于 2026-12-03 改为只出 JSON 供 web/ 展示。）
 """
 from __future__ import annotations
 
@@ -107,28 +105,6 @@ def test_page_emits_single_doctype_and_body():
     assert out.count("<!DOCTYPE html>") == 1
     assert out.count("<title>标题</title>") == 1
     assert out.rstrip().endswith("</body></html>")
-
-
-@pytest.mark.parametrize("modname,title", [
-    ("scripts.pipelines.alla_excess_attribution", "全A主策略超额归因"),
-])
-def test_converted_reports_keep_theme_css_verbatim(modname, title):
-    """收编的 3 个脚本：主题 CSS 必须逐字节进入 page() 输出（收编只换外壳）。"""
-    import importlib
-
-    from research.html_report import page
-
-    mod = importlib.import_module(modname)
-    css = mod._CSS
-    assert "<style>" not in css and "</style>" not in css, (
-        "主题 CSS 不应再自带 <style> 标签（外壳由 page() 提供）")
-    assert len(css.strip()) > 100, "主题 CSS 疑似为空"
-
-    cdn = getattr(mod, "_CHART_CDN", "")
-    out = page(title, header="", body="<p>body</p>", css=css, head_extra=cdn)
-    assert css in out, f"{modname} 的主题 CSS 未原样出现在输出中"
-    if cdn:
-        assert cdn in out, f"{modname} 的 Chart.js CDN 未注入"
 
 
 if __name__ == "__main__":

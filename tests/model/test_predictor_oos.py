@@ -92,3 +92,48 @@ def test_ranker_custom_bin_edges_learns_top_tail():
     assert pred.notna().all().all()
     ic = pred.corrwith(y.iloc[20:], axis=1, method="spearman").mean()
     assert ic > 0.5
+
+
+def test_residualize_returns_strips_style_and_industry():
+    """residualize_returns 严格剥离截面风格与行业效应，保留纯特异性收益。"""
+    from model.labels import build_labels, residualize_returns
+
+    rng = np.random.default_rng(123)
+    dates = pd.bdate_range("2023-01-02", periods=10)
+    codes = [f"c{i:03d}" for i in range(120)]
+    s1 = pd.DataFrame(rng.normal(size=(10, 120)), index=dates, columns=codes)
+    s2 = pd.DataFrame(rng.normal(size=(10, 120)), index=dates, columns=codes)
+    ind_labels = np.array(["Tech", "Fin", "Med", "Ind"] * 30)
+    ind = pd.DataFrame(np.tile(ind_labels, (10, 1)), index=dates, columns=codes)
+    ind_eff = {"Tech": 0.04, "Fin": -0.02, "Med": 0.01, "Ind": -0.03}
+    ind_mat = np.vectorize(ind_eff.get)(ind.to_numpy())
+    idio = pd.DataFrame(rng.normal(0.0, 0.01, size=(10, 120)), index=dates, columns=codes)
+    fwd = 0.05 * s1 - 0.03 * s2 + ind_mat + idio
+
+    res = residualize_returns(fwd, {"s1": s1, "s2": s2}, industry_panel=ind, min_obs=50)
+    assert res.notna().all().all()
+    assert abs(res.corrwith(s1, axis=1).mean()) < 1e-3
+    assert abs(res.corrwith(s2, axis=1).mean()) < 1e-3
+    assert res.corrwith(idio, axis=1).mean() > 0.95
+    # 行业均值也被完全剥离
+    for ind_name in ind_eff:
+        ind_mean = res.where(ind == ind_name).mean(axis=1).abs().max()
+        assert ind_mean < 1e-3
+    lab, emb = build_labels(fwd_returns_panel=fwd, horizon=5, mode="rank",
+                            neutralize_styles={"s1": s1, "s2": s2},
+                            neutralize_industry=ind)
+    assert emb == 5
+    assert abs(lab.corrwith(s1, axis=1, method="spearman").mean()) < 0.05
+
+
+def test_ridge_handles_sparse_alt_features(panel):
+    """RidgePredictor 遇到 90% NaN 的稀疏另类特征时仍可拟合，不因 any-NaN 丢光样本。"""
+    feats, labels = panel
+    sparse = feats["x1"].copy()
+    sparse.iloc[:, 1:] = np.nan  # 87.5% 缺失
+    aug = {**feats, "alt_sparse": sparse}
+    p = RidgePredictor(alpha=1.0).fit(aug, labels)
+    pred = p.predict(aug)
+    assert pred.notna().any().any()
+
+

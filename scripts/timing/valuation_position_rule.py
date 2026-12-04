@@ -357,252 +357,90 @@ def _pct(v: float, digits: int = 1) -> str:
     return "-" if not np.isfinite(v) else f"{v * 100:.{digits}f}%"
 
 
-def _render_panel(monthly: pd.DataFrame, panel: pd.DataFrame, res: dict,
+def _export_panel(monthly: pd.DataFrame, panel: pd.DataFrame, res: dict,
                   margin_last) -> Path:
-    from research.html_report import page
-
+    """面板数据 → ``panel.json``（由 ``export_site_data`` 收进 web/ 控制台）。"""
     last = monthly.dropna(subset=["p_pe"]).iloc[-1]
     tgt = res["strategy"]["targets"]
     today = panel.index.max()
 
-    # 参考仓位 = 公式当日原始输出（不受惰性带约束）；月频执行值另行标注
-    p_pe_live = float(last["p_pe_s"])               # 平滑后的分位（进公式）
+    p_pe_live = float(last["p_pe_s"])
     vol_live = float(panel["vol60"].iloc[-1])
-    ma_live = float(panel["px_ma200_s"].iloc[-1])   # 5 日均价 vs 200 日线（进公式）
-    trend_live = trend_tilt(ma_live)             # 趋势加成（pp），可正可负、平滑
+    ma_live = float(panel["px_ma200_s"].iloc[-1])
+    trend_live = trend_tilt(ma_live)
     w_val, scale, w_raw = target_weight(p_pe_live, vol_live, ma_live)
-    last_target = float(tgt.iloc[-1])           # 最近月频确认的执行值（含惰性）
+    last_target = float(tgt.iloc[-1])
     live = float(w_raw) if np.isfinite(w_raw) else last_target
-    gap = live - last_target
-    gap_txt = ("与公式一致" if abs(gap) < 1e-9
-               else f"差 {gap * 100:+.0f}pp 惰性带内" if abs(gap) < DEADBAND
-               else f"差 {gap * 100:+.0f}pp 已越带")
     try:
         margin_stale = pd.Timestamp(margin_last) < today - pd.Timedelta(days=30)
     except (ValueError, TypeError):
         margin_stale = True
 
     def _rank(col: str) -> float:
-        """指标在近 10 年日频窗口中的分位（以最新交易日为准）。"""
         s = panel[col].dropna()
         if len(s) < 252:
             return float("nan")
         return float((s.iloc[-7560:] < s.iloc[-1]).mean())
 
-    def _gauge(pct: float, good_high: bool = False) -> str:
-        """彩色数据条：统一「左红右绿」，标记位 = 对仓位有利程度（越靠右越好）。"""
-        if not np.isfinite(pct):
-            return "<div class='gauge empty'></div>"
-        pos = float(np.clip(pct if good_high else 1.0 - pct, 0.0, 1.0)) * 100
-        return f"<div class='gauge'><span style='left:{pos:.1f}%'></span></div>"
+    def _f(v) -> float | None:
+        v = float(v)
+        return round(v, 6) if np.isfinite(v) else None
 
-    def _ind(name: str, tag: str, value: str, pct: float, status: str,
-             reverse: bool = False, better: str = "") -> str:
-        """reverse=True 表示越高越好；两条路径都换算成「越靠右越有利」。"""
-        pct_txt = "" if not np.isfinite(pct) else f" · 十年分位 {_pct(pct, 0)}"
-        dir_txt = f"<span class='dir'>{better}</span>" if better else ""
-        return (f"<div class='ind'><div class='ind-head'>"
-                f"<span class='ind-name'>{name}<span class='tag'>{tag}</span>{dir_txt}</span>"
-                f"<span class='ind-val'><b>{value}</b>{pct_txt} <em>{status}</em></span></div>"
-                f"{_gauge(pct, reverse)}</div>")
-
-    tilt_val = trend_live
-    rows = [
-        _ind("沪深300 PE TTM", "① 估值", f"{last['pe_ttm']:.2f}", last["p_pe"],
-             _level_pe(last["p_pe"]), better="↓ 越低越好"),
-        _ind("ERP", "参考", f"{last['erp']:.2f}%", last["p_erp"],
-             _level_erp(last["p_erp"]), reverse=True, better="↑ 越高越好"),
-        _ind("60日波动", "风险", _pct(vol_live), _rank("vol60"),
-             "高" if vol_live > 0.25 else ("低" if vol_live < 0.15 else "中"),
-             better="↓ 越低越好"),
-        _ind("5日均价 vs 200日线", "② 趋势", _pct(ma_live), _rank("px_ma200"),
-             "趋势上" if ma_live >= 0 else "趋势下", reverse=True, better="↑ 越高越好"),
-        _ind("两融余额 20日动量", "参考",
-             _pct(last["margin_mom20"]) if np.isfinite(last["margin_mom20"]) else "-",
-             _rank("margin_mom20"),
-             "数据已过期" if margin_stale else
-             ("加杠杆" if last["margin_mom20"] > 0.02 else
-              ("去杠杆" if last["margin_mom20"] < -0.02 else "平稳")),
-             better="↓ 越低越好"),
+    mm = float(last["margin_mom20"])
+    indicators = [
+        {"name": "沪深300 PE TTM", "value": f"{last['pe_ttm']:.2f}", "pct": _f(last["p_pe"]),
+         "status": _level_pe(last["p_pe"]), "higher_better": False},
+        {"name": "ERP", "value": f"{last['erp']:.2f}%", "pct": _f(last["p_erp"]),
+         "status": _level_erp(last["p_erp"]), "higher_better": True},
+        {"name": "60日波动", "value": _pct(vol_live), "pct": _f(_rank("vol60")),
+         "status": "高" if vol_live > 0.25 else ("低" if vol_live < 0.15 else "中"),
+         "higher_better": False},
+        {"name": "5日均价 vs 200日线", "value": _pct(ma_live), "pct": _f(_rank("px_ma200")),
+         "status": "趋势上" if ma_live >= 0 else "趋势下", "higher_better": True},
+        {"name": "两融余额 20日动量", "value": _pct(mm) if np.isfinite(mm) else "-",
+         "pct": _f(_rank("margin_mom20")),
+         "status": "数据过期" if margin_stale else
+         ("加杠杆" if mm > 0.02 else ("去杠杆" if mm < -0.02 else "平稳")),
+         "higher_better": False},
     ]
 
-    chart_data = {
-        "strategy": {"dates": [str(d.date()) for d in res["strategy"]["sim"].index],
-                     "nav": [round(float(v), 4) for v in res["strategy"]["sim"]["nav"]]},
-        "full": {"dates": [str(d.date()) for d in res["full"]["sim"].index],
-                 "nav": [round(float(v), 4) for v in res["full"]["sim"]["nav"]]},
-    }
-
-    # 历史仓位曲线：公式日频输出（实时参考仓位） vs 月频执行值
     pos_dates = panel.index[panel["p_pe"].notna() & panel["vol60"].notna()]
     raw_d = res["w_raw_daily"].reindex(pos_dates)
     exec_d = tgt.reindex(pos_dates, method="ffill")
 
-    def _pct_series(s: pd.Series) -> list:
-        return [None if not np.isfinite(v) else round(float(v) * 100, 1) for v in s]
+    def _series(s: pd.Series, mult: float = 1.0, nd: int = 4) -> list:
+        return [None if not np.isfinite(v) else round(float(v) * mult, nd) for v in s]
 
-    chart_data["pos"] = {"dates": [str(d.date()) for d in pos_dates],
-                         "raw": _pct_series(raw_d), "exec": _pct_series(exec_d),
-                         "bench": [None if not np.isfinite(v) else round(float(v), 1)
-                                   for v in panel.loc[pos_dates, "bench_close"]]}
-    data_json = json.dumps(chart_data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    def _nav(sim: pd.DataFrame) -> list:
+        return _series(sim["nav"].reindex(res["strategy"]["sim"].index))
 
-    body = f"""
-<div class="hero">
-  <div class="hero-main">
-    <div class="hero-label">今日参考仓位 · {today:%Y-%m-%d}</div>
-    <div class="hero-num">{live * 100:.0f}<small>%</small></div>
-    <div class="hero-sub">沪深300 ETF 510300 {live * 100:.0f}% · 国债 ETF {100 - live * 100:.0f}%</div>
-    <div class="hero-note">月频执行值 {last_target * 100:.0f}% · {gap_txt}</div>
-  </div>
-  <div class="hero-decomp">
-    <div><span>① 估值维度</span><b>{w_val * 100:.0f}%</b></div>
-    <div><span>② 趋势加成</span><b>{tilt_val * 100:+.0f}pp</b></div>
-    <div><span>③ 波动缩放</span><b>×{scale:.2f}</b></div>
-    <div><span>④ 月频执行</span><b>{last_target * 100:.0f}%</b></div>
-  </div>
-</div>
+    perf_rows = []
+    for key, label in (("strategy", "估值定仓位"), ("fixed6040", "60/40"),
+                       ("full", "满仓国证A指"), ("full300", "满仓沪深300")):
+        perf_rows.append({"key": key, "label": label,
+                          **{k: _f(v) for k, v in res[key]["perf"].items()}})
 
-<div class="card">
-  <h2>历史参考仓位</h2>
-  <div class="chartbox pos"><canvas id="posChart"></canvas></div>
-  <div class="posctl">
-    <span class="posctl-end">最初</span>
-    <input id="posRange" class="posrng" type="range" min="0" max="0" value="0" step="1">
-    <span class="posctl-end">最新</span>
-  </div>
-  <div class="foot" id="posLabel"></div>
-</div>
-
-<div class="card">
-  <h2>指标当前位置</h2>
-  {''.join(rows)}
-</div>
-
-<div class="card">
-  <h2>回测对比 · 未扣成本</h2>
-  <div class="chartbox"><canvas id="navChart"></canvas></div>
-</div>
-"""
-    extra_css = """
-.hero{display:flex;gap:24px;background:#16304f;color:#fff;border-radius:14px;padding:22px 26px;margin-bottom:16px;flex-wrap:wrap}
-.hero-main{min-width:220px}
-.hero-label{font-size:13px;opacity:.75}
-.hero-num{font-size:64px;font-weight:700;line-height:1.05;margin:4px 0}
-.hero-num small{font-size:26px;font-weight:500;margin-left:2px}
-.hero-sub{font-size:13px;opacity:.8}
-.hero-note{font-size:12px;opacity:.6;margin-top:6px}
-.hero-decomp{display:grid;grid-template-columns:repeat(2,minmax(150px,1fr));gap:8px 26px;margin-left:auto}
-.hero-decomp span{display:block;font-size:12px;opacity:.7}
-.hero-decomp b{font-size:18px;font-weight:600}
-.ind{padding:12px 0;border-bottom:1px solid #eef1f5}
-.ind:last-child{border-bottom:none}
-.ind-head{display:flex;justify-content:space-between;gap:12px;align-items:baseline;flex-wrap:wrap}
-.ind-name{font-size:14px;font-weight:600;color:#1f2937}
-.dir{font-size:11px;color:#9aa4b2;margin-left:6px;font-weight:500}
-.tag{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:9px;background:#eef2f7;color:#5b6b7f;font-size:11px;font-weight:500;vertical-align:1px}
-.ind-val{font-size:13px;color:#6b7280}
-.ind-val b{font-size:15px;color:#111827;margin-right:4px}
-.ind-val em{font-style:normal;font-weight:600;color:#1f4e79;margin-left:6px}
-.gauge{position:relative;height:10px;border-radius:5px;margin:8px 0 2px;
-  background:linear-gradient(90deg,#c62828,#ef9a9a,#ffe082,#a5d6a7,#2e7d32)}
-.gauge span{position:absolute;top:-4px;width:4px;height:18px;background:#111827;border-radius:2px;
-  transform:translateX(-2px);box-shadow:0 0 0 2px #fff}
-.gauge.empty{background:#eef1f5}
-.chartbox{position:relative;height:340px}
-.chartbox.small{height:240px}
-.chartbox.pos{height:360px}
-.posctl{display:flex;align-items:center;gap:10px;margin-top:12px}
-.posctl-end{font-size:11px;color:#9aa4b2;flex:0 0 auto}
-.posrng{-webkit-appearance:none;appearance:none;flex:1;height:6px;border-radius:3px;
-  background:#dde3ea;outline:none;cursor:pointer}
-.posrng::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:18px;height:18px;
-  border-radius:50%;background:#c62828;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.35);cursor:pointer}
-.posrng::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:#c62828;
-  border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.35);cursor:pointer}
-.posrng::-moz-range-track{height:6px;border-radius:3px;background:#dde3ea}
-.foot{font-size:12px;color:#9aa4b2;margin-top:8px}
-@media(max-width:900px){.hero-decomp{margin-left:0}}
-"""
-    scripts = f"""
-<script>const D = {data_json};</script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-<script>
-window.addEventListener('DOMContentLoaded', function() {{
-  var pos = document.getElementById('posChart');
-  var rng = document.getElementById('posRange');
-  var lab = document.getElementById('posLabel');
-  if (pos && rng && window.Chart) {{
-    var N = D.pos.dates.length, WIN = 500;   // 一屏两年（约 500 个交易日）
-    var maxStart = Math.max(0, N - WIN);
-    rng.min = 0; rng.max = maxStart; rng.step = 1; rng.value = maxStart;
-    var posChart = null;
-    function windowRange(start) {{
-      var a = Math.max(0, Math.min(+start, maxStart)), b = Math.min(N, a + WIN);
-      // 左轴按当前窗口自适应：留 8pp 余量、至少 20pp 跨度，避免仓位摆动被压成一条平线
-      var vals = D.pos.raw.slice(a, b).concat(D.pos.exec.slice(a, b))
-        .filter(function(v) {{ return v !== null && isFinite(v); }});
-      var loY = vals.length ? Math.min.apply(null, vals) : 0;
-      var hiY = vals.length ? Math.max.apply(null, vals) : 100;
-      var pad = Math.max(8, (hiY - loY) * 0.25);
-      var yMin = Math.max(0, Math.floor(loY - pad)), yMax = Math.min(100, Math.ceil(hiY + pad));
-      if (yMax - yMin < 20) {{ var c = (yMax + yMin) / 2; yMin = Math.max(0, c - 10); yMax = Math.min(100, c + 10); }}
-      // 右轴（国证A指）按窗口自适应
-      var bs = D.pos.bench.slice(a, b).filter(function(v) {{ return v !== null && isFinite(v); }});
-      var bLo = bs.length ? Math.min.apply(null, bs) : 0;
-      var bHi = bs.length ? Math.max.apply(null, bs) : 1;
-      var bPad = Math.max((bHi - bLo) * 0.08, bHi * 0.01);
-      return {{a: a, b: b, yMin: yMin, yMax: yMax,
-               y1Min: Math.floor(bLo - bPad), y1Max: Math.ceil(bHi + bPad)}};
-    }}
-    function draw(start) {{
-      var r = windowRange(start), dates = D.pos.dates;
-      if (!posChart) {{
-        posChart = new Chart(pos, {{type:'line', data:{{labels:dates, datasets:[
-          {{label:'实时参考仓位', data:D.pos.raw, borderColor:'#c62828', borderWidth:1.8, pointRadius:0, tension:.15, yAxisID:'y'}},
-          {{label:'月频执行值', data:D.pos.exec, borderColor:'#1f4e79', borderWidth:1.5, pointRadius:0, stepped:true, borderDash:[6,3], yAxisID:'y'}},
-          {{label:'国证A指', data:D.pos.bench, borderColor:'#7b8a9e', borderWidth:1.2, pointRadius:0, tension:.15, yAxisID:'y1'}}
-        ]}}, options:{{responsive:true, maintainAspectRatio:false, animation:false,
-          interaction:{{mode:'index', intersect:false}},
-          scales:{{x:{{min:dates[r.a], max:dates[r.b - 1], ticks:{{maxTicksLimit:8}}}},
-            y:{{min:r.yMin, max:r.yMax, ticks:{{callback:function(v){{return v + '%';}}}}}},
-            y1:{{position:'right', grid:{{drawOnChartArea:false}},
-              ticks:{{maxTicksLimit:5, callback:function(v){{return v.toFixed(0);}}}}}}}}}}}});
-      }} else {{
-        // 连续滚动：只平移 x 轴窗口、按窗口重设三轴范围，不重建 datasets
-        posChart.options.scales.x.min = dates[r.a];
-        posChart.options.scales.x.max = dates[r.b - 1];
-        posChart.options.scales.y.min = r.yMin;
-        posChart.options.scales.y.max = r.yMax;
-        posChart.options.scales.y1.min = r.y1Min;
-        posChart.options.scales.y1.max = r.y1Max;
-        posChart.update('none');
-      }}
-      lab.textContent = '显示 ' + dates[r.a] + ' ~ ' + dates[r.b - 1]
-        + ' · 灰线 = 国证A指 右轴';
-    }}
-    rng.addEventListener('input', function() {{ draw(rng.value); }});
-    draw(maxStart);
-  }}
-  var nav = document.getElementById('navChart');
-  if (nav && window.Chart) {{
-    new Chart(nav, {{type:'line', data:{{labels:D.strategy.dates, datasets:[
-      {{label:'估值定仓位', data:D.strategy.nav, borderColor:'#c62828', borderWidth:1.8, pointRadius:0, tension:.1}},
-      {{label:'满仓国证A指', data:D.full.nav, borderColor:'#7b8a9e', borderWidth:1.2, pointRadius:0, tension:.1}}
-    ]}}, options:{{responsive:true, maintainAspectRatio:false, interaction:{{mode:'index', intersect:false}},
-      scales:{{x:{{ticks:{{maxTicksLimit:8}}}}, y:{{ticks:{{callback:function(v){{return v.toFixed(1);}}}}}}}}}}}});
-  }}
-}});
-</script>
-"""
-    html = page(
-        "估值定仓位规则 · 面板",
-        meta=f"更新 {today:%Y-%m-%d} · 生成 {pd.Timestamp.now():%Y-%m-%d %H:%M}",
-        body=body, extra_css=extra_css, scripts=scripts,
-    )
-    out = OUT_DIR / "index.html"
+    payload = {
+        "as_of": f"{today:%Y-%m-%d}",
+        "period": res["period"],
+        "live_weight": _f(live),
+        "exec_weight": _f(last_target),
+        "decomp": {"w_val": _f(w_val), "trend": _f(trend_live), "scale": _f(scale)},
+        "indicators": indicators,
+        "position": {"dates": [f"{d:%Y-%m-%d}" for d in pos_dates],
+                     "raw": _series(raw_d, 100, 1), "exec": _series(exec_d, 100, 1),
+                     "bench": _series(panel.loc[pos_dates, "bench_close"], 1, 1)},
+        "nav": {"dates": [f"{d:%Y-%m-%d}" for d in res["strategy"]["sim"].index],
+                "strategy": _nav(res["strategy"]["sim"]),
+                "fixed6040": _nav(res["fixed6040"]["sim"]),
+                "full": _nav(res["full"]["sim"])},
+        "perf": perf_rows,
+        "verdict": {k: bool(v) for k, v in res["verdict"].items()},
+    }
+    out = OUT_DIR / "panel.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(html, encoding="utf-8")
+    out.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                   encoding="utf-8")
     return out
 
 
@@ -763,7 +601,7 @@ def main() -> None:
         return
 
     res = run(root)
-    out = _render_panel(res["monthly"], res["panel"], res, res["margin_last"])
+    out = _export_panel(res["monthly"], res["panel"], res, res["margin_last"])
     m = res["strategy"]["perf"]
     print(f"[rule] {res['period']}  年化 {m['annual_return']*100:.1f}%  "
           f"Sharpe {m['sharpe']:.2f}  MDD {m['max_drawdown']*100:.1f}%  "

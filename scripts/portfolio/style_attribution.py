@@ -82,9 +82,11 @@ CORE5 = ("lncap", "resid_vol", "btop", "momentum", "liquidity")
 NW_LAG = 3
 
 #: f50 数据态：信号面板目录 + 集中档复合信号（2:1:1:2 秩平均）
+from strategy.registry import YQCORE_END_ALIGN as _YQCORE_END_ALIGN  # noqa: E402
+
 F50_PRED = ROOT / "reports" / "alla_rolling_ab_f50" / "pred"
 F50_COMPOSITE = F50_PRED / "gbdt_mid13__h1.parquet"
-END_ALIGN = "2026-09-07"      # 与登记表 check_end 对齐（三档同末日）
+END_ALIGN = f"{_YQCORE_END_ALIGN // 10000:04d}-{(_YQCORE_END_ALIGN // 100) % 100:02d}-{_YQCORE_END_ALIGN % 100:02d}"
 CAPITAL = 1.0e6               # uniform 口径：三档同资金、无整手
 
 

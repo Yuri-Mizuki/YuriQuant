@@ -40,13 +40,15 @@ Spearman(pred, label) == Spearman(pred, 原始 horizon 收益)——
 """
 from __future__ import annotations
 
+from typing import Mapping
+
 import numpy as np
 import pandas as pd
 
 from factor.preprocessing import standardize_zscore
 
 __all__ = ["build_labels", "build_label_pair", "forward_returns",
-           "forward_excess_stats"]
+           "forward_excess_stats", "residualize_returns"]
 
 
 def forward_returns(
@@ -157,6 +159,91 @@ def forward_excess_stats(
     return et, ev, em
 
 
+def _winsorize_1d(vals: np.ndarray, n_mad: float = 5.0) -> np.ndarray:
+    """1D 截面 MAD 去极值（仅用于回归斜率估计防异常值扭曲）。"""
+    med = np.nanmedian(vals)
+    mad = np.nanmedian(np.abs(vals - med))
+    if not np.isfinite(mad) or mad <= 0.0:
+        return vals
+    return np.clip(vals, med - n_mad * mad, med + n_mad * mad)
+
+
+def residualize_returns(
+    fwd: pd.DataFrame,
+    style_panels: Mapping[str, pd.DataFrame],
+    industry_panel: pd.DataFrame | None = None,
+    min_obs: int = 50,
+    winsorize_mad: float = 5.0,
+) -> pd.DataFrame:
+    """逐日截面剥离风格与行业收益，返回特异性残差收益面板（严格 PIT）。
+
+    对每个交易日 ``t``，用 ``t`` 日已知的风格暴露 ``X_t`` 与行业哑变量对前瞻收益
+    ``fwd[t]``（``t+1..t+h``）做截面 OLS：``y_t = a_t + X_t·f_t + u_t``。
+    收益与暴露均先做 5×MAD 去极值（防极端涨停/次新扭曲斜率并保证残差对
+    去极值风格精确正交 ``X_t' u_t = 0``）。
+
+    因为标签仅用于训练段（受 ``embargo = horizon`` 保护），每行只依赖 ``t`` 日暴露与
+    ``t+1..t+h`` 收益，严格无测试集前视泄漏。
+    """
+    idx, cols = fwd.index, fwd.columns
+    n_days, n_cols = len(idx), len(cols)
+    fwd_arr = fwd.to_numpy(dtype=np.float64, copy=False)
+    style_arrs = [
+        p.reindex(index=idx, columns=cols).to_numpy(dtype=np.float64, copy=False)
+        for p in style_panels.values()
+    ]
+    ind_arr = (
+        industry_panel.reindex(index=idx, columns=cols).to_numpy(copy=False)
+        if industry_panel is not None else None
+    )
+
+    out = np.full((n_days, n_cols), np.nan, dtype=np.float64)
+    for i in range(n_days):
+        row_y = fwd_arr[i]
+        valid = np.isfinite(row_y)
+        n_v = int(valid.sum())
+        if n_v < min_obs:
+            continue
+        y_raw = row_y[valid]
+        y_w = _winsorize_1d(y_raw, winsorize_mad) if winsorize_mad > 0 else y_raw
+
+        design: list[np.ndarray] = [np.ones(n_v, dtype=np.float64)]
+        for s_arr in style_arrs:
+            s = s_arr[i, valid]
+            fin = np.isfinite(s)
+            if int(fin.sum()) < min(30, min_obs):
+                continue
+            sv = _winsorize_1d(s[fin], winsorize_mad) if winsorize_mad > 0 else s[fin]
+            sd = float(np.std(sv))
+            if not np.isfinite(sd) or sd <= 0.0:
+                continue
+            mu = float(np.mean(sv))
+            z = np.zeros(n_v, dtype=np.float64)
+            z[fin] = (sv - mu) / sd
+            design.append(z)
+
+        if ind_arr is not None:
+            ind_row = ind_arr[i, valid]
+            # 过滤 NaN / 空串，为样本数 >= 2 的行业建哑变量（舍去最大行业防共线）
+            ind_s = pd.Series(ind_row)
+            ind_s = ind_s.where(ind_s.notna() & (ind_s.astype(str) != ""))
+            counts = ind_s.value_counts()
+            cats = counts[counts >= 2].index.tolist()
+            if len(cats) >= 2:
+                vals_arr = ind_s.to_numpy()
+                for c in cats[1:]:
+                    design.append((vals_arr == c).astype(np.float64))
+
+        X = np.column_stack(design)
+        p = X.shape[1]
+        xtx = X.T @ X
+        xtx.flat[::p + 1] += 1e-8
+        beta = np.linalg.solve(xtx, X.T @ y_w)
+        out[i, valid] = y_w - X @ beta
+
+    return pd.DataFrame(out, index=idx, columns=cols)
+
+
 def _gauss_rank_scores(panel: pd.DataFrame) -> pd.DataFrame:
     """截面正态得分（van der Waerden）：u = (rank - 0.5)/n → Φ⁻¹(u)。
 
@@ -186,6 +273,8 @@ def build_labels(
     bench_close_panel: pd.DataFrame | pd.Series | None = None,
     window: str = "cc",
     open_panel: pd.DataFrame | None = None,
+    neutralize_styles: Mapping[str, pd.DataFrame] | None = None,
+    neutralize_industry: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, int]:
     """构建模型训练标签 + 对应 embargo 长度。
 
@@ -263,6 +352,10 @@ def build_labels(
             fwd = exc_total / exc_vol.where(exc_vol > 0)
         else:  # calmar: 区间超额收益 / |超额 MaxDD|（mdd=0 即无回撤 → NaN）
             fwd = exc_total / exc_mdd.abs().where(exc_mdd.abs() > 0)
+
+    if neutralize_styles or neutralize_industry is not None:
+        fwd = residualize_returns(fwd, neutralize_styles or {},
+                                  industry_panel=neutralize_industry)
 
     if mode == "rank":
         labels = fwd.rank(axis=1, pct=True) - 0.5
