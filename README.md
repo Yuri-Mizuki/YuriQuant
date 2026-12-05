@@ -74,8 +74,8 @@ evaluation/    评估口径层 —— 唯一评估真源 caliber、定版信号�
 research/      研究底座层 —— 因子库 facade + factor_lib/（schema/stats/dup/analytics/formula_extract）、
                全A底座 alla_common、ETF 规格与引擎、Barra 归因、过热降仓 topping_overlay
 monitoring/    监控层 —— 生产实盘 IC/风格暴露（production_ic）、因子库 IC 漂移体检（metrics/alerts/runner）
-scripts/       入口层 —— 83 个可执行 CLI（ingest / builders / pipelines / factors / live / portfolio /
-               reporting / common / data_tools / textmining / evaluation / timing）
+scripts/       入口层 —— 86 个脚本模块（CLI + 共享件；ingest / builders / pipelines / factors / live /
+               portfolio / reporting / common / data_tools / textmining / timing）
 web/           前端控制台 —— React 19 + Vite 6 + ECharts 5 静态应用（只读 reports/site/data/*.json）
 tests/         测试层 —— 90 个单测文件（1,597 用例），按 9 个域分目录（guards/ 集中仓库纪律守卫）
 reports/       本地产物与证据库（不进 git，已分区整理；历史收口实验归档于 reports/archive/）

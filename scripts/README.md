@@ -1,6 +1,6 @@
 # scripts 入口索引
 
-> 自动生成（83 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
+> 自动生成（86 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
 
 约定：`python -m scripts.<目录>.<文件名>` 运行；`scripts/archive/` 已于 2026-11-18 整体下线（活代码已上移，其余删除）；实验结论查 `reports/README.md` §一「结论速查」，产物落盘规则见其 §1.6。
 
@@ -70,6 +70,7 @@
 | `factors/library_dedup_apply.py` | 库内去重的**执行层**：把决策表的 ``safe_drop`` 从 registry 退登记。 |
 | `factors/library_dedup_plan.py` | 因子库去重决策表：把「相关 → 质量 → 生产依赖」三条判据并成一张可拍板的清单。 |
 | `factors/mine_factors.py` | 因子挖掘 CLI（候选枚举） |
+| `factors/mining_io.py` | 因子挖掘脚本的共享 IO：面板装载 / 因子库集成 / 结果落盘 / 实验登记。 |
 | `factors/panel_leak_audit.py` | 全库面板前视体检（只读）：把「哪几块面板还在用未来数据」从猜测变成清单。 |
 | `factors/prune_registry_backups.py` | registry 备份轮转：只保留「有用的快照」，其余走回收站。 |
 | `factors/run_factor_pipeline.py` | 因子流水线编排：实现 → 评估 → 看板数据 → 看板页面（2026-11-19）。 |
@@ -79,6 +80,7 @@
 | 脚本 | 说明 |
 |---|---|
 | `ingest/fetch_minute_all.py` | 全 A 分钟数据拉取（5 分钟 / 1 分钟） |
+| `ingest/fetch_status_batched.py` | 历史涨跌停/停牌/ST 状态表：独立进程拉取（按月分块、断点续拉） |
 | `ingest/update_data.py` | 每日数据更新脚本 |
 | `ingest/update_etf.py` | ETF 数据更新脚本 |
 | `ingest/update_sdk_events.py` | 无生产者 SDK 批量事件表的每日增量（两融/龙虎榜/大宗/质押/预告/快报/限售解禁）。 |
@@ -90,6 +92,7 @@
 |---|---|
 | `live/etf_live.py` | ETF 多资产轮动 · 纸面账户（Top3，2026-11-28） |
 | `live/inc_pure_live.py` | `inc_pure` 实盘出单器：董监高主动增持 → T+1 开盘集合竞价买入，持 20 个交易日 |
+| `live/paper_run.py` | 纸面账户 = 「回测跑到最后一天」，不另写一套选股/整手/估值。 |
 | `live/show_holdings.py` | yqcore-focus-k8 持仓查询（只读，随时可跑） |
 | `live/solo_live.py` | yqcore-focus-k8 生产持仓生成器（2026-11-10 建立）。 |
 | `live/yqcore.py` | yqcore-focus-k8 生产入口：出榜 / 看持仓，两个独立子命令 |
