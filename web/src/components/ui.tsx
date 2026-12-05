@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { MetricItem } from "../utils/metrics";
 
 export function Kpi({ label, value, sub, cls = "" }: { label: string; value: ReactNode; sub?: ReactNode; cls?: string }) {
   return (
@@ -6,6 +7,22 @@ export function Kpi({ label, value, sub, cls = "" }: { label: string; value: Rea
       <div className="kpi-label">{label}</div>
       <div className={`kpi-val num ${cls}`}>{value}</div>
       {sub != null && <div className="kpi-sub num">{sub}</div>}
+    </div>
+  );
+}
+
+/** 统一指标条：固定槽位、固定顺序、统一格式；缺值显示 — 而不是删格。 */
+export function MetricStrip({ items, auto = false, cols }: { items: MetricItem[]; auto?: boolean; cols?: number }) {
+  if (!items.length) return null;
+  return (
+    <div className={`metric-strip ${auto ? "auto" : ""} ${cols ? `cols-${cols}` : ""}`}>
+      {items.map((m, i) => (
+        <div key={`${m.label}-${i}`} className="metric-cell">
+          <div className="metric-label">{m.label}</div>
+          <div className={`metric-value num ${m.tone || ""}`}>{m.value}</div>
+          {m.sub && <div className="metric-sub num">{m.sub}</div>}
+        </div>
+      ))}
     </div>
   );
 }
@@ -30,7 +47,7 @@ export function Seg<T extends string>({
   onChange,
 }: {
   items: { key: T; label: ReactNode }[];
-  value: T;
+  value: T | null;
   onChange: (k: T) => void;
 }) {
   return (

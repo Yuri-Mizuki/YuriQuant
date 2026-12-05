@@ -7,6 +7,7 @@ export interface StrategyCard {
   order: number;
   metrics?: {
     ann?: number | null;
+    excess_ann?: number | null;
     sharpe?: number | null;
     max_dd?: number | null;
     turnover?: number | null;
@@ -77,6 +78,8 @@ export interface StrategiesData {
   tiers: Record<string, TierReport>;
   nav: { dates: string[]; series: Record<string, (number | null)[]> };
   drawdown: { dates: string[]; series: Record<string, (number | null)[]> };
+  /** 全A等权基准净值（日频，首日归一）——所有策略共用同一基准。 */
+  bench?: { dates: string[]; values: (number | null)[] };
   etf: {
     meta: Record<string, unknown>;
     signals: Record<string, unknown>[];
@@ -112,6 +115,14 @@ export interface LiveAccount {
   holdings: Record<string, unknown>[];
   orders?: Record<string, unknown>[];
   candidates?: Record<string, unknown>[];
+  history?: {
+    date: string;
+    meta: Record<string, unknown>;
+    holdings: Record<string, unknown>[];
+    orders: Record<string, unknown>[];
+  }[];
+  trades?: { date: string; rows: Record<string, unknown>[] }[];
+  equity?: { dates: string[]; values: (number | null)[]; dd: (number | null)[] };
 }
 
 export interface LiveData {

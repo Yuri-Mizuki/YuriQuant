@@ -175,6 +175,25 @@ def _compute_etf_and_event_backtests() -> dict[str, Any]:
     return _clean(out)
 
 
+def _bench_eqw_nav() -> dict[str, Any]:
+    """全A等权基准净值（bench_eqw 日收益复利，首日归一）。
+
+    口径与 ``research.alla_common`` 的 ``bench_eqw`` 一致：全市场个股日收益截面均值
+    （NaN 自动跳过），因此对 yqcore / ETF / 事件三类策略都可用，不依赖归因产物。
+    """
+    path = REPORTS / "alla_rolling" / "_base" / "bench_eqw.parquet"
+    if not path.exists():
+        return {"dates": [], "values": []}
+    ret = pd.read_parquet(path)["ret"]
+    ret.index = pd.to_datetime(ret.index)
+    ret = ret.sort_index().fillna(0.0)
+    nav = (1.0 + ret).cumprod()
+    return {
+        "dates": [d.strftime("%Y-%m-%d") for d in nav.index],
+        "values": _clean(nav.tolist()),
+    }
+
+
 def build_strategies_payload(
     out_dir: Path = DEFAULT_OUT,
     recompute_live: bool = False,
@@ -244,6 +263,7 @@ def build_strategies_payload(
         "tiers": tiers_raw,
         "nav": nav_series,
         "drawdown": dd_series,
+        "bench": _bench_eqw_nav(),
         "etf": {
             "meta": etf_meta,
             "signals": etf_signals,
@@ -308,7 +328,9 @@ def build_overview_payload(
         elif entry.key == "inc_pure":
             im = strategies_payload["inc_pure"].get("metrics", {})
             item["metrics"] = {
-                "ann": im.get("ann_excess_net"),
+                # ann 统一为「策略年化收益」，净超额单独走 excess_ann，避免与 alpha/etf 卡片的 ann 语义打架
+                "ann": im.get("ann_ret"),
+                "excess_ann": im.get("ann_excess_net"),
                 "sharpe": im.get("sharpe"),
                 "max_dd": im.get("max_dd"),
                 "t_stat": im.get("t_stat"),
@@ -349,14 +371,110 @@ def build_overview_payload(
     })
 
 
+def _snapshot_history(live_dir: Path, limit: int = 60) -> list[dict[str, Any]]:
+    """扫描期次快照，供前端做历史期切换。
+
+    ``paper/paper_<tier>_<ds>.json``（回测重放，现行）优先，回落旧
+    ``meta_<ds>.json``（solo_live，已停用）——两处都按同一套
+    ``meta + holdings + orders`` 结构出，前端不用分叉。
+
+    **两套不混排**：旧 solo_live 快照是另一条执行链（零成本、mv/买入额口径），
+    混进同一张期次表会让同一账户相邻两期持仓对不上（2026-12-06 实际读到
+    11-02→11-03 的 7 只、12-01→12-02 的 6 只与 paper 口径的 12-04 并存）。
+    """
+    paper_dir = live_dir / "paper"
+    paper = sorted(paper_dir.glob("paper_*.json"))
+    found: list[tuple[str, Path, Path]] = []
+    if paper:
+        for pf in paper:
+            found.append((pf.stem.rsplit("_", 1)[-1], pf, paper_dir))
+    else:
+        for mf in live_dir.glob("meta_*.json"):
+            found.append((mf.stem.replace("meta_", ""), mf, live_dir))
+    found.sort(key=lambda x: x[0])
+    snaps: list[dict[str, Any]] = []
+    for ds, meta_file, d in found[-limit:]:
+        snaps.append({
+            "date": ds,
+            "meta": _read_json(meta_file) or {},
+            "holdings": _read_csv_records(d / f"holdings_{ds}.csv"),
+            "orders": _read_csv_records(d / f"orders_{ds}.csv"),
+        })
+    return snaps
+
+
+def _event_trade_history(orders_dir: Path, limit: int = 120) -> list[dict[str, Any]]:
+    """汇总事件账户逐日 buy_/sell_ 流水，按交易日倒序。"""
+    if not orders_dir.exists():
+        return []
+    dates = sorted({p.stem.split("_", 1)[1] for p in orders_dir.glob("*.csv") if "_" in p.name})[-limit:]
+    out: list[dict[str, Any]] = []
+    for ds in reversed(dates):
+        rows: list[dict[str, Any]] = []
+        for side in ("buy", "sell"):
+            p = orders_dir / f"{side}_{ds}.csv"
+            if not p.exists():
+                continue
+            for r in _read_csv_records(p):
+                r["side"] = side
+                rows.append(r)
+        if rows:
+            out.append({"date": ds, "rows": rows})
+    return out
+
+
 def build_live_payload() -> dict[str, Any]:
     """纸面模拟持仓账户（yqcore K8 / ETF / inc_pure）。"""
     accounts: list[dict[str, Any]] = []
 
-    # 1. yqcore-focus-k8
+    # 1. yqcore-focus-k8：优先读 paper_run 的「回测重放」产物（与站内回测同口径）
     live_dir = REPORTS / "yqcore" / "live"
+    paper_dir = live_dir / "paper"
+    pmeta_file = _latest_file(paper_dir, "paper_*.json")
+    if pmeta_file is not None:
+        pm = _read_json(pmeta_file) or {}
+        ds = str(pm.get("asof", "")).replace("-", "")
+        eq_rows = [
+            r for r in _read_csv_records(paper_dir / f"equity_{pm.get('tier', 'yqcore-focus-k8')}.csv")
+            if str(r.get("date", "")) >= str(pm.get("since", ""))
+        ]
+        accounts.append({
+            "key": "yqcore-focus-k8",
+            "label": "股票多因子 · K8 纸面账户",
+            "kind": "alpha",
+            "meta": {
+                "signal_date": pm.get("signal_date"),
+                "exec_date": pm.get("exec_date"),
+                "mark_date": pm.get("mark_date"),
+                "capital": pm.get("capital"),
+                "n_holdings": pm.get("n_holdings"),
+                "cash_ratio": pm.get("cash_ratio"),
+                "portfolio_ret": pm.get("portfolio_ret"),
+                "overlay": pm.get("overlay"),
+                "overlay_weight": pm.get("overlay_weight"),
+                "signal_panel_date": pm.get("signal_panel_date"),
+                "price_last_date": pm.get("price_last_date"),
+                "signal_lag_days": pm.get("signal_lag_days"),
+                "signal_missing_n": pm.get("signal_missing_n"),
+                "signal_missing_dates": pm.get("signal_missing_dates"),
+                "since": pm.get("since"),
+                "ann": pm.get("ann"),
+                "vol": pm.get("vol"),
+                "sharpe": pm.get("sharpe"),
+                "max_dd": pm.get("max_dd"),
+                "source": pm.get("source"),
+            },
+            "holdings": _read_csv_records(paper_dir / f"holdings_{ds}.csv"),
+            "orders": _read_csv_records(paper_dir / f"orders_{ds}.csv"),
+            "equity": {
+                "dates": [r["date"] for r in eq_rows],
+                "values": [r["nav"] for r in eq_rows],
+                "dd": [r["dd"] for r in eq_rows],
+            },
+            "history": _snapshot_history(live_dir),
+        })
     meta_file = _latest_file(live_dir, "meta_*.json")
-    if meta_file is not None:
+    if pmeta_file is None and meta_file is not None:
         ds = meta_file.stem.replace("meta_", "")
         meta = _read_json(meta_file) or {}
         holdings = _read_csv_records(live_dir / f"holdings_{ds}.csv")
@@ -368,6 +486,7 @@ def build_live_payload() -> dict[str, Any]:
             "meta": meta,
             "holdings": holdings,
             "orders": orders,
+            "history": _snapshot_history(live_dir),
         })
 
     # 2. ETF monthly
@@ -396,6 +515,7 @@ def build_live_payload() -> dict[str, Any]:
                 "n_positions": len(inc_state.get("positions", [])),
             },
             "holdings": inc_state.get("positions", []),
+            "trades": _event_trade_history(REPORTS / "inc_pure_live" / "orders"),
         })
 
     return _clean({"accounts": accounts})

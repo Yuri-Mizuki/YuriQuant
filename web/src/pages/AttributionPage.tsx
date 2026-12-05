@@ -1,22 +1,17 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { EChartsOption } from "echarts";
 import { EChart } from "../components/EChart";
 import type { AttributionData } from "../types";
 import { fmtNum, fmtSignedPct, signClass } from "../utils/format";
 import { UP, DOWN, ACCENT, MUTED } from "../utils/colors";
-import { Kpi, Panel, PageHead, Seg } from "../components/ui";
+import { MetricStrip, Panel } from "../components/ui";
+import type { MetricItem } from "../utils/metrics";
 
 interface Props {
   data: AttributionData | null;
   dark: boolean;
+  tier: string;
 }
-
-const TIERS = ["yqcore-focus-k8", "yqcore-focus-k15", "yqcore-breadth"];
-const TIER_LABEL: Record<string, string> = {
-  "yqcore-focus-k8": "K8",
-  "yqcore-focus-k15": "K15",
-  "yqcore-breadth": "Breadth",
-};
 
 export const STYLE_LABEL: Record<string, string> = {
   lncap: "规模",
@@ -42,8 +37,7 @@ const MODEL_LABEL: Record<string, string> = {
 
 const pct = (v: number | null | undefined) => (v == null ? null : Number((v * 100).toFixed(2)));
 
-export function AttributionPage({ data, dark }: Props) {
-  const [tier, setTier] = useState(TIERS[0]);
+export function AttributionPage({ data, dark, tier }: Props) {
 
   const style = data?.style[tier];
   const exposure = data?.exposure[tier];
@@ -184,21 +178,30 @@ export function AttributionPage({ data, dark }: Props) {
     };
   }, [excess]);
 
+  const tone = (v: unknown) => signClass(v) as MetricItem["tone"];
+  const attrItems: MetricItem[] = [
+    {
+      label: "α · 全A等权",
+      value: fmtSignedPct(abEqw?.alpha_annual, 1),
+      tone: tone(abEqw?.alpha_annual),
+      sub: `t ${fmtNum(abEqw?.alpha_t_nw, 2)}`,
+    },
+    {
+      label: "α · 控 5 风格",
+      value: fmtSignedPct(style?.models[1]?.alpha_ann, 1),
+      tone: tone(style?.models[1]?.alpha_ann),
+      sub: `t ${fmtNum(style?.models[1]?.t_alpha, 2)}`,
+    },
+    { label: "β", value: fmtNum(abEqw?.beta, 2), sub: `R² ${fmtNum(abEqw?.r2, 2)}` },
+    { label: "累计选股效应", value: fmtSignedPct(bs?.selection, 1), tone: tone(bs?.selection) },
+    { label: "累计配置效应", value: fmtSignedPct(bs?.allocation, 1), tone: tone(bs?.allocation) },
+  ];
+
   if (!data) return <div className="empty">加载中…</div>;
 
   return (
     <div>
-      <PageHead title="归因分析">
-        <Seg items={TIERS.map((t) => ({ key: t, label: TIER_LABEL[t] }))} value={tier} onChange={setTier} />
-      </PageHead>
-
-      <div className="grid-kpi">
-        <Kpi label="α · 全A等权" value={fmtSignedPct(abEqw?.alpha_annual)} cls={signClass(abEqw?.alpha_annual)} sub={`t ${fmtNum(abEqw?.alpha_t_nw, 2)}`} />
-        <Kpi label="β" value={fmtNum(abEqw?.beta, 2)} sub={`R² ${fmtNum(abEqw?.r2, 2)}`} />
-        <Kpi label="α · 控 5 风格" value={fmtSignedPct(style?.models[1]?.alpha_ann)} cls={signClass(style?.models[1]?.alpha_ann)} sub={`t ${fmtNum(style?.models[1]?.t_alpha, 2)}`} />
-        <Kpi label="累计选股效应" value={fmtSignedPct(bs?.selection, 1)} cls={signClass(bs?.selection)} />
-        <Kpi label="累计配置效应" value={fmtSignedPct(bs?.allocation, 1)} cls={signClass(bs?.allocation)} />
-      </div>
+      <MetricStrip items={attrItems} auto />
 
       <h2 className="section">风格归因</h2>
       <div className="grid-3">

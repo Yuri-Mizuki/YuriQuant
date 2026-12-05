@@ -1,16 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  Activity,
-  BarChart3,
-  Briefcase,
-  Gauge,
-  Layers,
-  ListChecks,
-  Moon,
-  PieChart,
-  ShieldCheck,
-  Sun,
-} from "lucide-react";
+import { BarChart3, Gauge, Layers, ListChecks, Moon, ShieldCheck, Sun } from "lucide-react";
 import type {
   AttributionData,
   FactorsSummaryData,
@@ -21,42 +10,26 @@ import type {
   StrategiesData,
   TimingData,
 } from "./types";
-import { OverviewPage } from "./pages/OverviewPage";
-import { StrategyDetailPage } from "./pages/StrategyDetailPage";
-import { LivePage } from "./pages/LivePage";
+import { StrategyListPage } from "./pages/StrategyListPage";
+import { BacktestPage } from "./pages/BacktestPage";
+import { SimTradingPage } from "./pages/SimTradingPage";
 import { PicksPage } from "./pages/PicksPage";
 import { FactorsPage } from "./pages/FactorsPage";
 import { OpsPage } from "./pages/OpsPage";
-import { AttributionPage } from "./pages/AttributionPage";
 import { TimingPage } from "./pages/TimingPage";
+import type { StrategyMode } from "./components/StrategyHeader";
 
-type Tab = "overview" | "detail" | "attribution" | "timing" | "live" | "picks" | "factors" | "ops";
+type Tab = "list" | "backtest" | "sim" | "picks" | "factors" | "position" | "ops";
 
-const NAV: { group: string; items: { key: Tab; label: string; icon: typeof BarChart3 }[] }[] = [
-  {
-    group: "策略",
-    items: [
-      { key: "overview", label: "总览", icon: BarChart3 },
-      { key: "detail", label: "回测", icon: Activity },
-      { key: "attribution", label: "归因", icon: PieChart },
-      { key: "timing", label: "估值仓位", icon: Gauge },
-    ],
-  },
-  {
-    group: "交易",
-    items: [
-      { key: "live", label: "持仓", icon: Briefcase },
-      { key: "picks", label: "出榜", icon: ListChecks },
-    ],
-  },
-  {
-    group: "研究",
-    items: [
-      { key: "factors", label: "因子", icon: Layers },
-      { key: "ops", label: "监控", icon: ShieldCheck },
-    ],
-  },
+const NAV: { key: Tab; label: string; icon: typeof BarChart3 }[] = [
+  { key: "list", label: "策略", icon: BarChart3 },
+  { key: "picks", label: "出榜", icon: ListChecks },
+  { key: "factors", label: "因子", icon: Layers },
+  { key: "position", label: "仓位", icon: Gauge },
+  { key: "ops", label: "运维", icon: ShieldCheck },
 ];
+
+const STRATEGY_TABS: Tab[] = ["list", "backtest", "sim"];
 
 function useLazy<T>(url: string, active: boolean, onErr: (e: string) => void) {
   const [data, setData] = useState<T | null>(null);
@@ -72,7 +45,7 @@ function useLazy<T>(url: string, active: boolean, onErr: (e: string) => void) {
 }
 
 export function App() {
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>("list");
   const [selectedStrategy, setSelectedStrategy] = useState("yqcore-focus-k8");
   const [dark, setDark] = useState(() => localStorage.getItem("yq-theme") === "dark");
 
@@ -84,8 +57,8 @@ export function App() {
 
   const factors = useLazy<FactorsSummaryData>("/data/factors_summary.json", tab === "factors", setErr);
   const monitoring = useLazy<MonitoringData>("/data/monitoring.json", tab === "ops", setErr);
-  const attribution = useLazy<AttributionData>("/data/attribution.json", tab === "attribution", setErr);
-  const timing = useLazy<TimingData>("/data/timing.json", tab === "timing", setErr);
+  const attribution = useLazy<AttributionData>("/data/attribution.json", tab === "backtest", setErr);
+  const timing = useLazy<TimingData>("/data/timing.json", tab === "position", setErr);
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -105,10 +78,18 @@ export function App() {
       .catch((e) => setErr(String(e)));
   }, []);
 
-  const openStrategy = (key: string) => {
+  const openStrategy = (key: string, target: StrategyMode = "backtest") => {
     setSelectedStrategy(key);
-    setTab("detail");
+    setTab(target === "sim" ? "sim" : "backtest");
   };
+
+  const switchMode = (m: StrategyMode) => {
+    setTab(m === "sim" ? "sim" : "backtest");
+  };
+
+  const account = live?.accounts.find((a) => a.key === selectedStrategy);
+  const baseReady = !!overview && !!strategies && !!live;
+  const needsBase = STRATEGY_TABS.includes(tab);
 
   return (
     <div className="shell">
@@ -119,15 +100,14 @@ export function App() {
         </div>
 
         <nav className="nav">
-          {NAV.map((g) => (
-            <div key={g.group} className="nav-group">
-              <div className="nav-group-label">{g.group}</div>
-              {g.items.map(({ key, label, icon: Icon }) => (
-                <button key={key} className={`nav-btn ${tab === key ? "active" : ""}`} onClick={() => setTab(key)}>
-                  <Icon size={16} strokeWidth={1.8} /> {label}
-                </button>
-              ))}
-            </div>
+          {NAV.map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              className={`nav-btn ${tab === key || (STRATEGY_TABS.includes(tab) && key === "list") ? "active" : ""}`}
+              onClick={() => setTab(key)}
+            >
+              <Icon size={16} strokeWidth={1.8} /> {label}
+            </button>
           ))}
         </nav>
 
@@ -141,28 +121,47 @@ export function App() {
 
       <main className="main">
         {err && <div className="banner">加载失败：{err}</div>}
-        {!overview || !strategies || !live || !picks ? (
+        {needsBase && !baseReady ? (
+          <div className="empty">加载中…</div>
+        ) : tab === "picks" && !picks ? (
           <div className="empty">加载中…</div>
         ) : (
           <>
-            {tab === "overview" && (
-              <OverviewPage overview={overview} strategies={strategies} dark={dark} onSelectStrategy={openStrategy} />
-            )}
-            {tab === "detail" && (
-              <StrategyDetailPage
-                selectedKey={selectedStrategy}
+            {tab === "list" && overview && strategies && live && (
+              <StrategyListPage
                 overview={overview}
                 strategies={strategies}
+                live={live}
                 dark={dark}
-                onSelectStrategy={setSelectedStrategy}
+                onOpen={openStrategy}
               />
             )}
-            {tab === "attribution" && <AttributionPage data={attribution} dark={dark} />}
-            {tab === "timing" && <TimingPage data={timing} dark={dark} />}
-            {tab === "live" && <LivePage live={live} />}
-            {tab === "picks" && <PicksPage picks={picks} dark={dark} />}
+            {tab === "backtest" && overview && strategies && live && (
+              <BacktestPage
+                strategyKey={selectedStrategy}
+                overview={overview}
+                strategies={strategies}
+                attribution={attribution}
+                dark={dark}
+                hasAccount={!!account}
+                onMode={switchMode}
+                onBack={() => setTab("list")}
+              />
+            )}
+            {tab === "sim" && overview && live && account && (
+              <SimTradingPage
+                key={`${selectedStrategy}-sim`}
+                strategyKey={selectedStrategy}
+                account={account}
+                overview={overview}
+                onMode={switchMode}
+                onBack={() => setTab("list")}
+              />
+            )}
+            {tab === "picks" && picks && <PicksPage picks={picks} dark={dark} />}
             {tab === "factors" && <FactorsPage data={factors} dark={dark} />}
-            {tab === "ops" && <OpsPage overview={overview} monitoring={monitoring} dark={dark} />}
+            {tab === "position" && <TimingPage data={timing} dark={dark} />}
+            {tab === "ops" && overview && <OpsPage overview={overview} monitoring={monitoring} dark={dark} />}
           </>
         )}
       </main>

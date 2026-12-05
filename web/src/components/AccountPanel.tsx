@@ -1,0 +1,180 @@
+import { MetricStrip, Panel } from "./ui";
+import type { LiveAccount } from "../types";
+import type { MetricItem } from "../utils/metrics";
+import { fmtMoney, fmtPct, fmtSignedPct, signClass } from "../utils/format";
+
+const dateOf = (v: unknown) => (v ? String(v) : "—");
+
+/** 账户状态行：调仓/重估等状态属于「账户信息」，不占指标槽位。 */
+export function accountMetaLine(acc: LiveAccount): string {
+  const base =
+    acc.kind === "alpha"
+      ? `调仓 ${dateOf(acc.meta.exec_date)} · 重估 ${dateOf(acc.meta.mark_date)}`
+      : acc.kind === "etf"
+        ? `信号 ${dateOf(acc.meta.signal_date)} · 调仓 ${dateOf(acc.meta.asof_rebalance)}`
+        : `更新 ${dateOf(acc.meta.asof)}`;
+  // 信号面板缺日必须显式说出来：调仓执行日由「信号面板」决定，不是由行情决定。
+  // 缺一个交易日就足以把月频调仓顺延到下一根有榜的日子（2026-12-06 事故）。
+  const missN = Number(acc.meta.signal_missing_n);
+  const missDs = (acc.meta.signal_missing_dates as string[] | undefined) ?? [];
+  if (Number.isFinite(missN) && missN > 0) {
+    const head = missDs.slice(0, 3).join("、");
+    const more = missDs.length > 3 ? ` 等 ${missN} 天` : "";
+    return `${base} · ⚠️ 信号面板缺 ${missN} 个交易日（${head}${more}），调仓被顺延`;
+  }
+  const lag = Number(acc.meta.signal_lag_days);
+  return Number.isFinite(lag) && lag > 3
+    ? `${base} · ⚠️ 信号止于 ${dateOf(acc.meta.signal_panel_date)}（滞后 ${lag} 天）`
+    : base;
+}
+
+/** 账户指标：与回测指标区分——这里是账户状态，不是绩效口径。 */
+export function accountMetricItems(acc: LiveAccount): MetricItem[] {
+  const nHold = Number(acc.meta.n_holdings ?? acc.holdings.length);
+  if (acc.kind === "alpha") {
+    return [
+      {
+        label: "账户收益",
+        value: fmtSignedPct(acc.meta.portfolio_ret),
+        tone: signClass(acc.meta.portfolio_ret) as MetricItem["tone"],
+        sub: acc.meta.since ? `自 ${String(acc.meta.since)}` : undefined,
+      },
+      { label: "持仓", value: `${nHold} 只` },
+      { label: "本金", value: fmtMoney(acc.meta.capital) },
+      { label: "现金占比", value: fmtPct(acc.meta.cash_ratio, 1) },
+    ];
+  }
+  if (acc.kind === "etf") {
+    return [
+      { label: "持仓", value: `${nHold} 只` },
+      { label: "ETF 池", value: `${String(acc.meta.pool_size || 50)} 只` },
+      { label: "本金", value: fmtMoney(acc.meta.capital) },
+    ];
+  }
+  return [
+    { label: "总本金", value: fmtMoney(acc.meta.capital) },
+    { label: "现金", value: fmtMoney(acc.meta.cash) },
+    { label: "在途持仓", value: `${nHold} 只` },
+  ];
+}
+
+export function AccountMetrics({ account }: { account: LiveAccount }) {
+  return <MetricStrip items={accountMetricItems(account)} auto />;
+}
+
+export function HoldingsTable({ account }: { account: LiveAccount }) {
+  const acc = account;
+
+  if (acc.kind === "alpha") {
+    return (
+      <div className="table-wrap">
+        <table className="dt">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>代码</th>
+              <th>名称</th>
+              <th>行业</th>
+              <th className="right">股数</th>
+              <th className="right">成交价</th>
+              <th className="right">最新价</th>
+              <th className="right">市值</th>
+              <th className="right">权重</th>
+              <th className="right">收益</th>
+              <th className="right">盈亏</th>
+            </tr>
+          </thead>
+          <tbody>
+            {acc.holdings.map((h, i) => (
+              <tr key={i}>
+                <td className="num muted">{String(h.rank ?? i + 1)}</td>
+                <td className="num">{String(h.code ?? "")}</td>
+                <td style={{ fontWeight: 600 }}>{String(h.name ?? "")}</td>
+                <td className="muted">{String(h.industry ?? "")}</td>
+                <td className="right num">{String(h.shares ?? "")}</td>
+                <td className="right num">{typeof h.open_exec === "number" ? h.open_exec.toFixed(2) : "—"}</td>
+                <td className="right num">{typeof h.last_close === "number" ? h.last_close.toFixed(2) : "—"}</td>
+                <td className="right num">{fmtMoney(h.mv)}</td>
+                <td className="right num">{fmtPct(h.weight_actual, 1)}</td>
+                <td className={`right num ${signClass(h.ret_since_exec)}`} style={{ fontWeight: 600 }}>
+                  {fmtSignedPct(h.ret_since_exec)}
+                </td>
+                <td className={`right num ${signClass(h.pnl)}`}>{fmtMoney(h.pnl)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
+  if (acc.kind === "etf") {
+    return (
+      <div className="table-wrap">
+        <table className="dt">
+          <thead>
+            <tr>
+              <th>代码</th>
+              <th>名称</th>
+              <th>类别</th>
+              <th className="right">权重</th>
+              <th className="right">金额(万)</th>
+              <th className="right">日均额(亿)</th>
+              <th className="right">拥挤度</th>
+              <th className="right">折溢价</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            {acc.holdings.map((h, i) => (
+              <tr key={i}>
+                <td className="num">{String(h.code ?? "")}</td>
+                <td style={{ fontWeight: 600 }}>{String(h.name ?? "")}</td>
+                <td className="muted">{String(h.category ?? "")}</td>
+                <td className="right num" style={{ fontWeight: 600 }}>{String(h.weight ?? "")}</td>
+                <td className="right num">{String(h.amount_wan ?? "")}</td>
+                <td className="right num">{String(h.amt60_yi ?? "")}</td>
+                <td className="right num">{String(h.crowd_pct ?? "")}</td>
+                <td className="right num">{String(h.prem20 ?? "")}</td>
+                <td><span className="badge active">{String(h.flag ?? "OK")}</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
+  return (
+    <div className="table-wrap">
+      <table className="dt">
+        <thead>
+          <tr>
+            <th>代码</th>
+            <th>名称</th>
+            <th>买入日</th>
+            <th>卖出日</th>
+            <th className="right">股数</th>
+            <th className="right">参考价</th>
+            <th className="right">增持强度</th>
+          </tr>
+        </thead>
+        <tbody>
+          {acc.holdings.map((h, i) => (
+            <tr key={i}>
+              <td className="num">{String(h.code ?? "")}</td>
+              <td style={{ fontWeight: 600 }}>{String(h.name ?? "")}</td>
+              <td className="num">{String(h.buy_date ?? "")}</td>
+              <td className="num">{String(h.sell_date ?? "")}</td>
+              <td className="right num">{String(h.shares ?? "")}</td>
+              <td className="right num">{typeof h.price === "number" ? h.price.toFixed(2) : "—"}</td>
+              <td className="right num up">{typeof h.strength === "number" ? h.strength.toFixed(2) : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** 兼容旧用法：账户状态 + 指标 + 持仓表。 */

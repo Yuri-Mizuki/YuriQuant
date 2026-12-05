@@ -69,9 +69,12 @@ export function TimingPage({ data, dark }: Props) {
 
   return (
     <div>
-      <PageHead title="估值定仓位">
+      <PageHead title="市场仓位">
         <span className="meta num">{data.as_of}</span>
       </PageHead>
+      <div className="meta" style={{ marginBottom: 14 }}>
+        估值 + 趋势 + 波动三因子给出的参考仓位，与选股策略解耦；月频执行为主口径。
+      </div>
 
       <div className="hero">
         <div>
@@ -125,10 +128,10 @@ export function TimingPage({ data, dark }: Props) {
             <thead>
               <tr>
                 <th />
-                <th className="right">年化</th>
-                <th className="right">波动</th>
+                <th className="right">年化收益</th>
+                <th className="right">年化波动</th>
                 <th className="right">Sharpe</th>
-                <th className="right">回撤</th>
+                <th className="right">最大回撤</th>
                 <th className="right">Calmar</th>
               </tr>
             </thead>
