@@ -288,9 +288,9 @@ def test_neutralize_size_only_matches_with_intercept_version():
     当日用一条 characterization 测试钉住了这个差异）。现在补 ``_intercept`` 列，
     两个入口口径一致。
 
-    影响面实测很小：真实 HS300 上"样本不足以容纳行业哑变量"的降级天数 = 0
-    （``scripts/oneoff/probe_size_only_exposure.py``），所以只有"行业面板完全
-    未传"的调用方（如 GP 特征预处理在行业加载失败时）才会走到这里。
+    影响面实测很小：真实 HS300 上"样本不足以容纳行业哑变量"的降级天数 = 0，
+    所以只有"行业面板完全未传"的调用方（如 GP 特征预处理在行业加载失败时）
+    才会走到这里。
     """
     panel, mc = _mc_case(n_days=1, n_codes=30)
     size_only = neutralize(panel, market_cap_panel=mc)

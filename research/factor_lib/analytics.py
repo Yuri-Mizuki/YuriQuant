@@ -10,7 +10,7 @@ import pandas as pd
 
 from backtest.engine import BacktestResult
 from backtest.metrics import PERIODS_PER_YEAR, calc_all_metrics
-from research.factor_analysis import calc_ic_series, calc_ir
+from stats.ic import calc_ir
 from research.factor_lib.schema import CANONICAL_CONFIGS, IC_HORIZONS, coerce_date, family_key
 from research.factor_lib.stats import window_stats
 

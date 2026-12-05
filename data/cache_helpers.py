@@ -433,6 +433,9 @@ def build_panel(
             raise RuntimeError("资产负债表 TOT_SHARE 缺失，无法构建市值面板")
         tot_share = build_pit_panel(balance, cal, "TOT_SHARE").reindex(
             index=close.index, columns=close.columns)
+        # 股本 ≤ 0 是缺数占位（不是"零市值公司"），必须落 NaN：否则 0 会被下游
+        # 当成有效市值参与排序/中性化，把该股推到市值最小端。
+        tot_share = tot_share.where(tot_share > 0)
         raw_m = close_raw.where(mask)
         panel["close_m"] = close_m
         # 市值 = PIT 总股本 × **未复权** close（生产/回测同口径；2026-10-19 修复）

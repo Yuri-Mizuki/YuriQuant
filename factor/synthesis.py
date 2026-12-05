@@ -36,7 +36,7 @@ LambdaRank + 时序 CV）拟合的是**有监督模型**，属模型层能力，
 :mod:`model.stacking`；本模块只保留不拟合模型的确定性因子组合。依赖方向固定为
 model → factor（``model.stacking`` 反向复用本模块的 ``CompositeInput`` /
 ``long_matrix`` 与 ``factor.cv.forward_folds``），``factor/`` 不得依赖 model
-（``tests/test_layering.py`` 锁死）。
+（``tests/guards/test_structure.py`` 锁死）。
 """
 from __future__ import annotations
 
@@ -458,7 +458,7 @@ def synthesize_ic_ir_max(
     2. ``w ≥ 0`` 用"**截断负权重后重归一**"近似，**不是带约束 QP 的精确解**。
        截断会破坏 ``Σ⁻¹`` 的最优性（截断后目标值 ≤ 原解）—— 这是刻意的工程取舍：
        因子数通常为个位数，重归一后的解与 QP 解在同一量级，且免去 cvxpy 依赖。
-       需要精确解时用 :func:`optimize.solver.solve_portfolio` 的带约束 QP。
+       需要精确解时用 :func:`sideline.optimizer.solver.solve_portfolio` 的带约束 QP。
     3. 研报的 T 扫描（T ∈ {3,6,9,12,24,36} 个月）由调用方切 ``train_dates`` 实现。
     """
     if not components:

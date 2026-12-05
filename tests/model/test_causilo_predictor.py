@@ -58,7 +58,7 @@ def test_fit_predict_recovers_signal():
     m.fit(feats, y)
     pred = m.predict(feats)
     assert pred.shape == (len(dates), len(cols))
-    from research.factor_analysis import calc_ic_series
+    from stats.ic import calc_ic_series
     ic = calc_ic_series(pred, y).dropna()
     assert float(ic.mean()) > 0.3
     assert m.n_samples_ <= 300

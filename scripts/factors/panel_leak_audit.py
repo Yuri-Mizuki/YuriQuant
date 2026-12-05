@@ -79,7 +79,7 @@ COV_MIN = 0.05        # 近一年覆盖率低于此：面板根本没跟上，�
 #:
 #: 判定依据是代码路径而不是面板症状：这些因子直接读 ``_off_*`` 列，而该列在修复前
 #: 是 ``v(p) − v(p+1y)``。逐条锚点见括号（文件:行，行号会漂，锚的是因子名与该文件
-#: 里有 ``year_offset(`` 这一事实——`tests/test_panel_leak_audit.py` 会守住）。
+#: 里有 ``year_offset(`` 这一事实——`tests/factor_library/test_panel_leak_audit.py` 会守住）。
 TAINTED_BY_YEAR_OFFSET: dict[str, str] = {
     # build_alla_constructed_factors.py:119,122,175,176
     "np_accel_sq": "build_alla_constructed_factors",

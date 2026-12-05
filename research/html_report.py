@@ -167,9 +167,9 @@ code{font-family:Consolas,monospace;font-size:12px;color:#555}
 _CSS = BASE_CSS
 
 # ===========================================================================
-# 站点级顶栏（策略首页 / 因子看板 / 股票线回测 / 模拟交易 / 本期出榜）
-# 三份前端生成器（strategy_home / factor_board / yqcore_dashboard）共用，
-# 页面只传 ``active`` 与相对 ``reports/`` 的前缀 ``root``，不再各写一份 _topbar。
+# 站点级顶栏（因子看板 / 股票线回测等内联报告页）
+# 各报告页共用，页面只传 ``active`` 与相对 ``reports/`` 的前缀 ``root``，
+# 不再各写一份 _topbar。
 # ===========================================================================
 CHROME_CSS = """
 .topbar{background:var(--navy,#16304f);color:#fff;height:50px;display:flex;align-items:center;
@@ -351,8 +351,7 @@ def page(
 ) -> str:
     """自包含 HTML 页面外壳（统一 doctype/head/标题/样式/脚本块）。
 
-    **这是全仓唯一的 HTML 外壳实现**——任何报告模块都不应自己拼 ``<!DOCTYPE``
-    （守卫见 ``tests/test_report_shell.py``）。
+    **这是全仓唯一的 HTML 外壳实现**——任何报告模块都不应自己拼 ``<!DOCTYPE``。
 
     样式两种用法（2026-09-11 补 ``extra_css``）：
 

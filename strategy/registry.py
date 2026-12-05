@@ -1,7 +1,7 @@
 """定版策略族注册表（装配层）—— `yqcore`（YQ 核心）。
 
 与 ``strategy/catalog.py`` 的分工：本表管**装配**（信号 key + 策略类 + 参数组装成
-可执行策略），catalog 管**展示**（产品名/入口命令/报告目录，供 strategy_home 首页）；
+可执行策略），catalog 管**展示**（产品名/入口命令/报告目录，供前端控制台首页）；
 两边的档位 key（``yqcore-breadth/-k15/-k8``）靠字符串约定保持一致，改动时同步。
 
 为什么需要这个文件
@@ -171,7 +171,11 @@ _FACTORIES = {
 }
 
 #: ``yqcore`` 三档产品线统一评测常量（单一真源：yqcore_report / style_attribution 共用）
-YQCORE_END_ALIGN: int = 20261120
+#: 2026-12-05 滚至 2026-11-30：面板月度重建的覆盖末日（`panels_neu`/`_base` 均止此日），
+#: 也是 pred/信号面板的最新有效日；12-01 起的日频行情只进出榜链，尚未进入面板。
+#: ⚠️ 这是**单一来源**：`evaluation.caliber --check` 复算 yqcore 三档时直接取它作末日，
+#: 登记表不再手写 `check_end`（2026-12-05 收口，此前两处手写 20261120/20261130 已漂移）。
+YQCORE_END_ALIGN: int = 20261130
 YQCORE_NATIVE_CAPITAL: dict[str, float] = {
     "yqcore-focus-k8": 1.0e5,
     "yqcore-focus-k15": 5.0e5,

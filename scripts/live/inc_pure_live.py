@@ -106,8 +106,7 @@ def _extend_forward(cal: pd.DatetimeIndex, asof: pd.Timestamp,
                     need: int) -> tuple[pd.DatetimeIndex, bool]:
     """日历尾部不足时按「跳过周末」外推未来交易日。
 
-    交易所日历只覆盖到最近一个已交易日（数据源不提供未来日期，见
-    ``build_daily_email_body.next_trading_day``），而事件策略必须给出
+    交易所日历只覆盖到最近一个已交易日（数据源不提供未来日期），而事件策略必须给出
     「买入日 + 持有 ``HOLD`` 个交易日」的卖出日，天然需要未来日期。外推只决定
     卖出日的**标签**，成交价一律在当日运行时用真实行情计算；法定节假日会让标签
     偏早至多 1 个交易日，以交易所公告为准。

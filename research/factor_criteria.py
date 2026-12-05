@@ -8,8 +8,8 @@
 能给出两个答案，且无法横向比较。
 
 本模块把**判据**收口成一份纯函数实现。它**不做 IO**（不读面板、不读 registry），
-所有输入是已经对齐的 DataFrame —— 数据装载留给调用方（``scripts/evaluation/gate.py``、
-``scripts/evaluation/gate_core.py``）。
+所有输入是已经对齐的 DataFrame —— 数据装载留给调用方
+（``scripts/factors/build_fd_factors.py``、``scripts/factors/factor_board_data.py``）。
 
 ## 三段流水线（**不是一个入口**，见下）
 
@@ -186,7 +186,7 @@ def resid_rank(sig_rank: pd.DataFrame, main_rank: pd.DataFrame) -> pd.DataFrame:
     """逐日一元 OLS 残差（对主信号正交）。
 
     与 ``residual_ic_probe.resid_rank`` / ``text_factor_probe.residual_panel``
-    同一实现；``tests/test_factor_gate.py`` 锁死三者逐位一致。
+    同一实现。
 
     🚨 **只在秩空间做**：原始值 OLS 会给纯单调变换留下曲线残差（伪增量，
     ``dup_criteria`` 实测 ``VSUMN30`` vs ``VSUMD30`` 秩相关恒 −1 但 raw t=+25.4）。

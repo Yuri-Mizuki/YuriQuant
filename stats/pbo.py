@@ -1,7 +1,7 @@
 """策略级过拟合检验（华泰 AI19 重采样 / AI22 回测过拟合概率，2026-09-18 接入）。
 
-模型层的 CPCV（``scripts/evaluation/cpcv_eval.py``）检验的是**模型训练**的
-稳健性；本模块检验的是**策略/参数选择**层面的过拟合——"在 N 个候选配置里
+模型层的 CPCV 检验的是**模型训练**的稳健性；本模块检验的是**策略/参数选择**
+层面的过拟合——"在 N 个候选配置里
 挑样本内最优，样本外大概率不再最优"的概率：
 
 - :func:`cscv_pbo` —— **CSCV PBO**（Combinatorially Symmetric Cross-Validation,

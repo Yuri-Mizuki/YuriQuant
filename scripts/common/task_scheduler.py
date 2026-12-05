@@ -652,7 +652,10 @@ def _check_altdata_tables(latest_day: int | None) -> tuple[list[str], list[str],
 
 @_product_check("yqcore_live_holdings")
 def _check_yqcore_live(latest_day: int | None) -> tuple[list[str], list[str], str]:
-    """yqcore 纸面账户日更重估（``solo_live.py``）的水位判据：读 meta 的 ``mark_date``。
+    """yqcore 纸面账户的水位判据：读 ``paper_run`` 产物顶层的 ``mark_date``。
+
+    2026-12-05 起纸面账户 = 回测重放到最新日（``scripts/live/paper_run.py``），
+    水位看 ``live/paper/paper_<tier>_<ds>.json``；旧 ``live/meta_*.json`` 仅作回落。
 
     为什么不用 ``product_glob``：``holdings_/meta_<ds>`` 的文件名是**信号日**
     （持仓期内不变，月首换仓才开新期），按文件名日期判「覆盖最近交易日」天天必
@@ -666,12 +669,13 @@ def _check_yqcore_live(latest_day: int | None) -> tuple[list[str], list[str], st
     if latest_day is None:
         return problems, ["yqcore_live: 取不到最近交易日，跳过重估水位核对"], "未核对"
     d = ROOT / "reports" / "yqcore" / "live"
-    metas = sorted(d.glob("meta_*.json"))
-    if not metas:
-        problems.append("yqcore_live: reports/yqcore/live/ 里没有 meta_*.json"
-                        "（先跑 solo_live 开立一期账户）")
+    papers = sorted((d / "paper").glob("paper_*.json"))
+    metas = [] if papers else sorted(d.glob("meta_*.json"))
+    if not papers and not metas:
+        problems.append("yqcore_live: 既没有 live/paper/paper_*.json 也没有 live/meta_*.json"
+                        "（先跑 scripts.live.paper_run）")
         return problems, notes, "无产物"
-    latest = metas[-1]  # 文件名 meta_<YYYYMMDD>.json 定长，字典序 = 期数序
+    latest = papers[-1] if papers else metas[-1]  # 文件名 <tier>_<YYYYMMDD>.json，字典序 = 日期序
     try:
         mark = str(json.loads(latest.read_text(encoding="utf-8")).get("mark_date", ""))
     except (OSError, ValueError) as e:

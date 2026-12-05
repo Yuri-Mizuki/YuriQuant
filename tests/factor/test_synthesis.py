@@ -6,8 +6,7 @@
 **确定性**合成方式产出有限、形状正确的复合因子，并验证正交化确实消除了因子间
 相关性。
 
-模型层的 ML stacking（ridge / LightGBM / LambdaRank）测试见
-``tests/test_stacking.py``——2026-09-11 归属修复后两者分属不同层。
+模型层的 ML stacking（ridge / LightGBM / LambdaRank）在模型层测试内覆盖。
 """
 import numpy as np
 import pandas as pd

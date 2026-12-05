@@ -8,7 +8,8 @@
 
 - **事件定义与回测**在本模块，是唯一真源；
 - 实盘出单器从这里取 ``ACTIVE_REASONS`` / ``MIN_RATIO`` 等常量与代码归一化函数；
-- 前端详情页（``scripts/reporting/strategy_home.py``）直接调 :func:`run` 取曲线与持仓。
+- 前端详情页（``scripts/reporting/export_site_data.py`` 导出 → ``web/`` 控制台）
+  直接调 :func:`run` 取曲线与持仓。
 
 它**不是** ``Strategy`` 子类：``strategy.base.Strategy`` 的输入是「单日因子截面 →
 权重」，而事件驱动的输入是**事件表**，权重由「谁在持有窗内」决定；持有窗是

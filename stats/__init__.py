@@ -4,7 +4,7 @@ stats —— 全库共享的纯统计公共层
 
 2026-08-29 由 research/robust_stats、research/factor_analysis（IC 族）与
 optimize/monitor 下沉合并而成。定位：**只依赖 numpy/pandas/scipy 的底层
-统计工具**，供 config 之上的所有层（factor/model/backtest/research/optimize/
+统计工具**，供 config 之上的所有层（factor/model/backtest/research/sideline/
 monitoring/scripts）直接消费——核心包不得再反向 import research 取统计函数
 （此前 factor→research 与 research↔optimize 两个包级循环由此而生）。
 

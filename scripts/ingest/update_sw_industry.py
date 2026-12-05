@@ -3,8 +3,8 @@
 
 用途：行业轮动线的**基准层**。此前本地只有自建「流通市值加权行业收益」，
 与研报用的申万官方指数口径不同（分红处理、成分权重、调整时点都有差），
-导致行业层 IC 无法与研报对照。本脚本把官方点位落盘，供
-`scripts/portfolio/report_replica.py:load_px` 直接消费。
+导致行业层 IC 无法与研报对照。本脚本把官方点位落盘，供行业轮动线
+（`reports/industry_rotation/`）消费。
 
 产物：`{data_root}/parquet/sw_industry_daily.parquet`
       列 = date / code / close / amount；code 形如 `801010.SI`
@@ -36,7 +36,7 @@ OUT_NAME = "sw_industry_daily.parquet"
 
 
 def out_path() -> Path:
-    """数据根一律走 Config.paths()，禁硬编码盘符（tests/test_no_hardcoded_drive_paths.py）。"""
+    """数据根一律走 Config.paths()，禁硬编码盘符。"""
     root = Path(Config.paths()["cache_root"])
     root.mkdir(parents=True, exist_ok=True)
     return root / OUT_NAME

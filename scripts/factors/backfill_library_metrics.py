@@ -99,7 +99,7 @@ def main() -> None:
                          "（面板延长/重建后的重评口径；随 run_factor_pipeline 接线）")
     args = ap.parse_args()
 
-    from research.factor_analysis import calc_ir, ic_stats
+    from stats.ic import calc_ir, ic_stats
     from research.factor_library import FactorLibrary, name_slug
     from stats.significance import mean_inference
 
@@ -235,7 +235,7 @@ def main() -> None:
                 # 证据列不参与任何门槛，且每因子约 30 s，批量默认关
                 # （2026-11-19 起；原先无条件计算，876 个因子要 8 小时）。
                 if args.with_evidence:
-                    from research.factor_analysis import calc_ic_decay, factor_autocorr
+                    from stats.ic import calc_ic_decay, factor_autocorr
                     with np.errstate(all="ignore"):
                         reg.at[i, "ic_decay5"] = float(
                             calc_ic_decay(panel, returns_panel, max_lag=10).get(5, np.nan))

@@ -9,7 +9,7 @@
    窗口作为显式参数 —— ``ts_delta(amount,20)`` / ``cs_rank(ts_mean(close,5))`` /
    ``div(close,ts_mean(close,20))`` / ``ts_corr(close,volume,20)``
 
-2. **GP 风格**（``factor/genetic_mining`` 命名）：窗口编入算子名 ——
+2. **GP 风格**（``sideline/genetic_mining`` 命名）：窗口编入算子名 ——
    ``ts_mean_5(close)`` / ``mul(ts_mean_5(close), cs_rank(ts_delta_20(volume)))``
 
 统一解析的意义：

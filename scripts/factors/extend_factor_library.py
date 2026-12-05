@@ -7,7 +7,7 @@
 
 - ``alpha101`` / ``alpha191``：warmup 起算（覆盖最大 250 日回看），裁剪回
   [begin, end] 后 zscore 入库（与 ``build_alpha_factors`` 完全同一代码路径）；
-- ``gp`` 公式因子：按 ``mine_factors`` 原始口径（``build_panel`` 原始特征
+- ``gp`` 公式因子：按 ``run_gp_mining`` 原始口径（``build_panel`` 原始特征
   面板，无预处理——存量面板即原始量纲）重算公式。**注册前先与存量面板做
   重叠区校验**（归一化最大偏差 < 1e-6 才覆盖），历史无法复现的因子跳过
   不动，防止口径漂移悄悄改写历史 IC；

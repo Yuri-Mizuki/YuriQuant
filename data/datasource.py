@@ -526,7 +526,8 @@ class AmazingDataSource(DataSource):
         即：**同一账号的两个进程无法共存**，且无法靠单侧 logout 规避。
         需要「起一个会自行 login 的子进程」时，唯一可靠做法是让子进程
         **脱离本进程独立运行**（detached + 不等待），并接受本进程随后被
-        顶下线；参见 ``scripts/ingest/update_data.py::fetch_status_table``。
+        顶下线。正因如此，状态表拉取独立成 ``scripts/ingest/fetch_status_batched``
+        与计划任务 status_table，不再由任何父进程 spawn。
 
         保留本方法仅为显式释放连接（例如同一进程内先登出再重登的场景）。
         """

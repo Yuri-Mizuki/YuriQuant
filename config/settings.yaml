@@ -52,6 +52,9 @@ runtime:
 # --- 股票池配置 ---
 universe:
   # 默认股票池: hs300 | zz500 | all_a | custom
+  # ⚠️ 这是**数据层读写不传 pool 时的兜底**，不是日更口径。生产日更链固定 `--pool all_a`
+  #   （`update_data.ALL_A_ARGV`），且 `update_data --pool` 已改为必填 —— 漏传直接报错，
+  #   不会再静默退化成 300 成分（2026-12-05 18:07 那次就是这么挂的）。
   default: hs300
   # 指数成分股相关
   index_code: "000300.SH"   # 沪深300
@@ -83,17 +86,13 @@ fetch:
   status_table:
     # 历史涨跌停/停牌/ST/除权标记。喂三处：可交易掩码（tradability）、每日排名的
     # 信号日可交易标注（降级用日线推断涨跌停）、6 个状态族特征（status factors）。
-    # false = 完全跳过该步骤（接口长期不可用时用，避免每天白等超时）。
-    enabled: true
-    # 单次拉取的墙钟预算（秒）。该表 5807 只 / 200 只每批 = 30 批，每批独立 SDK 调用；
-    # 子脚本每批即落盘，超时 kill 不丢已拉部分（下次自动断点续拉）。
-    timeout_s: 300
+    # 拉取者是独立计划任务 status_table（config/schedule.yaml），墙钟预算也由那里的
+    # execution_limit 给定；此处只放它真正读取的一项。
     # 每批代码数。SDK 对大清单单查会硬崩宿主进程（2026-08-28 实证 5550 只挂死），
-    # 勿调大。
+    # 勿调大。分块按月落盘，中断后从末日续拉。
     batch: 200
-  # 整条 update_data 的墙钟预算（秒）。超时则终止数据更新子进程、改用它已推进的
-  # 缓存继续出榜——数据更新的失败不应阻塞当日排名产出（--skip-update 同义）。
-  update_total_timeout_s: 1800
+  # 注意：update_data 的墙钟预算只由调用方（daily_close 的 Step.timeout_s）给定，
+  # 不在此处配置——两处各写一个超时会互相覆盖，历史上就是它让超时行为不可预期。
 
 # --- 分钟频率数据（日内研究） ---
 minute:
@@ -121,8 +120,7 @@ preprocessing:
 discipline:
   # 所有搜索/训练类算法（穷举/GP/GFlowNet/RL/stacking/predictor）允许消费的数据硬上限。
   # test 段（valid_end 之后）只允许两件事：walk_forward 型最终验证、上线后监控；
-  # 绝不参与挖掘/筛选/调参/入库决策。三段式纪律以本节为单一真源
-  # （旧引用的 scripts/evaluation/walk_forward.py 已随一次性探针清理删除，见 5b0120f）。
+  # 绝不参与挖掘/筛选/调参/入库决策。三段式纪律以本节为单一真源。
   begin: 20220101        # 定型期起点
   train_end: 20231231    # train 段结束（挖掘/粗筛）
   valid_end: 20241231    # valid 段结束（筛选/定权重）；之后为冻结 test 段
@@ -165,7 +163,7 @@ monitoring:
 # 互相不可比（网格实验选出的最优参数无法用引擎默认复跑）。
 # 现统一到本段：引擎缺省值与全项目默认成本一律通过 backtest.costs.default_costs() 读这里。
 # ⚠️ 改这里 = 改全项目默认成本，会同步改变一切**未显式传 TransactionCosts** 的回测结果
-#    （optimize.multi_period / research.factor_library 的 canonical 回测 / evaluation.caliber 等）。
+#    （sideline.optimizer.multi_period / research.factor_library 的 canonical 回测 / evaluation.caliber 等）。
 costs:
   commission_rate: 0.0001    # 双边佣金万1（2026-11-11 由万3修正，账户实际）
   commission_min: 5.0        # 单笔最低佣金5元
@@ -218,7 +216,7 @@ benchmarks:
 #   - 组合：月频 Top10% 等权（日频被成本杀死 −52pp/年）
 #   - 头部实现 ens_h1h5·M·raw·Top10%：年化 15.5%、超额上证 +13.3%/年、Sharpe 0.63
 #     （reports/alla_rolling_ortho/metrics_ensemble.csv + metrics_overall.csv）
-# 前置：reports/alla_rolling/_base（rolling_grid_alla --stage prep 重建）
+# 前置：reports/alla_rolling/_base（python -m scripts.pipelines.base_prep 重建）
 #       + all_a_2018_2026 数据集（panels 与 panels_neu）
 model_portfolio:
   # ---- 管线口径 ----

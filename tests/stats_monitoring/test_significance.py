@@ -320,8 +320,8 @@ def test_composite_stats_t_matches_mean_inference():
 
 
 def test_seg_ic_stats_t_matches_mean_inference():
-    """GP 分段统计 ``factor.genetic_mining._seg_ic_stats`` 的 t == 统一实现。"""
-    from factor.genetic_mining import _seg_ic_stats
+    """GP 分段统计 ``sideline.genetic_mining._seg_ic_stats`` 的 t == 统一实现。"""
+    from sideline.genetic_mining import _seg_ic_stats
     from stats.ic import calc_ic_series
 
     fp, seg = _nh_panel(seed=21), _nh_panel(seed=22)
@@ -339,7 +339,8 @@ def test_seg_ic_stats_t_matches_mean_inference():
 
 def test_standard_factor_summary_t_matches_mean_inference():
     """研究层 ``standard_factor_summary`` 的 OLS t == 统一实现。"""
-    from research.factor_analysis import calc_ic_series, standard_factor_summary
+    from research.factor_analysis import standard_factor_summary
+    from stats.ic import calc_ic_series
 
     fac, fwd = _nh_panel(seed=31), _nh_panel(seed=32)
     out = standard_factor_summary(fac, fwd)

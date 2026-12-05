@@ -76,10 +76,11 @@ from backtest.metrics import (
     years_to_prove_from_sharpe,
 )
 from config import Config, baselines_path, load_baselines
-from optimize.multi_period import PrecomputedWeightsStrategy
+from data.tradability import build_st_mask
 from research.alla_common import load_same_day_masks
 from stats.rank_average import weighted_rank_average
 from stats.robust_stats import nw_tstat
+from strategy.precomputed import PrecomputedWeightsStrategy
 
 # ---------------------------------------------------------------------------
 # 1) 口径常量（改这里 = 改全项目口径，慎动）
@@ -107,8 +108,9 @@ DEFAULT_WINDOW = "prod"
 #: ``reproducible`` = 本机是否已具备该面板实体。
 #: 🚨 2026-11-29 起 **882 臂全组（ens_* / gbdt_h* / gbdt_avg4 / gbdt_mid13）为退役对照锚**
 #: （莉酱拍板：对照锚迁 f50，登记表 v1w-ortho882* 同日 superseded）。键**不删**：
-#: 历史结论复算、`test_caliber` 复合信号守卫与 superseded 条目的 signal_key 都还引用它们；
-#: 现役定版锚 = ``dingban_f50``（breadth）与 ``gbdt_mid13_f50``（focus）。
+#: 历史结论复算、`test_conventions` 复合信号守卫与 superseded 条目的 signal_key 都还引用它们；
+#: 现役定版锚 = ``p2_defv``（breadth）与 ``p2_focus_a15``（focus）；f50 两臂
+#: （``dingban_f50`` / ``gbdt_mid13_f50``）自 2026-12-04 起同样是历史臂。
 SIGNALS: dict[str, dict] = {
     "ens_h1h5": {
         "path": "reports/alla_rolling_ortho/pred/ens_h1h5__h1.parquet",
@@ -167,6 +169,9 @@ SIGNALS: dict[str, dict] = {
         "reproducible": True,
     },
     # 生产定版信号（fundind 快信号 h1020 ⊕ 慢信号 s0.5）。
+    # 🚨 2026-12-04 起已退役：现役定版 = ``p2_defv``（breadth）/ ``p2_focus_a15``（focus），
+    # 本键只作历史复算（登记表 v1/v2 两条 superseded 条目仍引用它）。
+
     # 🚨 2026-10-14 更正：该信号**不是** ``stage_ensemble`` 的产物 —— 该阶段只写
     # ``ens_rgr`` / ``ens_h1h5`` / ``ens_all``（源码 ``rolling_grid_alla.py:1588-1596``），
     # **没有** ``ens_h1020``。它由 ``evaluation/signal_ensemble.py
@@ -178,7 +183,8 @@ SIGNALS: dict[str, dict] = {
     # 旧数据态，见 baselines.yaml data_state）。
     "dingban_fundind": {
         "path": "reports/frontier_audit_920_reval/defv_sig__h1.parquet",
-        "desc": "920 fundind · h1/5/10/20 秩平均 ⊕ 慢信号 s0.5（**生产定版**）",
+        "desc": "920 fundind · h1/5/10/20 秩平均 ⊕ 慢信号 s0.5"
+                "（**历史臂，2026-12-04 起由 p2_defv 接替，仅供复算**）",
         "reproducible": True,
         "construct": "evaluation/signal_ensemble.py --variant defv",
         "regen_inputs": ("reports/alla_rolling_ortho920fundind/pred/"
@@ -203,7 +209,8 @@ SIGNALS: dict[str, dict] = {
     # 是旧信号 2026 年基本面因子整段 NaN 的根因），selection 按新面板重选。
     "dingban_f50": {
         "path": "reports/alla_rolling_ab_f50/pred/defv__h1.parquet",
-        "desc": "ab_f50 · h1/5/10/20 秩平均 ⊕ 慢信号 s0.5（**当前定版**）",
+        "desc": "ab_f50 · h1/5/10/20 秩平均 ⊕ 慢信号 s0.5"
+                "（**历史臂，2026-12-04 起由 p2_defv / p2_focus_a15 接替，仅供复算**）",
         "reproducible": True,
         "construct": ("evaluation/signal_ensemble.py --variant defv --sig-only "
                       "--pred-dir reports/alla_rolling_ab_f50"),
@@ -301,11 +308,10 @@ SIGNALS: dict[str, dict] = {
     # ---- 行业轮动线合法基线（2026-11-29，P0②，baselines.yaml `ind-*` 条目）----
     # ⚠️ **行业层信号（date × 申万一级行业代码），不是个股 pred**：
     # `load_context` 的个股 close/fwd/mask 面板对行业代码无意义 ⇒ **禁止**
-    # `caliber --signal ind_*` 出数（会得到无意义回测）。metrics 由
-    # `scripts/portfolio/industry_rotation.py --save-panels` 产出（月频 T→T+1
-    # 收盘、Top5、13.5bp 单边、2018 起），登记值出处 `reports/industry_rotation/
-    # baselines.json`。登记进 SIGNALS 只为满足登记表 schema（signal_key 可解析）
-    # 与统一指纹出口。
+    # `caliber --signal ind_*` 出数（会得到无意义回测）。metrics 口径：月频
+    # T→T+1 收盘、Top5、13.5bp 单边、2018 起；再生脚本已清理，面板与登记值见
+    # `reports/industry_rotation/`。登记进 SIGNALS 只为满足登记表 schema
+    # （signal_key 可解析）与统一指纹出口。
     "ind_eqw_hold": {
         "path": "reports/industry_rotation/panels/eqw_hold.parquet",
         "desc": "行业基线 · 31 行业等权买入持有分期收益（非个股信号，勿走引擎）",
@@ -474,6 +480,9 @@ class CaliberContext:
     # （不可买→不加仓、不可卖→不减仓），不可交易 ≠ 目标权重 0。
     buyable_same_day: pd.DataFrame | None = None
     sellable_same_day: pd.DataFrame | None = None
+    #: 当日 ST 面板（True = 风险警示）。只用于**候选池剔除**：ST 从 TopK 中消失 ⇒
+    #: 目标权重 0 ⇒ 下个调仓日清仓（卖出已由 ``sellable`` 放行）。不参与成交约束。
+    st: pd.DataFrame | None = None
 
     @property
     def n_days(self) -> int:
@@ -557,8 +566,9 @@ def load_context(signal: str = "ens_h1h5", window: str = DEFAULT_WINDOW,
     sellable_same_day = sellable_same_day.reindex(
         index=keep, columns=cols).fillna(True)
     mask_same_day = buyable_same_day & sellable_same_day
+    st_panel = build_st_mask(close_full)
+    st_panel = st_panel.reindex(index=keep, columns=cols).fillna(False)
     amt = amt_full.reindex(index=keep, columns=cols)
-
     fwd = (close.pct_change(fill_method=None)
            .replace([np.inf, -np.inf], np.nan).fillna(0.0))
     vol60 = fwd.rolling(60, min_periods=20).std()
@@ -572,7 +582,7 @@ def load_context(signal: str = "ens_h1h5", window: str = DEFAULT_WINDOW,
         fp = BASE_DIR / f"{execution}_adj.parquet"
         if not fp.exists():
             raise FileNotFoundError(
-                f"成交价面板缺失：{fp}\n先跑 rolling_grid_alla --stage prep 重建 _base。")
+                f"成交价面板缺失：{fp}\n先跑 python -m scripts.pipelines.base_prep 重建 _base。")
         fill = pd.read_parquet(fp).reindex(index=keep, columns=cols)
 
     return CaliberContext(
@@ -581,6 +591,7 @@ def load_context(signal: str = "ens_h1h5", window: str = DEFAULT_WINDOW,
         ret_hist=ret_hist,
         fingerprint=fingerprint_panel(pred), execution=execution, fill=fill,
         buyable_same_day=buyable_same_day, sellable_same_day=sellable_same_day,
+        st=st_panel,
     )
 
 
@@ -681,7 +692,8 @@ def run_once(bt: VectorBacktest, ctx: CaliberContext, execution: str,
              price_panel: pd.DataFrame | None = None,
              lot_size: int | None = None,
              freq: str = "M", phase: int = 0,
-             signal_days: pd.DatetimeIndex | None = None):
+             signal_days: pd.DatetimeIndex | None = None,
+             allow_last_rebalance: bool = False):
     """按成交价口径执行一次回测。
 
     ``close``：T 收盘成交；``open`` / ``vwap``：T+1 成交价（执行日 E=T+1，
@@ -710,8 +722,15 @@ def run_once(bt: VectorBacktest, ctx: CaliberContext, execution: str,
             ``close`` 路径下会就地把 ``bt.rebalance_freq`` 改成 ``freq``（引擎按
             ``_get_rebalance_days`` 自算调仓日）；``phase>0`` 仅对
             ``open``/``vwap`` 生效（显式传 ``rebalance_days``）。
+        allow_last_rebalance: 见 :meth:`backtest.engine.VectorBacktest.run`
+            （纸面账户快照传 True，否则末日调仓永不落地）。
     """
     panel = ctx.pred if signal is None else signal
+    # ST 从**候选池**剔除（不是成交约束）：已持有但变 ST 的票必须能在下个调仓日
+    # 正常卖出，而引擎的「已持有不因掩码被剔除」铁律会让它永远留在 TopK 里。
+    if ctx.st is not None:
+        st_used = ctx.st.reindex(index=panel.index, columns=panel.columns).fillna(False)
+        panel = panel.where(~st_used)
     buy_m = ctx.buyable_same_day
     sell_m = ctx.sellable_same_day
     if execution == "close":
@@ -721,7 +740,8 @@ def run_once(bt: VectorBacktest, ctx: CaliberContext, execution: str,
                       adv_panel=ctx.amt, vol_panel=ctx.vol60,
                       price_panel=price_panel, lot_size=lot_size,
                       rebalance_days=None if signal_days is None
-                      else set(signal_days))
+                      else set(signal_days),
+                      allow_last_rebalance=allow_last_rebalance)
     if ctx.fill is None:
         raise ValueError(
             f"execution={execution!r} 需要 ctx.fill；请用 "
@@ -741,7 +761,8 @@ def run_once(bt: VectorBacktest, ctx: CaliberContext, execution: str,
                   sellable_mask=sell_m, rebalance_days=rb_exec,
                   execution_split=split,
                   adv_panel=ctx.amt, vol_panel=ctx.vol60,
-                  price_panel=price_panel, lot_size=lot_size)
+                  price_panel=price_panel, lot_size=lot_size,
+                  allow_last_rebalance=allow_last_rebalance)
 
 
 def evaluate_strategy(strategy, ctx: CaliberContext, cost: TransactionCosts,
@@ -896,12 +917,18 @@ def _check(signal: str, window: str, prof_name: str, cost_kind: str,
             blk = hit[0].get("caliber", {}) or {}
             if "capital" in blk:
                 capital = float(blk["capital"])
-            # 2026-11-12：条目可声明 `check_end`（末日对齐日）。yqcore 三档报数统一截到
-            # 882 pred 末日 2026-09-07，而 breadth 的本机代理信号到 11-04 ⇒ 不截就把
-            # 36 个 2026 交易日混进窗口，复算值必对不上（读数差 ~1.4pp）。
-            # 显式 `--end` 优先级更高，便于做窗口敏感性对照。
-            if end is None and hit[0].get("check_end"):
-                end = int(hit[0]["check_end"])
+            # 2026-11-12：yqcore 三档报数要截到「数据态末日」再比登记值。
+            # 2026-12-05：末日改由 ``strategy.registry.YQCORE_END_ALIGN`` 单点推导，
+            # 不再在登记表里手写 ``check_end``（两处手写必然漂移：曾出现 yaml 写 20261120、
+            # 常量已滚到 20261130 而无人发现）。登记表里的显式 ``check_end`` 仍可覆盖
+            # （历史条目要钉住当时的快照末日时用它）；``--end`` 优先级最高。
+            if end is None:
+                if hit[0].get("check_end"):
+                    end = int(hit[0]["check_end"])
+                elif hit[0].get("family") == "yqcore":
+                    from strategy.registry import YQCORE_END_ALIGN
+
+                    end = int(YQCORE_END_ALIGN)
         ctx = load_context(signal=signal, window=window, execution=execution,
                            end=end)
     else:

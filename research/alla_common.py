@@ -7,7 +7,7 @@
 按「入口层不得被库层反向依赖」的判据再晋升到库层 ``research/``（``evaluation``
 的 caliber / signal_ensemble / fundamental_blend / horizon_mix 都消费它）。
 入口与实验脚本只依赖这里；入口脚本自身不被任何 live 脚本 import
-（``tests/test_layering.py`` 自动守卫）。
+（``tests/guards/test_structure.py`` 自动守卫）。
 
 边界：只放「读面板 + 纯计算 + 常量」，不放进 argparse / 训练 / 阶段编排。
 """
@@ -30,7 +30,7 @@ from data.atomic_io import write_parquet_atomic
 ROOT = Path(__file__).resolve().parents[1]
 DATASET = "all_a_2018_2026"
 #: 主实验产物根（``_base`` / ``pred`` / ``selection`` 所在）；与 --preproc 输出
-#: 目录无关——``_base`` 永远由主臂 ``stage_prep`` 落到这里。
+#: 目录无关——``_base`` 永远由生产入口 ``scripts.pipelines.base_prep`` 落到这里。
 ROLL_DIR = ROOT / "reports" / "alla_rolling"
 #: 🚨 ``_base`` 是**数据不是报告**（中性化要用 market_cap / cov_industry / close），
 #: 20+ 处 builder 与 evaluation 反向依赖它 ⇒ 2026-11-18 实体已迁到

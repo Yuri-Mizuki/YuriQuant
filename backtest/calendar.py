@@ -75,3 +75,27 @@ def rebalance_days(idx: pd.DatetimeIndex, freq: str = "M",
 
     out = _nth_of_period(idx, freq, phase)
     return out[::2] if freq == "2W" else out
+
+
+def period_anchor(tdays, asof, freq: str = "M", phase: int = 0) -> pd.Timestamp:
+    """**当期信号日** = 不晚于 ``asof`` 的最近一个调仓日（月频 = 当月首个交易日）。
+
+    出榜与纸面账户共用这一份实现。此前 ``alla_daily_rank.period_signal_date`` 与
+    ``solo_live.current_period`` 各写一遍同样的推导（两处都是「截断 + 取最后一个
+    调仓日」），改一处忘一处就会让出榜期号与持仓期号错位。
+
+    Args:
+        tdays: 交易日序列（可含 ``asof`` 之后的日期，会先截断）。
+        asof: 参照日。
+        freq / phase: 同 :func:`rebalance_days`。
+
+    Raises:
+        KeyError: 未知频率。
+        ValueError: ``asof`` 之前没有任何调仓日。
+    """
+    idx = pd.DatetimeIndex(tdays).sort_values()
+    idx = idx[idx <= pd.Timestamp(asof)]
+    days = rebalance_days(idx, freq, phase)
+    if not len(days):
+        raise ValueError(f"{asof} 之前没有调仓日（freq={freq!r}）")
+    return pd.Timestamp(days[-1])

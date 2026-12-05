@@ -8,15 +8,18 @@
 
 用法::
 
-    python -m scripts.pipelines.alla_daily_rank --skip-update                # 定版 dingban (p2_aligned)
-    python -m scripts.pipelines.alla_daily_rank --preset focus --skip-update # 集中档 (GBDT 80% + Ridge 20%)
-    python -m scripts.pipelines.alla_daily_rank --date 20261120 --skip-update
+    python -m scripts.pipelines.alla_daily_rank                    # 定版 dingban (p2_aligned)
+    python -m scripts.pipelines.alla_daily_rank --preset focus     # 集中档 (GBDT 80% + Ridge 20%)
+    python -m scripts.pipelines.alla_daily_rank --date 20261120
+
+数据更新不在本脚本内：由 ``scripts.ingest.update_data``（计划任务 daily_close 第 3 步）
+统一负责，出榜只读缓存。历史上这里内嵌过一份带重试的拉数副本，两条入口谁生效取决于
+参数组合 —— 2026-12-05 删除，数据侧只保留一个入口。
 """
 from __future__ import annotations
 
 import argparse
 import inspect
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -69,6 +72,8 @@ from scripts.builders.registry import (  # noqa: E402, F401
     load_long_tables as _load_long_tables,
 )
 from scripts.common.cli_common import setup_logging  # noqa: E402
+from strategy.registry import get_tier  # noqa: E402
+from backtest.calendar import period_anchor  # noqa: E402
 
 log = setup_logging("alla_daily_rank")
 
@@ -87,16 +92,15 @@ DEFAULT_PREPROC = "ortho"
 SELECTION_DIR = ROOT / "reports" / "alla_rolling" / "selection"
 ORTHO_SELECTION_DIR = ROOT / "reports" / "alla_rolling_ortho" / "selection"
 FUNDIND_SELECTION_DIR = ROOT / "reports" / "alla_rolling_ortho920fundind" / "selection"
-FUNDIND_SELECTION_DIR_NEW = ROOT / "reports" / "alla_rolling_ab_f50" / "selection"
 P2_SELECTION_DIR = ROOT / "reports" / "alla_rolling_p2_aligned" / "selection"
 OUT_DIR = ROOT / "reports" / "alla_daily"
 MARKET_FEATURE_INDICES: tuple[str, ...] = ("000001_SH", "399317_SZ")
 TASK_NAME = "YuriQuant AllaDailyRank"
 
 PRESETS: dict[str, dict] = {
-    "legacy": {},
     # 2026-12-04 升级 p2_aligned：训练对齐选特征 + GBDT 80% ⊕ Ridge 20% (2:1:1:2)
     # ⊕ 干净慢信号 s0.5（无 limit_pos/ln_mktcap、100% st=1 合并财报、tradable_labels=False）
+    # → ``reports/alla_daily_defv``（breadth 档消费）
     "dingban": {
         "preproc": "ortho_fundind",
         "horizons": (1, 5, 10, 20),
@@ -111,7 +115,8 @@ PRESETS: dict[str, dict] = {
         "buffer_exit": 0.40,
         "tradable_labels": False,
     },
-    # 集中档出榜预设（供 solo_live.py 消费：纯 p2_g80r20 异构快信号，门控与市值旋钮由 solo_live 施加）
+    # 集中档出榜（``solo_live.py`` 消费：纯 p2_g80r20 异构快信号，
+    # d3/s30/a15 门控与市值旋钮由 solo_live 施加）→ ``reports/alla_daily_solo``
     "focus": {
         "preproc": "ortho_fundind",
         "horizons": (1, 5, 10, 20),
@@ -123,50 +128,15 @@ PRESETS: dict[str, dict] = {
         "out_tag": "_solo",
         "tradable_labels": False,
     },
-    "dingban_f50": {
-        "preproc": "ortho_fundind",
-        "horizons": (1, 5, 10, 20),
-        "slow_blend": 0.5,
-        "slow_panels_subdir": "panels_neu",
-        "selection_dir": FUNDIND_SELECTION_DIR_NEW,
-        "out_tag": "_defv_f50",
-        "buffer_entry": 0.15,
-        "buffer_exit": 0.40,
-        "tradable_labels": True,
-    },
-    "rank_short": {
-        "preproc": "ortho_fundind",
-        "horizons": (1,),
-        "slow_blend": 0.0,
-        "selection_dir": P2_SELECTION_DIR,
-        "out_tag": "_short",
-        "buffer_entry": 0.15,
-        "buffer_exit": 0.40,
-        "tradable_labels": False,
-    },
-    "rank_mid": {
-        "preproc": "ortho_fundind",
-        "horizons": (10, 20),
-        "slow_blend": 0.0,
-        "selection_dir": P2_SELECTION_DIR,
-        "out_tag": "_mid",
-        "buffer_entry": 0.15,
-        "buffer_exit": 0.40,
-        "tradable_labels": False,
-    },
-    "v1w2-cheap": {
-        "preproc": "ortho_fundind",
-        "horizons": (1, 5, 10, 20),
-        "slow_blend": 0.5,
-        "slow_panels_subdir": "panels_neu",
-        "selection_dir": FUNDIND_SELECTION_DIR,
-        "out_tag": "_v1w2",
-        "buffer_entry": 0.08,
-        "buffer_exit": 0.40,
-        "h1_weight": 0.125,
-        "tradable_labels": True,
-    },
 }
+
+#: **生产出榜 = 一次运行产两份榜**（2026-12-05）：
+#: breadth 档吃 ``_defv``、K8 纸面账户吃 ``_solo``。此前默认只产前者，
+#: ``solo_live`` 只能在月初天天失败——产什么由「谁消费」决定，不是可选项。
+PRODUCTION_PRESETS: tuple[str, ...] = ("dingban", "focus")
+
+#: 出榜产物的**消费方换期频率**（读登记表，单一真源）。兜底补榜与期号都用它。
+PERIOD_FREQ = get_tier("yqcore-focus-k8").rebalance_freq
 
 
 # ---------------------------------------------------------------------------
@@ -318,30 +288,6 @@ def load_industry_names(cache_root: str | None = None, level: int = 1) -> pd.Ser
     if "industry_code" not in df.columns or "industry_name" not in df.columns:
         return pd.Series(dtype=object)
     return df.drop_duplicates("industry_code").set_index("industry_code")["industry_name"].astype(str)
-
-
-def run_data_update(max_attempts: int = 3) -> None:
-    from config import Config
-
-    cmd = [sys.executable, "-m", "scripts.ingest.update_data", "--pool", "all_a", "--no-minute"]
-    timeout_s = int(Config.get().get("fetch", {}).get("update_total_timeout_s", 1800))
-    log_path = ROOT / "logs" / "update_data_task.log"
-    for attempt in range(1, max_attempts + 1):
-        log.info("数据更新(%d/%d, 预算 %ds): %s", attempt, max_attempts, timeout_s, " ".join(cmd))
-        try:
-            with log_path.open("ab") as errf:
-                errf.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} attempt {attempt} =====\n".encode())
-                errf.flush()
-                proc = subprocess.run(cmd, cwd=ROOT, timeout=timeout_s, stderr=errf)
-        except subprocess.TimeoutExpired:
-            log.warning("数据更新超过 %ds 预算；改用已推进缓存继续出榜", timeout_s)
-            return
-        if proc.returncode == 0:
-            return
-        log.warning("数据更新失败（exit=%d，详见 %s）", proc.returncode, log_path)
-        if attempt < max_attempts:
-            time.sleep(60)
-    log.warning("数据更新连续 %d 次失败；改用现有缓存继续出榜", max_attempts)
 
 
 def load_tail(predict_date: pd.Timestamp | None, n_days: int) -> dict:
@@ -515,17 +461,59 @@ def _setup_preproc(preproc: str, model_mode: str, tail: dict,
     return None
 
 
-def run(args) -> dict:
+def _out_dir(spec: dict) -> Path:
+    tag = spec.get("out_tag", "")
+    return OUT_DIR if not tag else OUT_DIR.with_name(OUT_DIR.name + tag)
+
+
+def _check_shared_presets(specs: dict[str, dict]) -> None:
+    """多预设必须共用**同一次**模型训练：口径不同就不能一次产（宁可报错）。"""
+    keys = ("preproc", "horizons", "models", "model_weights", "selection_dir")
+    ref_name, ref = next(iter(specs.items()))
+    for name, spec in specs.items():
+        for k in keys:
+            if spec.get(k) != ref.get(k):
+                raise ValueError(
+                    f"preset {name!r} 的 {k}={spec.get(k)!r} 与 {ref_name!r} 的 "
+                    f"{ref.get(k)!r} 不同 ⇒ 不能共用一次模型训练，请分开运行")
+
+
+def ensure_period_rankings(args, specs: dict[str, dict],
+                          predict_date: pd.Timestamp,
+                          idx: pd.DatetimeIndex) -> list[str]:
+    """保证**当期信号日**的榜存在（月度首个交易日跑失败时的自动补榜）。
+
+    只在缺失时补，且补一次就把同一份模型产物写成全部预设的两份榜；正常日零成本。
+    缺了不补，纸面账户整个月都只能人工介入 —— 2026-12-01 就是这样丢的一期。
+    """
+    per = period_anchor(idx, predict_date, PERIOD_FREQ)
+    if per >= predict_date:
+        return []
+    missing = [n for n, s in specs.items()
+               if not (_out_dir(s) / f"ranking_{per:%Y%m%d}.csv").exists()]
+    if not missing:
+        return []
+    log.warning("当期信号日 %s 的榜缺失（%s），补跑一次出榜", per.date(), ",".join(missing))
+    sub = argparse.Namespace(**vars(args))
+    sub.date = per.strftime("%Y%m%d")
+    run(sub, allow_catchup=False)
+    return missing
+
+
+def run(args, *, allow_catchup: bool = True) -> dict:
     from research.alla_common import existence_mask
 
     t0 = time.time()
-    if not args.skip_update:
-        run_data_update()
-
     tail = load_tail(pd.Timestamp(str(args.date)) if args.date else None,
                      tail_n_days(args.window))
     predict_date = tail["predict_date"]
-    _check_status_guard(predict_date, getattr(args, "strict_status", False))
+    if allow_catchup:
+        _check_status_guard(predict_date, getattr(args, "strict_status", False))
+
+    names = tuple(getattr(args, "presets", None) or PRODUCTION_PRESETS)
+    specs = {n: PRESETS[n] for n in names}
+    _check_shared_presets(specs)
+    out_dirs = {n: _out_dir(s) for n, s in specs.items()}
 
     horizons = tuple(args.horizons)
     models = tuple(getattr(args, "models", ("gbdt",)) or ("gbdt",))
@@ -534,7 +522,6 @@ def run(args) -> dict:
         getattr(args, "model_weights", None) or [1.0] * len(models),
     ))
     exclude = tuple(args.exclude_features)
-    out_dir = OUT_DIR if not args.out_tag else OUT_DIR.with_name(OUT_DIR.name + args.out_tag)
     preproc = str(getattr(args, "preproc", DEFAULT_PREPROC))
     sel_dir = Path(getattr(args, "selection_dir", None) or {
         "ortho": ORTHO_SELECTION_DIR,
@@ -547,8 +534,8 @@ def run(args) -> dict:
         for h in horizons
     }
     names_all = sorted({n for d_ in sel.values() for n in d_["names"]})
-    log.info("口径: preproc=%s | models=%s | horizons=%s | 特征并集 %d | 输出 → %s",
-             preproc, model_weights_map, list(horizons), len(names_all), out_dir.name)
+    log.info("口径: preproc=%s | models=%s | horizons=%s | 预设=%s | 特征并集 %d",
+             preproc, model_weights_map, list(horizons), ",".join(names), len(names_all))
 
     long_keys: set[str] = set()
     if any(n in (_HOLDER_NUM_KEYS | _HOLDER_TOP_KEYS) for n in names_all):
@@ -611,16 +598,16 @@ def run(args) -> dict:
             if m_type == "gbdt" or h not in predictors:
                 predictors[h] = (mdl_h, feats_h)
 
-    scores, ens_tag = blend_model_horizon_scores(
+    base_scores, base_tag = blend_model_horizon_scores(
         model_preds, horizons,
         horizon_weights=getattr(args, "horizon_weights", None),
         h1_weight=getattr(args, "h1_weight", None),
         model_weights=model_weights_map,
     )
 
-    slow_lam = float(getattr(args, "slow_blend", 0.0) or 0.0)
-    slow_meta: dict = {}
-    if slow_lam > 0:
+    # 慢信号只构造一次：各预设只在**混合权重**上不同（breadth 0.5 / focus 0）。
+    slow_row, slow_meta = None, {}
+    if max(float(s.get("slow_blend", 0.0) or 0.0) for s in specs.values()) > 0:
         from backtest.calendar import month_firsts
         from evaluation.fundamental_blend import build_slow_panel
         from research import alla_common as _AC
@@ -634,14 +621,11 @@ def run(args) -> dict:
             panels_subdir=str(getattr(args, "slow_panels_subdir", None) or "panels_neu"),
             log=log.info,
         )
-        slow_row = slow_panel.loc[predict_date].reindex(scores.index)
-        scores = (1.0 - slow_lam) * scores.rank(pct=True) + slow_lam * slow_row.rank(pct=True)
-        ens_tag = f"{ens_tag}+s{slow_lam:.1f}"
+        slow_row = slow_panel.loc[predict_date].reindex(base_scores.index)
         _msrc = _bmf[_bmf <= predict_date]
         slow_meta = {
-            "slow_blend": slow_lam,
-            "slow_signal_month": str(_msrc[-1].date()) if len(_msrc) else "",
             "slow_n_valid": int(slow_row.notna().sum()),
+            "slow_signal_month": str(_msrc[-1].date()) if len(_msrc) else "",
         }
 
     expl_h = 1 if 1 in predictors else horizons[0]
@@ -656,87 +640,120 @@ def run(args) -> dict:
         ind_panel_l2 = None
     industry = industry_series(ind_panel, predict_date, name_map,
                                panel_l2=ind_panel_l2, name_map_l2=name_map_l2)
-    ranking, picks = build_ranking(scores, tradable, args.frac,
-                                   names=stock_names, industry=industry if len(industry) else None)
-
-    _buf = getattr(args, "buffer", None)
-    if _buf:
-        _entry, _exit = float(_buf[0]), float(_buf[1])
-        _prev = load_prev_holdings(out_dir, predict_date)
-        _hold = apply_buffer(scores, tradable, _prev, _entry, _exit)
-        ranking["buffer_hold"] = ranking.index.isin(_hold)
-        picks = ranking[ranking["buffer_hold"]].copy()
-        if len(picks):
-            picks["weight"] = 1.0 / len(picks)
-
-    has_l2 = "industry_l2" in ranking.columns and (ranking["industry_l2"].fillna("") != "").any()
-    ind_table = merge_industry_tables(
-        build_industry_table(ranking) if has_l2 else pd.DataFrame(),
-        build_industry_table_l1(ranking) if "industry_l1" in ranking.columns else pd.DataFrame(),
-    )
-
     if predictor is None or not hasattr(predictor, "feature_importance"):
-        imp_table, explain_top = pd.DataFrame(), pd.DataFrame()
+        imp_table, contrib_t, feats_day = pd.DataFrame(), None, None
     else:
         imp_table = explain_features(predictor.feature_importance("gain"))
         contrib = predictor.predict_contrib({k: v.loc[[predict_date]] for k, v in feats.items()})
         contrib_t = contrib.xs(predict_date, level="date")
-        explain_top = explain_stocks(contrib_t, {f: feats[f].loc[predict_date] for f in feats},
-                                     ranking.head(20))
-
+        feats_day = {f: feats[f].loc[predict_date] for f in feats}
     if cap_panel is None:
         cap_panel = compute_market_cap(tail["close_raw"], long_tables or None)
     mktcap = cap_panel.loc[predict_date]
-    _cap = mktcap.reindex(ranking.index).dropna().sort_values(ascending=False)
-    ranking["cap_rank"] = _cap.rank(ascending=False, method="first").reindex(ranking.index).astype("Int64")
-    ranking["mktcap"] = mktcap.reindex(ranking.index)
 
-    _dlv_k = int(getattr(args, "deliverable_k", 0) or 0)
-    deliverable = build_deliverable(ranking, _dlv_k)
-    n_raw = int(scores.notna().sum())
+    results: dict[str, dict] = {}
+    for name, spec in specs.items():
+        out_dir = out_dirs[name]
+        lam = (float(args.slow_blend_override)
+               if getattr(args, "slow_blend_override", None) is not None
+               else float(spec.get("slow_blend", 0.0) or 0.0))
+        scores, ens_tag, smeta = base_scores, base_tag, {}
+        if lam > 0:
+            scores = (1.0 - lam) * base_scores.rank(pct=True) + lam * slow_row.rank(pct=True)
+            ens_tag = f"{base_tag}+s{lam:.1f}"
+            smeta = {**slow_meta, "slow_blend": lam}
 
-    meta = {
-        "model": "+".join(models),
-        "horizons": list(horizons),
-        "excluded_features": list(exclude),
-        "ensemble": ens_tag,
-        "explain_horizon": expl_h,
-        "per_horizon": per_h_meta,
-        **slow_meta,
-        **mkt_meta,
-        "frac": args.frac,
-        "preproc": preproc,
-        "preset": getattr(args, "preset", None) or "legacy",
-        "slow_blend": slow_lam,
-        "buffer": f"{_buf[0]:.2f}/{_buf[1]:.2f}" if _buf else "",
-        "tradable_labels": bool(getattr(args, "tradable_labels", False)),
-        "selection_dir": sel_dir.name,
-        "n_features": len(sel[expl_h]["names"]),
-        "n_features_union": len(names_all),
-        "selection_year": sel[expl_h]["year"],
-        "n_scored": n_raw,
-        "n_top_frac": int(ranking["top_frac"].sum()),
-        "n_picks": len(picks),
-        "n_industries": 0 if ind_table.empty else int((ind_table["level"] == "L2").sum()),
-        "top5": "|".join(ranking.index[:5].astype(str)),
-        "runtime_sec": round(time.time() - t0, 1),
-    }
-    if _dlv_k:
-        meta["n_deliverable"] = len(deliverable)
+        # 集中档：把 d3+s30+a15 门控**在这里**施加上去，让「出榜分数」= 「p2_focus_a15 面板」
+        # 的当日一行。此前门控只在 solo_live 里施加，面板与会话各算一份 ⇒ 纸面账户与回测
+        # 选出的票可以完全不相交（2026-12-05 复核：11 月这期 0/14 重合）。
+        if name == "focus":
+            from research.focus_portfolio import (
+                apply_focus_gates_and_tilt_day,
+                load_live_slow_score_day,
+                upsert_daily_panel,
+            )
+            scores = apply_focus_gates_and_tilt_day(
+                scores, mcap=mktcap,
+                slow_score=load_live_slow_score_day(predict_date, scores.index),
+            )
+            upsert_daily_panel(predict_date, scores)
+            ens_tag = f"{ens_tag}+d3s30a15"
 
-    paths = write_outputs(
-        ranking, picks, predict_date, meta,
-        industry_table=ind_table, feature_importance=imp_table,
-        explain_top=explain_top, deliverable=deliverable, out_dir=out_dir,
-    )
-    log.info("预测日 %s: 有分 %d | picks %d | 耗时 %.1fs → %s",
-             predict_date.date(), n_raw, len(picks), time.time() - t0, paths["ranking"])
-    return {"predict_date": str(predict_date.date()), "meta": meta, "paths": paths}
+        ranking, picks = build_ranking(scores, tradable, args.frac,
+                                       names=stock_names,
+                                       industry=industry if len(industry) else None)
+        _buf = getattr(args, "buffer", None)
+        if _buf is None and spec.get("buffer_entry") is not None:
+            _buf = (float(spec["buffer_entry"]), float(spec.get("buffer_exit") or 1.0))
+        if _buf:
+            _entry, _exit = float(_buf[0]), float(_buf[1])
+            _prev = load_prev_holdings(out_dir, predict_date)
+            _hold = apply_buffer(scores, tradable, _prev, _entry, _exit)
+            ranking["buffer_hold"] = ranking.index.isin(_hold)
+            picks = ranking[ranking["buffer_hold"]].copy()
+            if len(picks):
+                picks["weight"] = 1.0 / len(picks)
+
+        has_l2 = "industry_l2" in ranking.columns and (ranking["industry_l2"].fillna("") != "").any()
+        ind_table = merge_industry_tables(
+            build_industry_table(ranking) if has_l2 else pd.DataFrame(),
+            build_industry_table_l1(ranking) if "industry_l1" in ranking.columns else pd.DataFrame(),
+        )
+        explain_top = (pd.DataFrame() if contrib_t is None
+                       else explain_stocks(contrib_t, feats_day, ranking.head(20)))
+        _cap = mktcap.reindex(ranking.index).dropna().sort_values(ascending=False)
+        ranking["cap_rank"] = _cap.rank(ascending=False, method="first").reindex(
+            ranking.index).astype("Int64")
+        ranking["mktcap"] = mktcap.reindex(ranking.index)
+        deliverable = build_deliverable(ranking, int(getattr(args, "deliverable_k", 0) or 0))
+
+        meta = {
+            "model": "+".join(models),
+            "horizons": list(horizons),
+            "excluded_features": list(exclude),
+            "ensemble": ens_tag,
+            "explain_horizon": expl_h,
+            "per_horizon": per_h_meta,
+            **smeta,
+            **mkt_meta,
+            "frac": args.frac,
+            "preproc": preproc,
+            "preset": name,
+            "buffer": f"{_buf[0]:.2f}/{_buf[1]:.2f}" if _buf else "",
+            "tradable_labels": bool(getattr(args, "tradable_labels", False)),
+            "selection_dir": sel_dir.name,
+            "n_features": len(sel[expl_h]["names"]),
+            "n_features_union": len(names_all),
+            "selection_year": sel[expl_h]["year"],
+            "n_scored": int(scores.notna().sum()),
+            "n_top_frac": int(ranking["top_frac"].sum()),
+            "n_picks": len(picks),
+            "n_industries": 0 if ind_table.empty else int((ind_table["level"] == "L2").sum()),
+            "top5": "|".join(ranking.index[:5].astype(str)),
+            "runtime_sec": round(time.time() - t0, 1),
+        }
+        _dlv_k = int(getattr(args, "deliverable_k", 0) or 0)
+        if _dlv_k:
+            meta["n_deliverable"] = len(deliverable)
+
+        paths = write_outputs(
+            ranking, picks, predict_date, meta,
+            industry_table=ind_table, feature_importance=imp_table,
+            explain_top=explain_top, deliverable=deliverable, out_dir=out_dir,
+        )
+        log.info("预测日 %s [%s]: 有分 %d | picks %d | 耗时 %.1fs → %s",
+                 predict_date.date(), name, meta["n_scored"], len(picks),
+                 time.time() - t0, paths["ranking"])
+        results[name] = {"meta": meta, "paths": paths}
+
+    if allow_catchup:
+        ensure_period_rankings(args, specs, predict_date, tail["px"]["close"].index)
+
+    return {"predict_date": str(predict_date.date()), "presets": results}
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="全A滚动模型每日选股排名")
-    ap.add_argument("--skip-update", action="store_true", help="跳过数据增量更新")
     ap.add_argument("--date", default=None, help="预测日 YYYYMMDD（默认缓存最新交易日）")
     ap.add_argument("--window", type=int, default=DEFAULT_WINDOW)
     ap.add_argument("--frac", type=float, default=DEFAULT_FRAC)
@@ -748,7 +765,9 @@ def main() -> None:
     ap.add_argument("--exclude-features", default=",".join(EXCLUDE_FEATURES), metavar="F[,F...]")
     ap.add_argument("--preproc", choices=("zscore", "ortho", "ortho_fundind"), default=None)
     ap.add_argument("--model-mode", default="panel", choices=("panel", "daily"))
-    ap.add_argument("--preset", choices=tuple(PRESETS), default=None)
+    ap.add_argument("--preset", default=None, metavar="NAME[,NAME...]",
+                    help=f"口径预设（逗号分隔）；缺省 = 生产出齐两份榜 {list(PRODUCTION_PRESETS)}。"
+                         f"可选 {sorted(PRESETS)}。显式只给一个时只产那一份（研究用）")
     ap.add_argument("--h1-weight", type=float, default=None, metavar="W")
     ap.add_argument("--horizon-weights", default=None, metavar="W[,W...]")
     ap.add_argument("--slow-blend", type=float, default=None, metavar="LAMBDA")
@@ -767,9 +786,16 @@ def main() -> None:
     args = ap.parse_args()
 
     _explicit_preproc, _explicit_sel, _explicit_out = args.preproc, args.selection_dir, args.out_tag
-    preset_name = args.preset or "dingban"
-    preset = PRESETS.get(preset_name, {})
-    args.preset = preset_name
+    names = [x.strip() for x in str(args.preset or "").split(",") if x.strip()]
+    names = names or list(PRODUCTION_PRESETS)
+    unknown = [n for n in names if n not in PRESETS]
+    if unknown:
+        ap.error(f"未知 preset {unknown}，可选 {sorted(PRESETS)}")
+    if len(names) > 1 and _explicit_out:
+        ap.error("--out-tag 只对单个 preset 有效；多预设各写自己的输出目录")
+    args.presets = names
+    preset_name = names[0]
+    preset = PRESETS[preset_name]
     args.preproc = args.preproc or preset.get("preproc", DEFAULT_PREPROC)
 
     _h = args.horizons if args.horizons is not None else preset.get("horizons", HORIZONS)
@@ -793,12 +819,12 @@ def main() -> None:
     else:
         args.model_weights = None
 
-    if args.out_tag is None:
-        args.out_tag = preset.get("out_tag", "")
+    args.out_tag = args.out_tag if _explicit_out else None
     if args.market_features and _explicit_out is None:
         ap.error("--market-features 须显式配 --out-tag，避免污染生产目录")
-    if args.slow_blend is None:
-        args.slow_blend = float(preset.get("slow_blend", 0.0) or 0.0)
+    # 慢信号混合权重是**每个预设自己的**口径（breadth 0.5 / focus 0），
+    # 只有显式 `--slow-blend` 才覆盖全部预设。
+    args.slow_blend_override = args.slow_blend
     if args.slow_panels_subdir is None:
         args.slow_panels_subdir = preset.get("slow_panels_subdir", "panels_neu")
     if args.selection_dir is None:
@@ -808,8 +834,7 @@ def main() -> None:
             and (_explicit_sel is None or _explicit_out is None)):
         ap.error(f"--preproc={_explicit_preproc} 与 --preset={preset_name} 不一致，须显式给 --selection-dir 与 --out-tag")
 
-    _be = args.buffer_entry if args.buffer_entry is not None else preset.get("buffer_entry")
-    _bx = args.buffer_exit if args.buffer_exit is not None else preset.get("buffer_exit")
+    _be, _bx = args.buffer_entry, args.buffer_exit
     args.buffer = (_be, _bx) if _be is not None else None
     if args.buffer and (_bx is None or not 0 < _be <= _bx <= 1):
         ap.error(f"--buffer-entry/--buffer-exit 须满足 0 < entry <= exit <= 1（现 entry={_be}, exit={_bx}）")

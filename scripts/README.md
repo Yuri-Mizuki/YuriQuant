@@ -1,6 +1,6 @@
 # scripts 入口索引
 
-> 自动生成（84 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
+> 自动生成（83 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
 
 约定：`python -m scripts.<目录>.<文件名>` 运行；`scripts/archive/` 已于 2026-11-18 整体下线（活代码已上移，其余删除）；实验结论查 `reports/README.md` §一「结论速查」，产物落盘规则见其 §1.6。
 
@@ -11,18 +11,20 @@
 | `builders/build_alla_alpha_panels.py` | 全A公开因子面板重建（alpha101/158/191/360）→ all_a_2018_2026 数据集。 |
 | `builders/build_alla_altfactor_neu.py` | alt 族（altf 20 因子）的 panels_neu / panels_neu_fundind 回填（family-aware）。 |
 | `builders/build_alla_altfactors.py` | 全A 另类数据三族因子（altf 族）→ 并入 all_a_2018_2026。 |
+| `builders/build_alla_analyst_factors.py` | 全A卖方分析师评级、目标价与研报文本因子面板（analyst 族）→ 并入 all_a_2018_2026。 |
 | `builders/build_alla_barra_styles.py` | Barra CNE6 风格因子原始暴露面板（简化版）→ all_a_2018_2026/panels_barra/。 |
 | `builders/build_alla_constructed_factors.py` | 构造型基本面因子族（B++）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_disc_holder_dyn.py` | 大宗折价率 + 股东明细动态因子 → 并入 all_a_2018_2026 数据集。 |
-| `builders/build_alla_ev_rd_factors.py` | EV 分母价值因子 + 研发加回盈利因子（华泰 AI95 两项数据改造，P0 增量）。 |
 | `builders/build_alla_event_factors.py` | 全A事件驱动短周期因子面板（evt 族）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_factor_neutralized.py` | 预计算全注册因子的因子层中性化面板（#3 优化）。 |
-| `builders/build_alla_factor_neutralized_fundind.py` | E5 变体：基本面族「只对行业中性化」的面板变体（TODO_ARCHIVE 册Ⅲ 批次 6）。 |
+| `builders/build_alla_factor_neutralized_fundind.py` | E5 变体：基本面族「只对行业中性化」的面板变体。 |
 | `builders/build_alla_fundamental_factors.py` | 全A财务报表基本面因子面板（B族）→ 并入 all_a_2018_2026 数据集。 |
-| `builders/build_alla_fundfresh_factors.py` | 全A「原始科目增量」基本面因子面板（东吴端到端基本面报告迁移，2026-11-28）。 |
 | `builders/build_alla_holder_dyn_factors.py` | 全A 股东/内部人**动态持股**因子面板（holder_dyn 族）→ 并入 all_a_2018_2026。 |
 | `builders/build_alla_holder_factors.py` | 全A股东结构行为因子面板 → 并入 all_a_2018_2026 数据集。 |
-| `builders/build_alla_llmmcts_factors.py` | LLM-MCTS 候选公式入库（all-A 域求值，2026-10-08）。 |
+| `builders/build_alla_ic_cache.py` | 全量重建日频 IC 缓存（``ic_h{1,5,10,20}``，支持原始面板与训练同源 ``fundind`` 面板）。 |
+| `builders/build_alla_inst_hold_factors.py` | 全A主力机构持仓、北向/长线十大股东拆解与股票回购预案因子面板（inst_hold 族）→ 并入 all_a_2018_2026。 |
+| `builders/build_alla_intraday_factors.py` | 全A 5 分钟高频微结构因子面板（intraday 族，22 个）→ 并入 all_a_2018_2026。 |
+| `builders/build_alla_lhb_seat_factors.py` | 全A龙虎榜席位拆解因子面板（lhb_seat 族）→ 并入 all_a_2018_2026。 |
 | `builders/build_alla_margin_factors.py` | 全A两融资金流因子面板（margin 族）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_moneyflow_factors.py` | 全A机构资金流因子面板（moneyflow 族）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_p5_factors.py` | P5 补缺基本面因子族（B5）→ 并入 all_a_2018_2026 数据集。 |
@@ -31,6 +33,7 @@
 | `builders/build_alla_style_factors.py` | 基本面风格因子族（C·Style）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_sue_pledge_factors.py` | SUE 标准化意外盈余 + 质押深度因子 → 并入 all_a_2018_2026 数据集。 |
 | `builders/common.py` | 全A builder 共用件（2026-09-11 自 11 个 build_alla_* builder 收敛）。 |
+| `builders/registry.py` | 全A因子族声明式注册表（生产推理与构建器的唯一边界）。 |
 
 ## common
 
@@ -44,17 +47,9 @@
 
 | 脚本 | 说明 |
 |---|---|
-| `data_tools/docs_lint.py` | 文档规范校验（docs 治理 P0，2026-10-28）。 |
 | `data_tools/gen_scripts_index.py` | 生成 ``scripts/README.md`` 入口索引（2026-10-19 审计 ③）。 |
-| `data_tools/memory_lint.py` | 记忆层治理校验（memory_lint，2026-11-03）。 |
 | `data_tools/new_experiment.py` | 新建实验目录：一条命令完成「建目录 + 复制模板 + 登记判定」。 |
 | `data_tools/recycle.py` | 走 Windows 回收站删除（**不永久删除**），供维护类脚本复用。 |
-
-## evaluation
-
-| 脚本 | 说明 |
-|---|---|
-| `evaluation/tabpfn_rolling_compare.py` | 批次 8：表格基础模型对照（TabPFN-3.5 / TabICL 2.2 vs LightGBM）滚动 runner |
 
 ## factors
 
@@ -70,17 +65,14 @@
 | `factors/extend_factor_library.py` | 因子库数据延长 —— 面板刷新到数据源最新交易日 |
 | `factors/factor_board_data.py` | 因子看板数据层：为因子库里每个因子算「分位组合净值 + IC 序列 + 行业 IC」。 |
 | `factors/factor_library.py` | 因子库 CLI |
-| `factors/formula_extract.py` | 从 factor/ 源码反解析因子的**可读公式**，供 registry ``formula`` 列与看板展示。 |
+| `factors/formula_extract.py` | 因子可读公式提取 CLI（库层实现在 ``research.factor_lib.formula_extract``）。 |
 | `factors/fuse_ic.py` | ic_h 融合入口：把指定因子（缺省=库内全部）的 IC 列补进 ic_h{1,5,10,20}。 |
 | `factors/library_dedup_apply.py` | 库内去重的**执行层**：把决策表的 ``safe_drop`` 从 registry 退登记。 |
 | `factors/library_dedup_plan.py` | 因子库去重决策表：把「相关 → 质量 → 生产依赖」三条判据并成一张可拍板的清单。 |
-| `factors/mine_factors.py` | 因子挖掘 CLI |
+| `factors/mine_factors.py` | 因子挖掘 CLI（候选枚举） |
 | `factors/panel_leak_audit.py` | 全库面板前视体检（只读）：把「哪几块面板还在用未来数据」从猜测变成清单。 |
 | `factors/prune_registry_backups.py` | registry 备份轮转：只保留「有用的快照」，其余走回收站。 |
-| `factors/run_alphapool_ppo.py` | 华泰 AI97《大模型+强化学习因子挖掘》—— AlphaPool + MaskablePPO 训练入口 |
 | `factors/run_factor_pipeline.py` | 因子流水线编排：实现 → 评估 → 看板数据 → 看板页面（2026-11-19）。 |
-| `factors/run_gflownet_phase1.py` | GFlowNet Phase 1：真实 HS300 对齐研报 |
-| `factors/run_llm_mcts.py` | 东吴 LLM-MCTS 因子迭代 Phase 0 —— 同题四引擎对照 runner |
 
 ## ingest
 
@@ -106,8 +98,11 @@
 
 | 脚本 | 说明 |
 |---|---|
-| `pipelines/alla_daily_rank.py` | 全A滚动模型每日选股排名 —— 主实验信号形态（gbdt h1+h5 秩平均 × M raw Top10%）的生产化推理。 |
-| `pipelines/alla_excess_attribution.py` | 全A主策略超额收益归因：α/β 分解 + Brinson 行业归因。 |
+| `pipelines/alla_daily_rank.py` | 全A滚动模型每日选股排名 —— 生产出榜编排 CLI（精简薄入口）。 |
+| `pipelines/alla_excess_attribution.py` | yqcore 三档超额收益归因：α/β 分解 + Brinson 行业归因（输出 JSON 供 web/ 展示）。 |
+| `pipelines/base_prep.py` | 基础面板重建（生产步骤）：复权价 / 市值 / 风格协变量 / 可交易掩码 / 基准。 |
+| `pipelines/daily_close.py` | 统一盘后日更流水线（替代原 7 个傍晚碎片计划任务，单一入口串行编排）。 |
+| `pipelines/data_contract.py` | 数据湖与因子库契约体检 CLI（``daily_close`` 与 ``rebuild_panel_library`` 门禁）。 |
 | `pipelines/fetch_altdata_daily.py` | 另类数据每日抓取/存档入口（P0 Step 1a + Step 3） |
 | `pipelines/rebuild_panel_library.py` | 因子库面板月度重建（守卫式入口，计划任务用）。 |
 | `pipelines/rolling_grid_alla.py` | 全A多年度滚动训练实验：horizon × 调仓频率 × 模型/超参 × 年份（2018~now）。 |
@@ -126,12 +121,11 @@
 
 | 脚本 | 说明 |
 |---|---|
-| `reporting/attribution.py` | 收益归因 CLI |
-| `reporting/build_daily_email_body.py` | 从出榜产物生成每日邮件正文（markdown + 配套 HTML）。 |
 | `reporting/build_monitor_seed.py` | 构造 monitor_production_ic 的生产口径历史种子面板（一次性，2026-10-17）。 |
-| `reporting/md_to_email_html.py` | 日报 markdown → 邮件 HTML（内联样式，适配 163 / QQ / Gmail 等客户端）。 |
+| `reporting/export_site_data.py` | 统一前端控制台的数据导出器（只吐 JSON，不含任何 HTML/CSS/JS）。 |
 | `reporting/monitor_factor_health.py` | 定版因子库健康度巡检 CLI（输出 JSON 供统一前端 web/ 展示）。 |
 | `reporting/monitor_production_ic.py` | 生产口径每日 IC / 风格暴露监控 CLI（全A · 定版 dingban · 2026-10-17 起）。 |
+| `reporting/serve.py` | YuriQuant 统一前端控制台本地预览服务（零常驻后端、按需即开即关）。 |
 | `reporting/yqcore_report.py` | `yqcore` 族（YQ 核心）产品线报数脚本 —— 三档的统一口径对照 + 净值曲线。 |
 
 ## textmining

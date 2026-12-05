@@ -46,7 +46,7 @@ def erc_weights(cov: np.ndarray) -> np.ndarray:
 
 
 def hrp_weights(cov: np.ndarray) -> np.ndarray:
-    """HRP 权重，薄封装 :func:`optimize.solver.hrp_weights`（唯一真源）。
+    """HRP 权重，薄封装 :func:`stats.hrp.hrp_weights`（唯一真源）。
 
     ETF 侧只需要 ndarray，solver 返回 Series（带 codes 索引），故转一下。
     此前这里另写了一份（簇方差用 ``Σ 子块求和``），与 solver 版算法不同、

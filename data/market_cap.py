@@ -28,9 +28,8 @@ def build_shares_panel(
     与 :func:`build_market_cap_panel` 的差别：本函数只出股本（不乘股价），
     且用 ``pivot + ffill`` 向量化实现 —— 全A 规模（5800 列 × 2500 日）下
     :func:`build_market_cap_panel` 的逐 code 循环过慢，而风格中性化只需要股本，
-    不需要先算市值再取 log。公式与
-    ``scripts/pipelines/rolling_grid_alla._shares_panel`` 等价（后者是回测基线
-    ``_base/cov_size`` 的真源，改这里须同步核对）。
+    不需要先算市值再取 log。基础面板 ``_base``（``scripts.pipelines.base_prep``）
+    与监控重建（``monitoring.production_ic``）都走本函数，改公式须重跑基线。
     """
     out = pd.DataFrame(np.nan, index=index, columns=columns, dtype=float)
     if equity_structure_df is None or equity_structure_df.empty:

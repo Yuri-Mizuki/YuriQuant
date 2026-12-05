@@ -9,10 +9,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from factor.rl.alphapool_env import (
+from sideline.rl.alphapool_env import (
     AlphaPool, RPNParser, TOKEN_SPACE, BEG, SEP, MAX_EXPR_LENGTH,
 )
-from factor.rl.alphapool_gym import AlphaPoolGymEnv
+from sideline.rl.alphapool_gym import AlphaPoolGymEnv
 
 
 @pytest.fixture

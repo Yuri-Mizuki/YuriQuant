@@ -43,11 +43,13 @@
 ------------------------------------------------------------------------
 read-through 表（消费者带最新 end_date 读取时自动增量——「停更」= 无人在读，
 不是断链；doctor 只对有每日消费者的表核水位）：
-    daily_all_a / history_stock_status / 财务三表 / 股东族（dividend /
+    daily_all_a / 财务三表 / 股东族（dividend /
     share_holder / holder_num）/ 行业分类 / equity_structure / adj_factor /
     backward_factor / calendar
-        ← scripts/ingest/update_data.py（18:30 由 alla_daily_rank 内嵌
-        run_data_update 自动跑，无独立计划任务）
+        ← scripts/ingest/update_data.py（18:00 计划任务 daily_close 第 3 步）
+    history_stock_status
+        ← scripts/ingest/fetch_status_batched.py（17:40 计划任务 status_table，
+        独占 SDK 连接；不寄生在 update_data 的进程树里）
     daily_etf（50 池）+ fund_share / fund_iopv
         ← scripts/ingest/update_etf.py（17:05 计划任务 etf_daily）
     daily_etf_all / etf_meta

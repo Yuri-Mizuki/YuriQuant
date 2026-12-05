@@ -22,7 +22,7 @@
 +------------------------------+------------------+-----------------------------+
 | ``build_directional_masks``   | **T 日状态**      | 盘后发布选股结果时的**信号级 |
 |                              | （当日已知）      | 诊断**（BLOCKED_BUY / SELL）；|
-|                              |                  | ``optimize.signals``         |
+|                              |                  | 当前无生产调用方，仅测试覆盖 |
 +------------------------------+------------------+-----------------------------+
 
 🚨 **执行口径铁律（2026-11-30 修订）**：回测里"不可交易"**不等于**"目标权重 0"。
@@ -164,11 +164,45 @@ def build_tradable_masks(close_adj: pd.DataFrame,
 
     st_next = is_st.shift(-lag).fillna(False) if lag > 0 else is_st.fillna(False)
 
-    # 停牌 / ST 是持续状态，两个方向都冻结（T 与成交日任一为真即禁）
-    blocked_both = susp_next | susp | st_next | is_st
-    buyable = (~blocked_both & ~sealed_up).fillna(True).astype(bool)
+    # 停牌是持续状态：两个方向都冻结（T 与成交日任一为真即禁）。
+    blocked_both = susp_next | susp
+    # ST 只冻**买入**：交易所从未禁止卖出 ST（只限制买入资格）。此前把 ST 一并
+    # 冻结卖出，导致「买入后才被 ST」的持仓永久卡在组合里——2026-12-05 实测
+    # 002227.SZ（2026-04-02 建仓、04-21 变 *ST）在组合里挂了 7 个月，既不能加
+    # 也不能减，回测与纸面账户都被它污染。
+    blocked_buy = blocked_both | st_next | is_st
+    buyable = (~blocked_buy & ~sealed_up).fillna(True).astype(bool)
     sellable = (~blocked_both & ~sealed_dn).fillna(True).astype(bool)
     return buyable, sellable
+
+
+def build_st_mask(close_adj: pd.DataFrame,
+                  cache_root: str | None = None) -> pd.DataFrame:
+    """**当日** ST 面板（``st[T] = T 日 is_st``）——用于把 ST 从股票池中剔除。
+
+    与方向掩码的分工：掩码管「今天能不能下单」，本函数管「这只票还算不算候选」。
+    引擎对「已持有但不可买」的票按铁律保留（不强制平仓），所以 ST 必须**在候选
+    层面**剔掉，否则一只变 ST 后的高分票会永远留在 TopK 里（换手率与风险都失控）。
+    剔除后目标权重为 0，而 ST 的卖出已放行 ⇒ 下一个调仓日正常清仓。
+
+    状态表缺失的 (date, code) 视为非 ST（保守，与掩码同口径）。
+    """
+    root = cache_root or str(Config.cache()["root"])
+    p = Path(root) / "history_stock_status.parquet"
+    idx, cols = close_adj.index, close_adj.columns
+    if not p.exists():
+        return pd.DataFrame(False, index=idx, columns=cols)
+    st = pd.read_parquet(p)
+    st = st[st.index.get_level_values("code").isin(cols)]
+    if st.empty or "is_st" not in st.columns:
+        return pd.DataFrame(False, index=idx, columns=cols)
+    w = st["is_st"].astype(bool).unstack("code").reindex(index=idx, columns=cols)
+    # ST 是持续状态：状态表断更时按末值沿用以外的日期不补（沿用掩码的保守口径）
+    last = st.index.get_level_values("date").max()
+    tail = w.index[w.index > last]
+    if len(tail):
+        w.loc[tail] = w.loc[last].values
+    return w.fillna(False).astype(bool)
 
 
 def build_tradable_mask(close_adj: pd.DataFrame,

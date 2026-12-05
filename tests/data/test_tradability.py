@@ -38,21 +38,23 @@ def test_cache_helpers_no_longer_exports_mask():
 
 
 def test_directional_masks_split_seal_direction(tmp_path):
-    """方向掩码：涨停仅禁买、跌停仅禁卖、停牌两头都禁；且 ``buyable & sellable``
-    逐位等于对称掩码（重构不改既有口径）。"""
+    """方向掩码：涨停仅禁买、跌停仅禁卖、ST 仅禁买、停牌两头都禁；
+    且 ``buyable & sellable`` 逐位等于对称掩码。"""
     from data.tradability import build_tradable_mask, build_tradable_masks
 
     idx = pd.date_range("2023-01-03", periods=2, freq="B")
-    cols = ["UP", "DOWN", "SUSP"]
+    cols = ["UP", "DOWN", "ST", "SUSP"]
     close = pd.DataFrame(10.0, index=idx, columns=cols)
     d0, d1 = idx
     status = _status_multiindex({
         d0: {"UP": (10.0, 9.0, False, False),      # 收盘封涨停
              "DOWN": (11.0, 10.0, False, False),   # 收盘封跌停
-             "SUSP": (11.0, 9.0, True, False)},    # 停牌
+             "ST": (11.0, 9.0, True, False),        # ST：只禁买入
+             "SUSP": (11.0, 9.0, False, True)},    # 停牌：两头都禁
         d1: {"UP": (10.0, 9.0, False, False),
              "DOWN": (11.0, 10.0, False, False),
-             "SUSP": (11.0, 9.0, True, False)},
+             "ST": (11.0, 9.0, True, False),
+             "SUSP": (11.0, 9.0, False, True)},
     })
     status.to_parquet(tmp_path / "history_stock_status.parquet")
 
@@ -60,6 +62,8 @@ def test_directional_masks_split_seal_direction(tmp_path):
         close, bwd=None, cache_root=str(tmp_path), execution_lag=0)
     assert not buyable.at[d0, "UP"] and sellable.at[d0, "UP"]      # 涨停：买不进、卖得出
     assert buyable.at[d0, "DOWN"] and not sellable.at[d0, "DOWN"]  # 跌停：买得进、卖不出
+    # ST 只禁买入：买入后才被 ST 的持仓必须还能卖出（否则永久卡仓）
+    assert not buyable.at[d0, "ST"] and sellable.at[d0, "ST"]
     assert not buyable.at[d0, "SUSP"] and not sellable.at[d0, "SUSP"]
 
     sym = build_tradable_mask(

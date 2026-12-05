@@ -164,9 +164,9 @@ def _combine(*panels: pd.DataFrame | None) -> pd.DataFrame:
 # 数据装配
 # ---------------------------------------------------------------------------
 def load_live_base(cache_root: str | Path, begin: str = "20260601") -> dict:
-    """从本地缓存重建 ``begin`` 起的复权价与风格协变量面板（对齐 stage_prep）。
+    """从本地缓存重建 ``begin`` 起的复权价与风格协变量面板（对齐 base_prep）。
 
-    与 ``scripts/pipelines/rolling_grid_alla.stage_prep`` 同公式、同数据源，
+    与 ``scripts/pipelines/base_prep.build_base_panels`` 同公式、同数据源，
     因此与 ``_base/cov_*.parquet`` 在重叠区间应当逐值一致（调用方做校验）。
     """
     from data.cache import DataCache
@@ -216,8 +216,7 @@ def _shares_panel(eq: pd.DataFrame, index: pd.Index,
                   columns: pd.Index) -> pd.DataFrame:
     """日频总股本面板（万股 → 股），转调 ``data.market_cap.build_shares_panel``。
 
-    与 ``scripts/pipelines/rolling_grid_alla._shares_panel`` 同公式——回测基线
-    ``_base/cov_size`` 即由后者生成，重叠区间校验 max|Δ|=0 已证等价。
+    同公式即 ``_base/cov_size`` 的来源，重叠区间校验 max|Δ|=0 已证等价。
     """
     from data.market_cap import build_shares_panel
 
@@ -240,7 +239,7 @@ def load_hist_base(hist_dir: str | Path,
     close_p = d / "_base" / "close_adj.parquet"
     if not pred_p.exists() or not close_p.exists():
         raise FileNotFoundError(
-            f"回测基线缺失：{pred_p} 或 {close_p}（先跑 rolling_grid_alla --stage prep"
+            f"回测基线缺失：{pred_p} 或 {close_p}（先跑 scripts.pipelines.base_prep"
             f" 或 scripts/reporting/build_monitor_seed.py）")
     pred = pd.read_parquet(pred_p)
     close = pd.read_parquet(close_p)

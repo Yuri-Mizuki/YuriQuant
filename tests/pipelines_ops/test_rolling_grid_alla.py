@@ -1,4 +1,4 @@
-"""rolling_grid_alla 实验脚本的核心纯函数单测（不依赖全A数据缓存）。"""
+"""rolling_grid_alla 实验脚本与 base_prep 生产入口的纯函数单测（不依赖全A数据缓存）。"""
 
 from __future__ import annotations
 
@@ -134,7 +134,7 @@ def test_load_base_guard(tmp_path, monkeypatch):
 
 def test_warn_duplicate_base_detects_identical_arms(tmp_path, monkeypatch):
     """各臂 _base 字节相同 → 只警告、不阻断、不删除（2026-09-16 新增守卫）。"""
-    from scripts.pipelines import rolling_grid_alla as R
+    from scripts.pipelines import base_prep as BP
 
     reports = tmp_path / "reports"
     arm_a = reports / "alla_rolling"
@@ -143,17 +143,14 @@ def test_warn_duplicate_base_detects_identical_arms(tmp_path, monkeypatch):
         _make_base(arm)          # 两份内容完全相同（同函数生成）
     assert (arm_a / "_base" / "tradable_mask.parquet").exists()
 
-    monkeypatch.chdir(tmp_path)  # `_warn_duplicate_base` 用相对路径 Path("reports")
-    monkeypatch.setattr(R, "OUT", arm_b)
-
     records = []
 
     class _Sink:
         def warning(self, msg, *a):
             records.append(msg % a if a else msg)
 
-    monkeypatch.setattr(R, "log", _Sink())
-    R._warn_duplicate_base(arm_b / "_base")
+    monkeypatch.setattr(BP, "log", _Sink())
+    BP._warn_duplicate_base(arm_b / "_base")
 
     assert records, "相同内容应产生警告"
     assert "alla_rolling" in records[0]
@@ -164,13 +161,11 @@ def test_warn_duplicate_base_detects_identical_arms(tmp_path, monkeypatch):
 
 def test_warn_duplicate_base_silent_when_no_sibling(tmp_path, monkeypatch):
     """无同内容兄弟臂 / 本臂首建 → 静默返回，不误报。"""
-    from scripts.pipelines import rolling_grid_alla as R
+    from scripts.pipelines import base_prep as BP
 
     reports = tmp_path / "reports"
     arm = reports / "alla_rolling"
     arm.mkdir(parents=True)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(R, "OUT", arm)
 
     records = []
 
@@ -178,14 +173,14 @@ def test_warn_duplicate_base_silent_when_no_sibling(tmp_path, monkeypatch):
         def warning(self, msg, *a):
             records.append(msg % a if a else msg)
 
-    monkeypatch.setattr(R, "log", _Sink())
+    monkeypatch.setattr(BP, "log", _Sink())
     # 本臂 _base 还不存在（首建）
-    R._warn_duplicate_base(arm / "_base")
+    BP._warn_duplicate_base(arm / "_base")
     assert records == []
 
     # 建好本臂但无兄弟臂
     _make_base(arm)
-    R._warn_duplicate_base(arm / "_base")
+    BP._warn_duplicate_base(arm / "_base")
     assert records == []
 
 

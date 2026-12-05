@@ -1,6 +1,6 @@
 """E3 基本面慢信号 ⊕ 快信号双层融合（信达式分域建模 + 预测层 λ 加权）。
 
-背景（TODO_ARCHIVE 册Ⅱ §一 基本面诊断）：基本面弱因期限错配——它对 h20 的 |IC|
+背景（基本面诊断）：基本面弱因期限错配——它对 h20 的 |IC|
 弹性 +14% 而量价族为负，且基本面信息偏线性（信达《深度学习揭秘之一：量价与
 基本面结合》的结论）。本实验把基本面族（B 族财报 + A 族股东，与保留席位同族）
 做成**滚动 ICIR 加权的线性慢信号**（月频更新、 PIT 安全：权重只用 embargo 后
@@ -225,7 +225,7 @@ def main():
     if args.execution != "close":
         fp = pred_dir / "_base" / f"{args.execution}_adj.parquet"
         if not fp.exists():
-            raise SystemExit(f"{fp} 缺失：先跑 rolling_grid_alla --stage prep")
+            raise SystemExit(f"{fp} 缺失：先跑 scripts.pipelines.base_prep")
         fill = pd.read_parquet(fp)
         firsts = CAL.month_firsts(oos_days)
         pos_ = {d: i for i, d in enumerate(oos_days)}

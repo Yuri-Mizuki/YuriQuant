@@ -421,8 +421,7 @@ def test_sector_cap_invalid_params_raise():
 背景：``strategy/examples.py`` 三处 top-k 原用 ``vals.sort_values()``
 （pandas 默认 quicksort，不稳定），与 ``strategy.constraints.build_signal_weights``
 的 ``rank(ascending=False, method="first")`` 语义相反。真实因子库实测约 4.4% 的
-截面在 top-k 边界并列，最坏情况下两种语义选出的持仓完全无交集
-（``scripts/oneoff/probe_tie_stable_sort.py``）。
+截面在 top-k 边界并列，最坏情况下两种语义选出的持仓完全无交集。
 
 现全仓统一为 ``rank(method="first")``——并列时**列序靠前者优先**。本文件把
 "确定性 tie 语义"钉死，防止回潮。

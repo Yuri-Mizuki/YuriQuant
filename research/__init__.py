@@ -1,9 +1,9 @@
 """研究层入口。
 
-**惰性导入（2026-09-11 P2，与 ``optimize/__init__`` 同配方）**：本包多个子模块
-拖重第三方依赖——``xlsx_report`` → matplotlib + openpyxl、``factor_analysis``
-→ scipy（合计 ~7s 级冷启成本）。此前 ``__init__`` 静态 import 三个子模块，
-任何 ``import research``（包括经 monitoring / optimize 的函数级引用首次触发）
+**惰性导入（2026-09-11 P2，PEP 562 配方）**：本包多个子模块
+拖重第三方依赖——``xlsx_report`` → matplotlib + openpyxl、``stats.ic`` /
+``factor_analysis`` → scipy（合计 ~7s 级冷启成本）。此前 ``__init__`` 静态 import 三个子模块，
+任何 ``import research``（包括经 monitoring 的函数级引用首次触发）
 都要付全款。现改为 PEP 562 模块级 ``__getattr__`` 按需加载：
 ``from research import FactorLibrary`` / ``from research import factor_analysis``
 等用法不变，首次访问时才加载并缓存。
@@ -14,11 +14,11 @@ import importlib
 
 #: 公开 API 名 → 所在子模块（首次访问时加载并缓存到 globals）
 _LAZY_API: dict[str, str] = {
-    "calc_ic_decay": "research.factor_analysis",
-    "calc_ic_series": "research.factor_analysis",
-    "calc_ir": "research.factor_analysis",
+    "calc_ic_decay": "stats.ic",
+    "calc_ic_series": "stats.ic",
+    "calc_ir": "stats.ic",
     "factor_summary": "research.factor_analysis",
-    "quantile_backtest": "research.factor_analysis",
+    "quantile_backtest": "stats.ic",
     "FactorLibrary": "research.factor_library",
     "generate_excel_report": "research.xlsx_report",
 }

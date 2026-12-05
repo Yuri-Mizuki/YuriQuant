@@ -1,5 +1,10 @@
 """yqcore-focus-k8 生产持仓生成器（2026-11-10 建立）。
 
+⚠️ 2026-12-05 起**纸面账户不再走本脚本**：账户 = 回测重放到最新日
+（``scripts/live/paper_run.py``，与站内回测同一函数/成本/整手/周频 overlay）。
+本脚本保留仅作「单期下单清单」的人工参考；它的收益口径（``市值/买入额``、零成本、
+无现金拖累）与回测不可比，不要再用它报账户收益。
+
 **输入** = 出榜链的 ``ranking_<ds>.csv``（solo 信号口径：882 ortho ·
 ``gbdt_mid13`` = h1:h5:h10:h20 = 2:1:1:2 秩平均），**输出** = 当期实际可下单
 持仓（TopK + 每申万一级 ≤1 只 + 整手 100 股 + 指定资金）。
@@ -57,6 +62,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backtest.calendar import period_anchor  # noqa: E402
 from config import Config  # noqa: E402
 from strategy.cross_section import SectorCappedBufferedTopKLongOnly  # noqa: E402
 from strategy.registry import get_tier  # noqa: E402
@@ -64,7 +70,12 @@ from strategy.registry import get_tier  # noqa: E402
 #: solo 档参数**真源**：``config/baselines.yaml`` 的 ``yqcore-focus-k8.execution``
 #: （经 ``strategy.registry.tier_wiring`` 解析）。本文件不再写死 k / exit_mult /
 #: max_per_sector —— 2026-11-12 消双真源，改口径只改登记表。
-_SOLO = get_tier("yqcore-focus-k8").params
+_SOLO_TIER = get_tier("yqcore-focus-k8")
+_SOLO = _SOLO_TIER.params
+
+#: 换期频率（= 登记表 ``rebalance_freq``）。期号由它 + 交易日历推导，
+#: 不再用「账户最新一期」倒推（那等于把「上次做到哪」当成「这次该做哪」）。
+PERIOD_FREQ = _SOLO_TIER.rebalance_freq
 
 LIVE_DIR = ROOT / "reports" / "yqcore" / "live"
 
@@ -336,23 +347,16 @@ def load_prev_holdings(live_dir: Path, before: pd.Timestamp) -> tuple[set, str]:
     return set(df.index.astype(str)), cands[-1].name
 
 
-# ---------------------------------------------------------------------------
-def _latest_period(out_dir: Path) -> str:
-    """当前纸面账户的信号日 = ``live/`` 里最新一期 ``holdings_<ds>.csv``。"""
-    ds = [p.stem.split("_")[-1] for p in out_dir.glob("holdings_*.csv")]
-    ds = [s for s in ds if s.isdigit() and len(s) == 8]
-    if not ds:
-        raise SystemExit(f"{out_dir} 里没有 holdings_*.csv；先开立一期账户或显式传 --date")
-    return max(ds)
-
-
 def _ranking_for(date: str) -> Path:
     """按信号日找 solo 链出榜产物（``reports/alla_daily_solo*/ranking_<ds>.csv``）。"""
     hit = [d / f"ranking_{date}.csv"
            for d in sorted((ROOT / "reports").glob("alla_daily_solo*"))
            if (d / f"ranking_{date}.csv").exists()]
     if not hit:
-        raise SystemExit(f"找不到 solo 链 ranking_{date}.csv；先跑出榜或显式传 --ranking")
+        raise SystemExit(
+            f"本期信号日 {date} 的 solo 榜未出（reports/alla_daily_solo*/ranking_{date}.csv）。\n"
+            "先跑出榜链（`python -m scripts.pipelines.alla_daily_rank` 缺省一次产 _defv+_solo），"
+            "或显式传 --ranking")
     return max(hit, key=lambda p: p.stat().st_mtime)
 
 
@@ -383,7 +387,8 @@ def main() -> None:
     ap.add_argument("--ranking", default=None,
                     help="出的榜 ranking_<ds>.csv（缺省=按信号日在 solo 链产物里找）")
     ap.add_argument("--date", default=None,
-                    help="信号日 YYYYMMDD（缺省=当前账户最新一期，即日更只重估不换仓）")
+                    help="信号日 YYYYMMDD（缺省=当期：本月首个交易日。当期持仓已存在即只重估，"
+                        "不存在则建仓）")
     ap.add_argument("--capital", type=float, default=100000.0, help="总资金（元）")
     ap.add_argument("--k", type=int, default=_SOLO["k"],
                     help=f"目标只数（缺省 = 登记表 {_SOLO['k']}）")
@@ -430,7 +435,10 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     tranche_capital = float(args.capital) / float(args.n_tranches)
 
-    date_s = args.date or _latest_period(out_dir)
+    # 期号 = 日历函数（与出榜共用 period_anchor）。月中 → 本月首日仅重估；
+    # 月初首日 → 今天，holdings_ 不存在则自动建仓。
+    date_s = args.date or period_anchor(
+        load_prices(("close",))[1], pd.Timestamp.today(), PERIOD_FREQ).strftime("%Y%m%d")
     rank_p = Path(args.ranking) if args.ranking else _ranking_for(date_s)
     date = pd.Timestamp(date_s)
     print(f"信号日 {date_s} · 榜单 {rank_p}"

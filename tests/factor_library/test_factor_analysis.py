@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from research.factor_analysis import calc_ic_series, quantile_backtest
+from stats.ic import calc_ic_series, quantile_backtest
 
 
 def _strong_signal_data(n_days=180, n_codes=40, seed=3):

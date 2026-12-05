@@ -90,7 +90,7 @@ MATURITY_VALUES: frozenset[str] = frozenset(
 #: 阈值来历（都对着实测分布定的，不是拍脑袋）：
 #:
 #: 晋升/成熟度系统已于 2026-11-22 整体退役（零生产消费方 + 口径变动下静默腐烂；
-#: 九道门的判据与教训保留在 reports/library_governance/maturity.md 与 TODO_ARCHIVE）。
+#: 九道门的判据与教训保留在 reports/library_governance/maturity.md。
 #: IS/OOS 分段常量（split_frac/recent_days/min_seg_days）迁至 research.factor_criteria.SEGMENT_DEFAULTS。
 
 #: ``source`` 命名规范：``<prefix>:<detail>[:<scope>]``。

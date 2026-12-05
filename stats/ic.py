@@ -78,7 +78,7 @@ def calc_ic_series(
     （evaluate_candidates 全量评估 350 候选耗时 117s → 优化后大幅下降）。
 
     **真源（2026-09-10）**：本函数是全库唯一的 IC 口径实现。
-    ``factor.gflownet.reward.rank_ic_series`` 已改为薄封装（此前自实现一份）。
+    ``sideline.gflownet.reward.rank_ic_series`` 已改为薄封装（此前自实现一份）。
     """
     common_dates = factor_panel.index.intersection(returns_panel.index)
     common_codes = factor_panel.columns.intersection(returns_panel.columns)

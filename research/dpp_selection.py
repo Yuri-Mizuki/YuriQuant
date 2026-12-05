@@ -6,7 +6,7 @@ DPP（Determinantal Point Process）集合级因子筛选
 **集合级**多样性筛选 —— 最大化所选子集相关矩阵的 log-determinant（log-det）。
 直观上 log-det 越大，入选因子之间越不共线、张成的信息空间越大、集合冗余越低。
 
-与现有"两两贪心去重"（factor/gflownet/selection.py: ``select_low_corr``）的区别：
+与现有"两两贪心去重"（sideline/gflownet/selection.py: ``select_low_corr``）的区别：
 - 两两去重：局部判据、顺序依赖。遇到 A~B=0.8, B~C=0.8, A~C=0.1 的三角结构，
   若先选 A 则 B 被剔、C 又因与 B 相关被连锁误杀。
 - DPP：集合级全局判据，直接找使 log det(L_S) 最大的子集（几何意义=子集向量

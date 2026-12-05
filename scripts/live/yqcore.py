@@ -19,7 +19,8 @@
 ----
     # 功能一：出榜（每天盘后）
     python -m scripts.live.yqcore rank
-    python -m scripts.live.yqcore rank --date 20261109 --preset dingban
+    python -m scripts.live.yqcore rank --date 20261109            # 一次出两份榜
+    python -m scripts.live.yqcore rank --preset dingban           # 只出 breadth 榜
 
     # 功能二：看持仓（随时查，只读）
     python -m scripts.live.yqcore holdings
@@ -64,8 +65,6 @@ def cmd_rank(args: argparse.Namespace) -> int:
     argv: list[str] = []
     if args.date:
         argv += ["--date", args.date]
-    else:
-        argv += ["--skip-update"]
     argv += ["--preset", args.preset]
     if args.out_tag:
         argv += ["--out-tag", args.out_tag]
@@ -127,10 +126,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("rank", help="功能一：出榜（每日，落盘 ranking_<ds>.csv）")
     r.add_argument("--date", default=None, metavar="YYYYMMDD",
-                   help="预测日；缺省 = 缓存最新交易日（此时跳过数据更新）")
-    r.add_argument("--preset", default="dingban",
-                   choices=["legacy", "dingban", "focus", "dingban_f50", "v1w2-cheap"],
-                   help="口径预设（定版 = dingban；集中档 = focus）")
+                   help="预测日；缺省 = 缓存最新交易日（出榜不拉数，数据由 daily_close 负责）")
+    r.add_argument("--preset", default="dingban,focus",
+                   help="口径预设，逗号分隔（缺省 = 出齐两份榜：_defv + _solo）")
     r.add_argument("--out-tag", default=None, help="产物目录后缀，如 _solo")
     r.add_argument("--log-file", default=None, help="日志文件路径")
     r.add_argument("--strict-status", action="store_true",

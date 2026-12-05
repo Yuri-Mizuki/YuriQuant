@@ -8,9 +8,14 @@ import numpy as np
 import pandas as pd
 
 from backtest.metrics import PERIODS_PER_YEAR, calc_all_metrics, sharpe_ratio
-from research.factor_analysis import calc_ic_decay, calc_ic_series, calc_ir, factor_autocorr
 from research.factor_lib.schema import CANONICAL_CONFIGS, IC_HORIZONS
-from stats.ic import MIN_IC_SAMPLES
+from stats.ic import (
+    MIN_IC_SAMPLES,
+    calc_ic_decay,
+    calc_ic_series,
+    calc_ir,
+    factor_autocorr,
+)
 
 log = logging.getLogger("factor_library")
 

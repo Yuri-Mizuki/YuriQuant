@@ -112,7 +112,7 @@ def load_close_panel(
     两条来源，**库自带基准面板优先**：
 
     1. ``base_dir/close_adj.parquet`` —— 因子库复权价基准面板
-       （``rolling_grid_alla --stage prep`` 产出，回测与 IC 口径的唯一真源）。
+       （``scripts.pipelines.base_prep`` 产出，回测与 IC 口径的唯一真源）。
        命中即返回，不必再乘复权因子。
     2. ``cache_root/daily_<pool>.parquet`` —— 原始日线缓存，乘
        ``backward_factor.parquet`` 还原后复权。仅在无 base 面板时使用。

@@ -26,9 +26,9 @@ def synth_parts():
     动量类（与收益正相关）、动量带噪副本（高冗余，用于验证正交化）、
     反转类（弱信号、负 IC，用于验证符号对齐）。
 
-    置于 conftest 是因为 2026-09-11 后合成能力横跨两层：因子层的确定性组合
-    （``tests/test_synthesis.py``）与模型层的 ML stacking
-    （``tests/test_stacking.py``）需要同一份输入做对照。
+    置于 conftest 是因为合成能力横跨两层：因子层的确定性组合
+    （``tests/factor/test_synthesis.py``）与模型层的 ML stacking 需要同一份
+    输入做对照。
     """
     from factor.operators import cs_zscore, ts_rank
     from factor.preprocessing import standardize_zscore

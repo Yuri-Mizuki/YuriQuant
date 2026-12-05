@@ -30,10 +30,9 @@ alpha191  同上                     同上（GTJA 191）
 alpha158  ``<SET_LABELS> · BETA30`` 同上；尾串本就是"算子+窗口"的定义
 alpha360  ``<SET_LABELS> · CLOSE59`` 同上；尾串是"字段+滞后"
 e4x       ``group_zscore(px | tercile(buk))``
-                                    ``scripts/archive/build_alla_e4_interaction_factors.py``
-                                    的文件头设计说明 + ``_group_zscore`` 实现
+                                    的设计说明（该脚本已归档移除）+ ``_group_zscore`` 实现
 llmmcts   ``label``                 该批的 label **就是** ``formula_project``
-                                    （``build_alla_llmmcts_factors.py:51``）
+                                    （该批 builder 未入注册表，2026-12-05 已移除）
 带定义式  ``label``                  一批财务比率的 label 本身就是定义式
                                     （``研发强度=研发TTM/营收TTM``）；判据是等号左边
                                     不含括号/"："（否则是正文里的"="，如

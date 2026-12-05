@@ -80,7 +80,7 @@ def test_formula_gp_deep_nested_matches_eval_tree(mock_panel):
     """GP 深层嵌套公式还原与 eval_tree（DEAP 原语求值）一致。"""
     pytest.importorskip("deap")
     from deap import gp as deap_gp
-    from factor.genetic_mining import build_primitive_set, eval_tree
+    from sideline.genetic_mining import build_primitive_set, eval_tree
 
     formula = "mul(ts_mean_5(close), cs_rank(ts_delta_20(volume)))"
     pset, prim_map = build_primitive_set(["close", "volume", "amount"], (5, 20))

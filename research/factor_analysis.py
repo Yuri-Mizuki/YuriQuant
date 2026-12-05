@@ -9,9 +9,9 @@
 - ``calc_neutral_ic_series``  : 风格中性化后的纯 Alpha IC（依赖 factor.preprocessing）
 
 核心统计量（calc_ic_series / calc_ir / calc_ic_decay / quantile_backtest /
-factor_autocorr）已于 2026-08-29 下沉至 ``stats/ic.py`` 并在此 re-export——
-factor/model/optimize/monitoring 等核心包请直接从 stats 导入，勿再经本模块
-（此前 factor→research 反向依赖造成包级循环）。
+factor_autocorr / ic_stats）唯一真源是 ``stats.ic``，调用方直接从这里导入。
+本模块只保留需要 ``factor.preprocessing`` 的三件研究级 API，不再做转出口
+（2026-12-06 收口：同函数两条 import 路径会让口径对比失去意义）。
 
 所有函数接收:
 - factor_panel: DataFrame(date, code), 因子值
@@ -21,8 +21,8 @@ from __future__ import annotations
 
 import pandas as pd
 
-from factor.preprocessing import neutralize, build_style_covariates
-from stats.ic import (  # noqa: F401  re-export：保持历史 import 路径可用
+from factor.preprocessing import build_style_covariates, neutralize
+from stats.ic import (
     calc_ic_decay,
     calc_ic_series,
     calc_ir,
@@ -32,8 +32,6 @@ from stats.ic import (  # noqa: F401  re-export：保持历史 import 路径可�
 )
 
 __all__ = [
-    "calc_ic_series", "calc_ir", "calc_ic_decay",
-    "quantile_backtest", "factor_autocorr",
     "standard_factor_summary", "factor_summary", "calc_neutral_ic_series",
 ]
 

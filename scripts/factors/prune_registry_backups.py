@@ -49,7 +49,6 @@ from research.alla_common import ds_root  # noqa: E402
 SCAN_GLOBS = (
     "reports/**/*.md",
     "TODO.md",
-    "TODO_ARCHIVE.md",
     "scripts/**/*.py",
     "config/**/*.yaml",
     "monitoring/**/*.py",

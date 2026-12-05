@@ -3,7 +3,7 @@
 
 实盘信号板（``etf_champ_signals``）的生产档 ``monthly`` / ``balanced`` 全部由本模块
 派生；退役档 ``core`` 以 ``RETIRED_CORE`` 保留，避免"回测用一套参数、下单用另一套"
-的漂移。改参数只改这里，``tests/test_etf_contest_spec.py`` 会断言一致性。
+的漂移。改参数只改这里，``tests/strategy/test_etf_contest_spec.py`` 会断言一致性。
 
 🚨 **2026-11-19 去比赛化**：策略回到正常（非比赛）口径 ——
 ① 池子恢复 50 只（``EXCLUDED_5`` 只作历史复现保留，不再默认屏蔽）；

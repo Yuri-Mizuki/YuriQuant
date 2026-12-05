@@ -1,7 +1,7 @@
 # reports/ — 产出物索引与结论速查
 
 > 本目录整体被 gitignore（`.gitignore:23`），**任何删除都无法经 git 恢复**。
-> 研究结论的唯一真源是根目录 [`TODO.md`](../TODO.md)（收口结论归档于 [`TODO_ARCHIVE.md`](../TODO_ARCHIVE.md) 三册）。
+> 研究结论的唯一真源是根目录 [`TODO.md`](../TODO.md)。
 > 本文件只做索引：每个目录一行——是什么 / 一句话结论 / 判定。口径、证据、复现命令以各目录 `README.md` 为准。
 > 各子目录如另有 README（如 `textmining/README.md`），以子 README 为准。
 > 索引只收**现存目录**；已消失的目录见 §三「落地目录已清理」（2026-11-25 全量对账后）。
@@ -236,7 +236,7 @@
 | `views_arm_920` | 观点注入三臂零增量（BL 跑输等权、特征复制臂结构性零作用）；bp 观点本身正确，败在注入机制 | 判负 |
 | `views_arm_920_smoke` | 观点注入冒烟臂 | 判负（随父实验） |
 | `cvar_arm_920` | CVaR QP 组合臂：Sharpe +0.026 但换手 3.7× 且年化更低，buffer(15/40) 帕累托占优 | 判负 |
-| `batch_920_consolidated` | 920 治理批次 1–14 收尾对照表（该系列全部裁决的集中证据，TODO_ARCHIVE 多处指向） | 工具保留 |
+| `batch_920_consolidated` | 920 治理批次 1–14 收尾对照表（该系列全部裁决的集中证据） | 工具保留 |
 | `rebuild_impact_920` | 面板重建对定版信号差量分析；定案 λ/h1020/buffer 一律不动、报数窗口定 2019 起（`v2-dingban`） | 归档 |
 | `panel_leak_audit` | 全库面板前视体检：把「哪几块面板还在用未来数据」变成清单 + 重建前后同判据对照 | 工具保留 |
 | `frontier_audit_920_reval` | A1/A2 增量方向 920 复验三臂全败（负向 overlay / 二阶融合 / h60 第二策略），A1/A2 线关闭 | 判负 |
@@ -270,7 +270,6 @@
 | `portfolio_phase2` `portfolio_phase2_full` `portfolio_phase2_full_parts` | 组合优化 Phase 2 全量臂：无稳健超额（RL/QP 线收口） | 判负 |
 | `focus_signal_compare` | focus 信号对比探针（脚本已删 2026-11-28，结论归 `focus_upgrade`） | 归档 |
 | `alla_daily_solo_f50` | solo f50 口径出榜历史产物（2026-11-02 停） | 归档 |
-| `signal_ic_compare` | f50/f80/old caliber IC 对照快照 | 归档 |
 | `style_attribution` | 定版持仓风格归因产物（`scripts/portfolio/style_attribution.py`） | 工具保留 |
 | `library_metadata_backfill` | 因子库 family 100% / formula 90.3% 回填记录 | 归档 |
 | `new_source_scan` | 新数据源复核：本地数据已榨干 | 判负 |
@@ -283,7 +282,7 @@
 
 ### 1.3 文档与散件
 
-- `docs/` 自成体系，导航见 `reports/docs/README.md`；研报研读笔记在 `docs/research_notes/`（被 TODO_ARCHIVE 册Ⅱ 指针引用，不做合并）。
+- `docs/` 自成体系，导航见 `reports/docs/README.md`；研报研读笔记在 `docs/research_notes/`（不做合并）。
 - 主要笔记：`docs/research_notes/文本选股研报解读与数据源调研.md`、`docs/research_notes/另类数据调研三部曲_2026-09-20.md`、`docs/research_notes/短板匹配与微信文章研读_2026-09-22.md`、`docs/research_notes/国泰海通七维共振_方法论评述_2026-11-02.md`（其余篇目见该目录）。
 - 关键文档：`docs/design/yuriquant_project_overview/`、`docs/design/yuriquant_model_layer_design/`、`docs/design/yuriquant_training_discipline/`（三条设计说明）；`docs/另类数据管道_数据源说明.md`；`docs/consistency_checks/`（研报口径与公平性核对）；`archive/ml-synthesis-hs300-report/`（已归档 ML 合成交付报告）。
 - 历史清理记录（原 §四，2026-11-25 迁出）：`reports/docs/archive/清理记录_2026-11-25.md`。
@@ -293,7 +292,7 @@
 | 文件 | 说明 | 硬引用点 |
 |---|---|---|
 | `experiments.csv` | 实验台账 | `research/experiments.py:35`（`DEFAULT_PATH`） |
-| `intraday_stat_checkup.csv` | 分钟统计因子体检报告（结论录于 TODO_ARCHIVE 册Ⅰ §一） | `scripts/factors/build_intraday_stat_factors.py:271` |
+| `intraday_stat_checkup.csv` | 分钟统计因子体检报告（结论已收口） | `scripts/factors/build_intraday_stat_factors.py:271` |
 
 > 根目录除 `README.md` 外只允许上述 2 个接口文件，移动即静默断链。
 
@@ -305,8 +304,8 @@
 
 ### 1.6 归类约定（**长期规则，新产出必须遵守**）
 
-> 2026-11-25 压缩时误删，同批复原。`scripts/README.md`、`TODO_ARCHIVE.md`、
-> `reports/docs/README.md` 共 5 处引用本节，删了就是死链。
+> 2026-11-25 压缩时误删，同批复原。`scripts/README.md`、`reports/docs/README.md`
+> 共 4 处引用本节，删了就是死链。
 
 | 产出类型 | 去处 | 命名 |
 |---|---|---|
@@ -326,7 +325,7 @@
 1. **新实验用工具建目录，别手敲 `mkdir`** ——
    `python -m scripts.data_tools.new_experiment <名> --desc "<假设>" --script <脚本>`，
    一条命令建目录 + 四要素模板 + 在 §结论速查 登记 `进行中`。手敲的目录没有判定行，
-   `docs_lint --check` 直接 rc=1。
+   以后没人知道它是什么、能不能删。
 2. **临时件带 `_` 前缀且只放 `_tmp/`**，当天清；落根目录的 `_` 文件视为待清理。
 3. **移动前先查引用** —— `grep -rn "<文件名>" --include=*.py --include=*.md .`；
    有命中就保持原位或同步改代码并跑测试。`reports/` 整体 gitignored，删除不可经 git 恢复。
@@ -345,7 +344,7 @@
 | `slow` / 慢信号 | 基本面族中性化面板合成的低频信号（`fundamental_blend::build_slow_panel`） | `evaluation/fundamental_blend.py` |
 | `f50` / `f80` | 特征预算 50/80 席（入模因子数）；f50 为现行定版 | `evaluation/caliber.py` + `config/baselines.yaml` |
 | `ab_f50` / `ab_f80` | A/B 对照臂（ab = A/B 对照）：f50/f80 特征预算的滚动 pred 产物族 | `caliber.SIGNALS` + `reports/alla_rolling_ab_f50/` |
-| `920` / `882` | 因子库口径代号：920 = 现行定版库（对照旧 882 ortho 口径）；见到的 `*_920` 脚本/目录由此来 | `caliber.py` + `TODO_ARCHIVE` 册Ⅰ |
+| `920` / `882` | 因子库口径代号：920 = 现行定版库（对照旧 882 ortho 口径）；见到的 `*_920` 脚本/目录由此来 | `caliber.py` |
 | `panels` / `panels_neu` / `panels_neu_fundind` | 因子库三层面板：原始 → 中性化（neu = neutralized）→ 基本面族只剥行业覆盖层（fundind = fundamental-industry）。顺序敏感：重建必须 _base→panels→neu→fundind | `scripts/builders/build_alla_factor_neutralized*.py` + `rebuild_panel_library.py` |
 | `yqcore` | YQ 核心股票产品线（唯一拼法，2026-11-28 起连写；产物目录 `reports/yqcore/`） | `strategy/registry.py`（装配）+ `strategy/catalog.py`（展示） |
 | `k8` / `k15` | 股票线集中档位：TopK 持仓数 8/15（k8 另加每申万一级 ≤1 只） | `strategy/registry.py` `TIERS` |
@@ -419,7 +418,7 @@ model层 / ML合成，其余已删、可重跑复现——结论见 §三.13~17�
 ### 落地目录已清理，仅存判定（2026-11-25 全量对账）
 
 全量对账发现索引里有 90 个目录条目指向 `reports/` 下**已不存在**的目录（2026-11-18 起的多轮
-瘦身只删产物、没回头改索引）。这些条目的结论多数已在 `TODO_ARCHIVE.md` 或清理记录里留档，
+瘦身只删产物、没回头改索引）。这些条目的结论多数在清理记录里留档，
 索引行已删。当时误挂进本小节的 7 个**现存**目录（`blend_weight_920`、`new_source_scan`、
 `vol_target_920(_const)`、`gflownet_ckpt`、`_rebuild_logs`、`buffer_sweep_p2(_v2)`、
 `e2e_backtest`）已于 2026-11-28 归位 §结论速查——它们在盘、有判定，不算已清理。

@@ -286,6 +286,8 @@ def test_build_panel_market_cap(tmp_path: Path, mock_ds):
     cfg = {"universe": {"index_code": "000300.SH", "adjust": "backward"}}
 
     from data.cache_helpers import build_panel
+    import numpy as np
+
     panel, _ = build_panel(cfg, 20230101, 20231231, cache=cache, include_market_cap=True)
 
     assert "close_m" in panel
@@ -296,7 +298,12 @@ def test_build_panel_market_cap(tmp_path: Path, mock_ds):
     assert panel["market_cap"].shape == panel["close"].shape
     assert panel["mask"].shape == panel["close"].shape
     mc_pos = panel["market_cap"].dropna(how="all")
-    assert (mc_pos > 0).all().all()
+    # 允许 NaN（未上市 / 缺股本），但**有效值必须为正**：0 或负市值会被下游当作
+    # 合法值参与排序，把该股推到市值最小端（2026-12-05 修断言：原写法把 NaN 也
+    # 判为 False，与上一行注释「均为正或 NaN」自相矛盾）。
+    vals = mc_pos.to_numpy(dtype=float).ravel()
+    valid = vals[np.isfinite(vals)]
+    assert valid.size and (valid > 0).all()
 
 
 def test_build_panel_returns_masked(tmp_path: Path, mock_ds):

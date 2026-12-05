@@ -262,3 +262,25 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def upsert_daily_panel(
+    date,
+    scores: pd.Series,
+    path: Path | str | None = None,
+) -> Path:
+    """把**单日截面**并入 ``p2_focus_a15`` 面板（同日覆盖，其余日期保持不变）。
+
+    出榜链每天算的这批分数就是面板的当日一行；写回后，回测（读面板）与纸面账户
+    （跑回测到当日）看到的是同一份信号，不再各读一份 CSV / 面板。
+    """
+    p = Path(path) if path is not None else (
+        DEFAULT_PRED_DIR / "pred" / "p2_focus_a15__h1.parquet")
+    ts = pd.Timestamp(date)
+    base = pd.read_parquet(p) if p.exists() else pd.DataFrame()
+    if not base.empty:
+        base = base.drop(index=ts, errors="ignore")
+    row = scores.rename(ts).to_frame().T.astype("float32")
+    out = pd.concat([base, row]).sort_index() if not base.empty else row
+    write_parquet_atomic(out, p)
+    return p

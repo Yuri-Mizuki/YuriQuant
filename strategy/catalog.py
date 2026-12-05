@@ -9,8 +9,8 @@
 - 事件驱动：``strategy/event_driven.py``（事件定义 + 日频组合回测）
 
 为什么要有这层：一条策略的名字/入口/报告目录此前散在代码、README、前端文案三处，
-加一档或改名必漏一处。``scripts/reporting/strategy_home.py`` 的首页卡片按本表生成；
-新增策略只在 ``CATALOG`` 加一条，前端不再手抄。
+加一档或改名必漏一处。``scripts/reporting/export_site_data.py`` 导出的前端控制台
+（``web/``）按本表渲染首页卡片；新增策略只在 ``CATALOG`` 加一条，前端不再手抄。
 
 **不统一策略接口**：ETF 是端到端策略（选标 + 加权 + 波动目标都在类里），股票线是
 纯排序壳（alpha 由 ``model/`` + ``factor/`` 产出）。两者共用 ``strategy.base.Strategy``
@@ -51,7 +51,7 @@ CATALOG: dict[str, StrategyEntry] = {
     "yqcore-focus-k8": StrategyEntry(
         key="yqcore-focus-k8", label="股票多因子 · K8", kind="alpha", order=30,
         card=True,
-        runner="python -m scripts.live.yqcore --preset dingban",
+        runner="python -m scripts.live.yqcore rank",
         report_dir="reports/yqcore",
         href="strategies/yqcore-focus-k8.html",
         page="yqcore-focus-k8.html",
@@ -59,7 +59,7 @@ CATALOG: dict[str, StrategyEntry] = {
     "yqcore-focus-k15": StrategyEntry(
         key="yqcore-focus-k15", label="股票多因子 · K15", kind="alpha", order=31,
         card=True,
-        runner="python -m scripts.live.yqcore --preset dingban",
+        runner="python -m scripts.live.yqcore rank",
         report_dir="reports/yqcore",
         href="strategies/yqcore-focus-k15.html",
         page="yqcore-focus-k15.html",
@@ -67,7 +67,7 @@ CATALOG: dict[str, StrategyEntry] = {
     "yqcore-breadth": StrategyEntry(
         key="yqcore-breadth", label="股票多因子 · 广度档", kind="alpha", order=32,
         card=True,
-        runner="python -m scripts.live.yqcore --preset dingban",
+        runner="python -m scripts.live.yqcore rank",
         report_dir="reports/yqcore",
         href="strategies/yqcore-breadth.html",
         page="yqcore-breadth.html",

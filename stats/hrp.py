@@ -1,7 +1,7 @@
 """HRP（López de Prado 2016）：层次聚类 + 递归二分 + 逆方差。**唯一真源**。
 
-从 ``optimize.solver`` 下沉（2026-11-25）：``strategy.etf_rotation`` 也要 HRP，
-而分层规则禁止 ``strategy`` import ``optimize``。算法本身只依赖
+从 ``sideline/optimizer/solver.py`` 下沉（2026-11-25）：``strategy.etf_rotation`` 也要 HRP，
+而分层规则禁止 ``strategy`` import ``sideline``。算法本身只依赖
 numpy/pandas/scipy，属统计原语。
 
 历史坑：曾有两份同名实现，``linkage_method`` 一个 ``single`` 一个 ``ward``、

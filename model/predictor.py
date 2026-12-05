@@ -47,7 +47,7 @@ __all__ = [
 def grid_of(features: Mapping[str, pd.DataFrame],
             target: pd.DataFrame | None = None) -> tuple[pd.Index, pd.Index]:
     """所有特征面板（+可选目标面板）的 (date, code) 交集网格（公开 API：
-    同包 views.py 等兄弟模块也走此入口，私有名守卫 test_layering 强制）。"""
+    供同包特征/评估模块统一入口，私有名守卫（tests/guards/test_structure.py）强制）。"""
     if not features:
         raise ValueError("features 为空")
     idx = None

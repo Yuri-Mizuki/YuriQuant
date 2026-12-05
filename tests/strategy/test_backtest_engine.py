@@ -428,3 +428,42 @@ def test_hGreater1_horizon_shorter_than_interval_still_raises():
                         short_costs=ShortCostModel(borrow_rate=0))
     with pytest.raises(ValueError, match="跨度"):
         bt.run(fp, fwd5, horizon=5)  # D 频跨度 1 < 5
+
+
+def _last_day_panels():
+    """末日恰为调仓日的最小面板（A 先强后弱，末日换到 B）。"""
+    dates = pd.bdate_range("2024-01-01", periods=6)
+    fp = pd.DataFrame({"A": [3, 3, 3, 3, 3, 1], "B": [1, 1, 1, 1, 1, 3],
+                       "C": [0, 0, 0, 0, 0, 0]}, index=dates, dtype=float)
+    rp = pd.DataFrame(0.01, index=dates, columns=["A", "B", "C"])
+    return dates, fp, rp
+
+
+def test_last_day_rebalance_skipped_by_default():
+    """默认口径：末日调仓跳过（回测里新权重没有后续收益可检验）。"""
+    dates, fp, rp = _last_day_panels()
+    bt = VectorBacktest(EqualWeightTop1(), rebalance_freq="M",
+                        costs=_zero_costs(), short_costs=ShortCostModel(borrow_rate=0))
+    res = bt.run(fp, rp, rebalance_days={dates[-1]})
+    assert res.turnover_series.dropna().empty
+    assert float(res.weights_history.loc[dates[-1], "B"]) == 0.0
+
+
+def test_allow_last_rebalance_fills_end_of_window_snapshot():
+    """纸面账户口径：末日调仓必须落地，否则账户永远停在上一期。
+
+    2026-12-06 事故：月频 K8 的 12-04 调仓被末日规则静默跳过，页面整月显示
+    11-03 建仓。这里锁住开关的行为：末行权重换成新目标、换手与成本照常记账。
+    """
+    dates, fp, rp = _last_day_panels()
+    bt = VectorBacktest(EqualWeightTop1(), rebalance_freq="M",
+                        costs=_zero_costs(), short_costs=ShortCostModel(borrow_rate=0))
+    # 倒数第三个交易日建 A，末日换 B
+    res = bt.run(fp, rp, rebalance_days={dates[-3], dates[-1]},
+                 allow_last_rebalance=True)
+    assert float(res.weights_history.loc[dates[-1], "B"]) == pytest.approx(1.0)
+    assert float(res.weights_history.loc[dates[-1], "A"]) == pytest.approx(0.0)
+    assert float(res.turnover_series.loc[dates[-1]]) == pytest.approx(1.0)
+    # 全仓 A→B 的当日：旧权重 A 赚 1%（无执行价拆分面板时走收盘口径）
+    assert res.daily_returns.iloc[-1] == pytest.approx(0.01)
+    assert float(res.weights_history.loc[dates[-1]].sum()) == pytest.approx(1.0)

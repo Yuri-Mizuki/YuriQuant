@@ -16,10 +16,10 @@ def test_requires_subcommand():
         build_parser().parse_args([])
 
 
-def test_rank_defaults_to_dingban_preset():
-    """出榜候选必须是定版 dingban（族内 default），不是 legacy。"""
+def test_rank_defaults_to_both_production_presets():
+    """出榜缺省一次产两份榜：breadth 吃 _defv、K8 纸面账户吃 _solo（2026-12-05）。"""
     a = build_parser().parse_args(["rank"])
-    assert a.preset == "dingban"
+    assert a.preset == "dingban,focus"
     assert a.cmd == "rank"
     assert a.func.__name__ == "cmd_rank"
 
@@ -50,9 +50,11 @@ def test_holdings_all_flag():
     assert build_parser().parse_args(["holdings", "--all"]).all is True
 
 
-def test_rank_rejects_unknown_preset():
-    with pytest.raises(SystemExit):
-        build_parser().parse_args(["rank", "--preset", "不存在"])
+def test_rank_forwards_preset_verbatim():
+    """预设名的合法校验在 ``alla_daily_rank`` 内做（单一真源），
+    CLI 转发层不再复制一份 choices —— 否则删一个预案要改两处。"""
+    a = build_parser().parse_args(["rank", "--preset", "focus"])
+    assert a.preset == "focus"
 
 
 def test_two_subcommands_are_distinct():

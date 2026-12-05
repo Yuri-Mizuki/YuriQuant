@@ -667,7 +667,7 @@ def neutralize_single(
         残差面板；``panel`` 或 ``covariate`` 任一为 NaN 的位置为 NaN。
 
     与 :func:`neutralize` 的关系（2026-09-10 收口，此前
-    ``factor.gflownet.reward.neutralize_market_cap`` 自实现一份、本模块另有
+    ``sideline.gflownet.reward.neutralize_market_cap`` 自实现一份、本模块另有
     逐日 lstsq 版，同一件事两处维护）：
 
     - 本函数 = **含截距**的单协变量回归残差（行中心化后单变量回归等效于带截距），
@@ -675,7 +675,7 @@ def neutralize_single(
     - :func:`neutralize` 是**多协变量**版（行业哑变量 + 市值 + 风格协变量），
       逐日 lstsq，约 ~1s/因子。2026-09-11 起它在「无行业哑变量」时补
       ``_intercept`` 常数列（见 :func:`neutralize` 的说明），因此**纯市值情形
-      与 :func:`neutralize_single` 等价**（``tests/test_preprocessing.py``
+      与 :func:`neutralize_single` 等价**（``tests/factor/test_preprocessing.py``
       断言 ``max|Δ| < 1e-12``）。此前 docstring 写「差一个截距项」已过时
       （2026-10-19 审计修复）。
 
@@ -763,7 +763,7 @@ def build_style_covariates(
         vol:      过去 N 日波动率 = 日收益的 N 日滚动 std
         turn:     过去 N 日平均换手率 = (volume / TOT_SHARE) 的 N 日滚动均值
 
-    与 scripts/factors/mine_factors.py:_build_htai_neutral_panels 功能等价但
+    与 data/cache_helpers.build_htai_neutral_panels 功能等价但
     提升为 factor 层公共函数，供 IC 计算、监控、入库评估复用。
 
     Args:

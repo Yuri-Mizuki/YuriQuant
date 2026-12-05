@@ -2,22 +2,21 @@
 
 背景（2026-11-03）
 ------------------
-实测 ``reports/`` 114 个目录的判定覆盖率只有 47%，而 ``docs_lint --check`` 全绿
-——旧规则 1 只查「目录名在 55KB 全文出现过」，通配写法一行就能盖住 5 个目录。
+实测 ``reports/`` 114 个目录的判定覆盖率只有 47%，而当时的事后校验全绿
+——因为事后校验只查「目录名在 55KB 全文出现过」，通配写法一行就能盖住 5 个目录。
 
 根因不是「忘了清理」，而是**「建目录」和「写判定」是两个分离的动作**：前者一秒，
 后者十分钟，于是永远只做了前者。攒够几十个之后，清理就得先花半天重新判断
 「这目录是什么、能不能删」——清理的成本随目录数线性增长，而建目录的成本恒为一秒。
 
-本脚本把两件事绑成一个原子操作：没有判定行就建不出目录。配合 ``docs_lint``
-规则 5（无判定即 rc=1），「只建目录不登记」在流程上不可能发生。
+本脚本把两件事绑成一个原子操作：没有判定行就建不出目录——
+「只建目录不登记」在流程上不可能发生，不需要事后校验。
 
 用法::
 
     python -m scripts.data_tools.new_experiment my_probe --desc "我的假设一句话"
-    python -m scripts.data_tools.new_experiment my_probe --script scripts/factors/my_probe.py
+    python -m scripts.data_tools.new_experiment my_probe --script scripts/factors/my_factor_probe.py
 
-建完立刻可跑 ``python -m scripts.data_tools.docs_lint --check`` 确认是绿的。
 """
 from __future__ import annotations
 
@@ -137,7 +136,6 @@ def main(argv: list[str] | None = None) -> int:
     print("\n下一步：")
     print("  1. 跑实验，产物只落本目录")
     print("  2. 收口时填 §〇 结论，并把判定从 `进行中` 改成 采纳/判负/归档/工具保留/事故记录")
-    print("  3. python -m scripts.data_tools.docs_lint --check")
     return 0
 
 

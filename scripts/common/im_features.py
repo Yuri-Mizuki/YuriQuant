@@ -1,7 +1,6 @@
 """``im_*`` 分钟特征装载与评估窗口对齐（GFlowNet / GP 第二层共用口径）。
 
-2026-11-18 从 ``scripts/archive/e2e_common.py`` 提取。原模块拆成三份后：
-
+拆自早期的端到端跑数脚本，现只保留 ``im_*`` 接入部分：
 - 本模块：``im_*`` 接入（数据集参数化，不绑具体库）
 - 删除：``load_daily_data`` / ``load_library_grid_panels`` / ``DATASET`` 等
   HS300 绑定项（读死 ``daily_hs300.parquet`` + ``hs300_2022_2025`` 库）；

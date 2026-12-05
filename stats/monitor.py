@@ -8,8 +8,8 @@ IC 漂移监控统计
 - monitor_ic_series：对现成 IC 序列做全期 vs 近期漂移对比（因子库复用）
 - monitor_report：面板级监控报告（IC 漂移、IR、衰减、自相关）
 
-真源历史：2026-08-29 自 optimize/monitor.py 下沉（optimize 层保留 re-export
-转出口；monitoring/metrics 与 research/factor_library 改为直接消费本模块，
+真源历史：2026-08-29 自 optimize/monitor.py 下沉（该层转出口已于 2026-11-28 删除；
+monitoring/metrics 与 research/factor_library 改为直接消费本模块，
 research↔optimize 包级循环就此解开）。
 """
 from __future__ import annotations

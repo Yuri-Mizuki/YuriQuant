@@ -22,6 +22,14 @@ from config import Config
 from data.cache import DataCache
 from data.point_in_time import lookup_intervals
 
+#: 池名 → 指数代码（单一来源：``update_data --pool`` 与下面的便捷方法共用，
+#: 避免同一个映射在两处各写一份而漂移）。``all_a`` 不对应指数。
+POOL_INDEX: dict[str, str] = {
+    "hs300": "000300.SH",
+    "zz500": "000905.SH",
+    "zz1000": "000852.SH",
+}
+
 
 class Universe:
     """股票池管理器。"""
@@ -49,13 +57,13 @@ class Universe:
 
     # ---- 便捷方法 ----
     def get_hs300(self, date: int) -> list[str]:
-        return self.get_constituent("000300.SH", date)
+        return self.get_constituent(POOL_INDEX["hs300"], date)
 
     def get_zz500(self, date: int) -> list[str]:
-        return self.get_constituent("000905.SH", date)
+        return self.get_constituent(POOL_INDEX["zz500"], date)
 
     def get_zz1000(self, date: int) -> list[str]:
-        return self.get_constituent("000852.SH", date)
+        return self.get_constituent(POOL_INDEX["zz1000"], date)
 
     def get_all_a(self, date: int) -> list[str]:
         """全 A 池：本地缓存 daily_all_a 中**该日处于上市区间**的代码。

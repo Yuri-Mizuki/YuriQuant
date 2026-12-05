@@ -84,12 +84,16 @@ def panel_for(name: str, ctx: cal.CaliberContext) -> pd.DataFrame:
 
 
 def run_tier_backtest(name: str, cost, capital: float, lot_size: int | None,
-                      overlay: str = "", end_align: int = END_ALIGN):
+                      overlay: str = "", end_align: int = END_ALIGN,
+                      allow_last_rebalance: bool = False):
     """跑一个档位的回测，返回 ``(res, ctx, spec)``（``res.weights_history`` 可供归因）。
 
     ``overlay`` 非空时套 ``config/baselines.yaml::overlays.<id>`` 的组合层规则
     （只缩权重，换手/成本/整手仍由引擎算；周频规则走「月频选股日 ∪ 周频倍率
     变化日」的显式调仓计划，与 ``caliber --overlay`` 同一实现）。
+
+    ``allow_last_rebalance=True`` 让数据末日也执行调仓 —— **只有纸面账户快照**
+    需要（否则跨末日的调仓永不落地，账户停在上一期）。报数保持默认 False。
     """
     spec = get_tier(name)
     ctx = cal.load_context(signal=spec.runnable_signal, window="prod",
@@ -112,7 +116,8 @@ def run_tier_backtest(name: str, cost, capital: float, lot_size: int | None,
     bt = cal.VectorBacktest(strategy=strat, rebalance_freq=freq,
                             initial_capital=float(capital), costs=cost)
     res = cal.run_once(bt, ctx, "open", price_panel=px, lot_size=lot_size,
-                       freq=freq, signal_days=signal_days)
+                       freq=freq, signal_days=signal_days,
+                       allow_last_rebalance=allow_last_rebalance)
     return res, ctx, spec
 
 

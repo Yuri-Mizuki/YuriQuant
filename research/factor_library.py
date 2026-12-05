@@ -35,7 +35,7 @@ canonical 回测配置（注册时一次性算好，之后查看/对比都不重
     拆分的理由：合在一起时"便宜入库"没有入口，批量通道只好绕过库入口直写
     registry，于是库分成"有评估的"和"只有面板的"两半。状态用
     ``eval_status``（ingested/evaluated）+ ``evaluated_at`` 显式表达，
-    契约测试见 ``tests/test_factor_library_contract.py``。
+    契约测试见 ``tests/factor_library/test_factor_library_contract.py``。
 
     ⚠️ 耗时结构反直觉（2026-11-02 实测）：三套回测只要 3.3 s，131 s 里
     90% 是 ``ic_decay5``/``monotonicity``/``pfs`` 三个证据列。所以"补评估"
@@ -56,7 +56,7 @@ import pandas as pd
 from backtest.costs import ShortCostModel
 from backtest.engine import VectorBacktest
 from backtest.metrics import PERIODS_PER_YEAR, calc_all_metrics, sharpe_ratio
-from research.factor_analysis import calc_ic_series
+from stats.ic import calc_ic_series
 from research.factor_lib.analytics import FactorAnalyticsMixin
 from research.factor_lib.dup import DUP_INDEX_CACHE as _DUP_INDEX_CACHE
 from research.factor_lib.dup import FactorDupMixin

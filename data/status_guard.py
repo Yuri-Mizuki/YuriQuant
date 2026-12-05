@@ -11,7 +11,8 @@
 直接掉到 **0**，无人报警；定版出榜连续多日混进 23~24 只 ST。
 
 本模块的职责只有一件事：**把「状态表够不够新」变成一个可判定、可报警的事实**，
-供 ``update_data``（数据侧）与出榜链（消费侧）在入口处调用。
+供 ``fetch_status_batched``（数据侧）与出榜链（消费侧）在入口处调用。
+状态表由独立计划任务 ``status_table`` 独占 SDK 连接拉取，不在 ``update_data`` 内。
 
 设计要点
 --------
@@ -27,6 +28,8 @@
 5. **日期新 ≠ 状态新**。补拉按批落盘、可被打断，合并后可能出现「最新日期很新、
    但只有少数标的更新过」。只判日期会给出**假 ok**，故同时校验最后一天的
    股票覆盖率（相对历史单日峰值）。这是 2026-11-10 恢复补拉时暴露的缺口。
+6. **索引只读一次**。日期与覆盖两处判据共用 :func:`_read_index` 的同一份摘要，
+   避免同一张 85MB 表被读两遍。
 """
 from __future__ import annotations
 
@@ -76,51 +79,60 @@ class StatusFreshness:
         return self.severity in ("ok", "unknown")
 
 
+@dataclass(frozen=True)
+class _StatusIndex:
+    """状态表索引摘要（一次读取，供日期与覆盖两处判据共用）。
+
+    ``last_day_codes`` / ``peak_day_codes`` 是覆盖率判据的输入：
+    只看「最后一天是什么日期」会漏掉**部分补拉**——按批落盘中断后，
+    600 只到了 11-10、其余 4959 只停在 10-22，纯日期判据会给出 **ok（假健康）**，
+    而 89% 的标的仍在用旧状态，比直接报断更更危险。
+    分母取「历史单日最大覆盖数」而非写死 5559：覆盖数随上市/退市变化，
+    写死会在扩容后误报。
+    """
+
+    last: pd.Timestamp | None = None
+    rows: int = 0
+    last_day_codes: int = 0
+    peak_day_codes: int = 0
+
+
 def _status_path(cache_root: str | Path | None = None) -> Path:
     root = cache_root or str(Config.cache()["root"])
     return Path(root) / "history_stock_status.parquet"
 
 
-def _last_status_date(path: Path) -> tuple[pd.Timestamp | None, int]:
-    """只读索引，返回（最后日期, 行数）。任何异常都吞掉并返回 (None, 0)。"""
+def _read_index(path: Path) -> _StatusIndex:
+    """只读索引（不读列，85MB 约 0.1s），任何异常都吞掉返回空摘要。"""
     if not path.exists():
-        return None, 0
+        return _StatusIndex()
     try:
         idx = pd.read_parquet(path, columns=[]).index
         if len(idx) == 0:
-            return None, 0
+            return _StatusIndex()
         dates = idx.get_level_values("date")
-        return pd.Timestamp(dates.max()), int(len(idx))
+        counts = pd.Series(1, index=dates, dtype="int32").groupby(level=0).size()
+        last = pd.Timestamp(dates.max())
+        return _StatusIndex(
+            last=last,
+            rows=int(len(idx)),
+            last_day_codes=int(counts.get(last, 0)),
+            peak_day_codes=int(counts.max()),
+        )
     except Exception:  # noqa: BLE001 - 守卫不阻断主流程
-        return None, 0
+        return _StatusIndex()
 
 
-def _coverage_on_last_day(path: Path,
-                          last: pd.Timestamp | None) -> tuple[int, int]:
-    """返回（最后一天实际覆盖的股票数, 历史单日最大覆盖数）。
+def status_incremental_begin(begin: int, cache_root: str | Path | None = None) -> int:
+    """状态表增量起点 = 本地已覆盖的最后日期 + 1 天；无缓存时回退 ``begin``。
 
-    为什么需要：只看「最后一天是什么日期」会漏掉**部分补拉**。补拉脚本按批落盘，
-    中断后合并的结果是「600 只覆盖到 11-10、其余 4959 只停在 10-22」——
-    此时 ``last_date`` 已是 11-10，纯日期判据会给出 **ok（假健康）**，
-    而 89% 的股票仍在用旧状态，比直接报断更更危险。
-
-    用「历史单日最大覆盖数」作分母而不是固定值：覆盖率本就随上市/退市变化，
-    写死 5559 会在扩容后误报。取历史峰值意味着「相对自己最全的一天」看缺口。
+    返回值 > 目标日表示本地已覆盖，调用方应跳过拉取。
     """
-    if last is None or not path.exists():
-        return 0, 0
-    try:
-        # 只读 index，不读列；先取最后一天的覆盖
-        idx = pd.read_parquet(path, columns=[]).index
-        dates = idx.get_level_values("date")
-        counts = pd.Series(1, index=dates).groupby(level=0).size()
-        if len(counts) == 0:
-            return 0, 0
-        peak = int(counts.max())
-        cur = int(counts.get(pd.Timestamp(last), 0))
-        return cur, peak
-    except Exception:  # noqa: BLE001
-        return 0, 0
+    last = _read_index(_status_path(cache_root)).last
+    if last is None:
+        return begin
+    nxt = int((last + pd.Timedelta(days=1)).strftime("%Y%m%d"))
+    return max(begin, nxt)
 
 
 def _trading_days_between(start: pd.Timestamp, end: pd.Timestamp,
@@ -214,8 +226,9 @@ def check_status_freshness(
     """
     lg = logger or log
     path = _status_path(cache_root)
-    last, n_rows = _last_status_date(path)
-    detail = {"path": str(path), "rows": n_rows,
+    idx_sum = _read_index(path)
+    last = idx_sum.last
+    detail = {"path": str(path), "rows": idx_sum.rows,
               "warn_days": warn_days, "error_days": error_days,
               "coverage_min_ratio": coverage_min_ratio}
 
@@ -261,7 +274,7 @@ def check_status_freshness(
 
     # ---- 覆盖率检查：防「部分补拉」造成的假 ok ----
     # 日期到位但只有一小撮股票更新过，等价于绝大多数标的状态仍是旧的。
-    cur_cov, peak_cov = _coverage_on_last_day(path, last)
+    cur_cov, peak_cov = idx_sum.last_day_codes, idx_sum.peak_day_codes
     ratio = (cur_cov / peak_cov) if peak_cov else 1.0
     detail["coverage_last_day"] = cur_cov
     detail["coverage_peak"] = peak_cov
@@ -290,6 +303,7 @@ def check_status_freshness(
 __all__ = [
     "StatusFreshness",
     "check_status_freshness",
+    "status_incremental_begin",
     "DEFAULT_WARN_DAYS",
     "DEFAULT_ERROR_DAYS",
     "DEFAULT_COVERAGE_MIN_RATIO",

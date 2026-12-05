@@ -1,4 +1,5 @@
-# YuriQuant 定时任务单一登记表（2026-12-03 收口：8 个傍晚碎片任务 → 2 个 Windows 任务）
+# YuriQuant 定时任务单一登记表（2026-12-03 收口：8 个傍晚碎片任务 → 2 个 Windows 任务；
+# 2026-12-05 状态表独立成第 3 个任务 → 3 个）
 #
 # 本表是机器可读真源，由 `scripts.common.task_scheduler` 消费：
 #   python -m scripts.common.task_scheduler doctor          # 体检：漂移 / 结果码 / 产物新鲜度
@@ -11,7 +12,7 @@
 #   ${YQ_REPO:...}     仓库根目录
 
 version: 2
-updated: '2026-12-03'
+updated: '2026-12-06'
 
 tasks:
   - key: rebuild_panels
@@ -47,41 +48,23 @@ tasks:
       altdata_daily / alla_daily_rank / yqcore_live / yqcore_live_page / yqcore_picks_page），
       并接入生产 IC 与因子健康度监控，按真实依赖串行编排，彻底消除 SDK 单账号并发撞车与下游抢跑。
 
-  - key: daily_report
-    name: 'WorkBuddy 自动化：全A出榜日报邮件推送'
-    system: workbuddy
-    status: active
-    time: '20:00'
-    schedule: '工作日（周一至周五）'
-    automation_id: 3b31c720-1e3b-4eab-bd0b-db35c7213311
-    product_glob: 'reports/alla_daily_defv/email_body_*.html'
-    description: '检查当日榜单 → 更新生产口径 IC 台账 → 生成日报正文 → 邮件推送 163'
-
-  - key: factor_pipeline
-    name: 'YuriQuant FactorPipeline'
+  - key: status_table
+    name: 'YuriQuant StatusTable'
     system: schtasks
-    status: planned
-    time: '12:00'
+    status: active
+    time: '17:40'
     schedule: daily
     command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
     arguments: >-
-      -m scripts.factors.run_factor_pipeline --skip-build
-      --log-file logs\factor_pipeline_{date}.log
+      -m scripts.ingest.fetch_status_batched
+      --log-file logs\status_table_task_{date}.log
     working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT3H
-    description: '因子流水线编排（评估补齐 → 看板缓存增量，未启用计划任务）'
-
-  - key: minute_tail
-    name: 'YuriQuant MinuteTail'
-    system: schtasks
-    status: planned
-    time: '06:00'
-    schedule: weekly
-    weekday: Monday
-    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
-    arguments: >-
-      -m scripts.ingest.fetch_minute_all --tail 20261121 --end 20261231
-      --pool all_a --log-file logs\minute_tail_{date}.log
-    working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT2H
-    description: '全A 5 分钟数据周更尾巴（未启用计划任务）'
+    execution_limit: PT1H
+    description: '涨跌停/停牌/ST 状态表独占拉取（断点续拉，缺口>5 交易日则退出码 1）'
+    notes: >-
+      2026-12-05 从 update_data 内移出。原因：AmazingData 单账号只允许 1 个并发登录，
+      update_data 里「分离式启动、不等待」的子进程指向的脚本早已被删，每晚以
+      No module named 退出且父进程看不见——状态表自 2026-12-01 起断更。独立任务
+      自己持有 SDK 连接，跑完即退出，退出码如实反映缺口。
+      排在 17:40（daily_close 之前）：出榜用可交易掩码，需要当日状态先就绪；
+      晚于 SDK 发布则本次退出码 1，次日自动续拉补上（分块落盘，不丢进度）。

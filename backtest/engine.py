@@ -252,6 +252,7 @@ class VectorBacktest:
         vol_panel: pd.DataFrame | None = None,
         price_panel: pd.DataFrame | None = None,
         lot_size: int | None = None,
+        allow_last_rebalance: bool = False,
     ) -> BacktestResult:
         """执行回测。
 
@@ -309,6 +310,12 @@ class VectorBacktest:
                      **整手约束**（P1）：目标权重按整手股数取整后回写为可达权重，
                      不足一手的持仓归零、剩余现金留空仓（组合可能欠配）。
             lot_size: 可选，最小交易单位（A 股 100 股/手）。为 None 时不启用整手。
+            allow_last_rebalance: 末行也执行调仓。默认 False —— 回测里末日调仓的
+                     权重没有后续收益可检验，跳过可避免指标虚增。**纸面账户快照**
+                     必须传 True：否则跨数据末日的调仓永远不落地，账户会一直停在
+                     上一期（2026-12-06：月频 K8 的 12-04 调仓被跳过，页面整整
+                     一个月显示 11-03 建仓）。末日调仓的成本/整手照常计入，
+                     仅少了「新权重赚当日收益」那一步。
         Returns:
             BacktestResult
 
@@ -458,7 +465,7 @@ class VectorBacktest:
                 capital *= (1 + gross_ret)
 
             # 1b) 调仓（h=1 在结算之后；h>1 在区间结算之前，保证段收益用新权重）
-            if dates[i] in rebalance_days and i < n_days - 1:
+            if dates[i] in rebalance_days and (i < n_days - 1 or allow_last_rebalance):
                 factor_vals = fp.iloc[i].dropna()
                 buy_row = buyable_values[i] if buyable_values is not None else None
                 sell_row = sellable_values[i] if sellable_values is not None else None

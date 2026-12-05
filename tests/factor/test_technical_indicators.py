@@ -9,7 +9,7 @@ import pandas as pd
 from factor.operators import (
     TECH_OPS, adx, aroonosc, boll_pctb, ht_dcphase, kama, obv, rsi,
 )
-from factor.genetic_mining import build_primitive_set, eval_tree
+from sideline.genetic_mining import build_primitive_set, eval_tree
 
 
 def _mock_ohlcv(n_days=120, n_codes=10, seed=11):

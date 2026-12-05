@@ -126,7 +126,8 @@ def factor_test(pred_panel: pd.DataFrame, fwd: pd.DataFrame, close: pd.DataFrame
     Returns:
         {summary_sparse, summary_hold, layer_nav, ic_sparse, ic_hold, monthly_ic}
     """
-    from research.factor_analysis import calc_ic_series, quantile_backtest, standard_factor_summary
+    from research.factor_analysis import standard_factor_summary
+    from stats.ic import calc_ic_series, quantile_backtest
 
     common = fwd.dropna(how="all").index
     sparse = pred_panel.reindex(index=common)

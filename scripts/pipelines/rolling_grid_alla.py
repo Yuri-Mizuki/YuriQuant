@@ -29,7 +29,7 @@
 用法（--preproc 未指定时回退 zscore 对照臂并告警；--preproc ortho 直写
 reports/alla_rolling_ortho/，重跑既有臂须配 --out-tag 防覆盖）:
     python scripts/pipelines/rolling_grid_alla.py --preproc ortho --stage all        # 全流程（断点续跑）
-    python scripts/pipelines/rolling_grid_alla.py --stage prep                       # _base 重建（与 --preproc 无关）
+    python scripts/pipelines/rolling_grid_alla.py --stage prep                       # _base 重建（转调 base_prep，与 --preproc 无关）
     python scripts/pipelines/rolling_grid_alla.py --preproc ortho --stage predict --horizons 1
     python scripts/pipelines/rolling_grid_alla.py --preproc ortho --stage backtest
     python scripts/pipelines/rolling_grid_alla.py --preproc ortho --stage all --quick # 冒烟：1年×h1×gbdt
@@ -81,7 +81,6 @@ OUT = Path("reports") / "alla_rolling"
 PANELS_DIR: Path | None = None   # --preproc ortho 时指向 panels_neu 中性化面板
 # --preproc mixed：基本面/股东族逐因子指向 panels_neu，量价仍用 panels（混合口径）
 NAME_DIR: dict[str, Path] | None = None
-PANEL_BEGIN = 20160701          # 因子面板起点（预热后）
 YEARS = list(range(2018, 2027))  # 目标年份（最后一年到数据末端，为部分年）
 HORIZONS = [1, 5, 10, 20]
 
@@ -155,7 +154,7 @@ MODEL_FILTER: tuple[str, ...] = ()
 #: pred 就永远停在旧日期；而全量重训 9 年 × 4 视野约 2–3 小时，只为最后 6 周。
 #: 安全前提：训练窗 = 折起点前 ``max_train`` 日（500），追加未来数据不会改变
 #: 任何历史折的训练集 ⇒ 早年份预测不变，只补最后一年是等价的（见
-#: ``tests/test_rolling_incremental.py`` 的折集合断言）。
+#: ``tests/factor/test_rolling_incremental.py`` 的折集合断言）。
 PREDICT_YEARS: list[int] | None = None
 
 #: ``--force-predict``：忽略指纹跳过、强制重训所选年份（全量传此开关）。
@@ -171,7 +170,7 @@ FORCE_PREDICT = False
 # CLI: --tradable-labels（须配 --out-tag 防覆盖主实验产物）
 USE_TRADABLE_LABELS: bool = False
 
-# 标签工程三臂（2026-10-04 立项，TODO_ARCHIVE 册Ⅱ §二 标签工程双论文转译）：
+# 标签工程三臂（2026-10-04 立项，双论文转译）：
 #   LABEL_MODE   rank（默认，主实验口径）/ gauss_rank（Label Alchemy SSRN 7494298：
 #                截面正态得分，其 15 标签中最佳形态 1.74 vs raw 0.68）/ zscore / raw
 #   LABEL_WINDOW cc（默认，close→close）/ co（Label Horizon Paradox arXiv 2602.03395：
@@ -245,7 +244,7 @@ NEWS_FEATURE_PANELS: tuple[str, ...] = (
 # ---------------------------------------------------------------------------
 # RRE 秩稳定性筛选（2026-09-14 接入）：剔除"排名天天变"的高换手因子。
 # 出处：国金 AlphaEval（系列之二十四），项目内既有实现在
-#   factor/gflownet/selection.py::select_low_corr（GFlowNet 路径）与
+#   sideline/gflownet/selection.py::select_low_corr（GFlowNet 路径）与
 #   scripts/archive/factor_screening.py::rre_filter（读 registry 的 autocorr）。
 # 本链路上 registry 的 autocorr 只有 26/937 有值（仅 register 通道产出），
 # 故此处直接从面板现算，且复用 select_features_for_year 里 DPP 已加载的
@@ -272,7 +271,6 @@ IC_SOURCE: str = "raw"
 FREQ_BY_HORIZON = {1: ["D", "W", "M"], 5: ["M"], 10: ["M"], 20: ["2M"]}
 NEUT_VARIANTS = [True, False]
 FRACS = [0.20, 0.10]
-BENCH_INDEX = Config.benchmarks()["all_a"]   # 上证指数（全A 组合对照；真源 config.benchmarks）
 
 # 子网格 smallcap：聚焦验证 A股小盘溢价 + 集中度 + 信号加权。
 SC_MODEL_DEFAULT = "gbdt"       # 子网格出厂模型（--sc-model 可覆盖，如 ens_h1h5）
@@ -331,184 +329,16 @@ def _build_model_grid(include_extra: bool = False) -> dict[str, dict]:
 # ---------------------------------------------------------------------------
 # Phase A: 基础面板（一次构建，落盘复用）
 # ---------------------------------------------------------------------------
-def _shares_panel(eq: pd.DataFrame, index, columns) -> pd.DataFrame:
-    """equity_structure 事件表 → 日频总股本面板（单位：股，groupby 向量化）。"""
-    out = pd.DataFrame(np.nan, index=index, columns=columns, dtype=float)
-    if eq is None or eq.empty or "tot_share" not in eq.columns:
-        return out
-    df = eq[eq["code"].isin(columns)][["code", "change_date", "tot_share"]].copy()
-    df["change_date"] = pd.to_datetime(df["change_date"])
-    df = df.dropna(subset=["tot_share"]).drop_duplicates(
-        subset=["code", "change_date"], keep="last")
-    wide = df.pivot(index="change_date", columns="code", values="tot_share").sort_index()
-    wide = wide.reindex(index=sorted(set(wide.index) | set(index))).ffill()
-    wide = wide.reindex(columns=columns)
-    common = index.intersection(wide.index)
-    out.loc[common] = wide.loc[common].to_numpy()
-    return out * 10000.0
-
-
-def _warn_duplicate_base(base: Path) -> None:
-    """prep 前检查：其他臂的 _base 是否与本臂完全相同（只读，永不阻断）。
-
-    `stage_prep()` 的输出与 `--preproc` / `--ablation` 无关，因此各臂的 `_base/`
-    内容字节级相同、纯属重复（实测四臂 14 文件 md5 全等）。历史教训：删臂时
-    主产物删干净了，`_base/` 却因每次 prep 都重建而长期潜伏（`mixed`/`nofund`
-    各残留 446MB）。这里只做提示，不自动删除——删除仍由人工确认。
-
-    代价：md5 一遍约 446MB × N 臂，数秒级；仅在 prep 时发生，可接受。
-    """
-    import hashlib
-
-    def _digest(fp: Path) -> str:
-        h = hashlib.md5()
-        with open(fp, "rb") as fh:
-            while True:
-                b = fh.read(1 << 20)
-                if not b:
-                    break
-                h.update(b)
-        return h.hexdigest()
-
-    reports = Path("reports")
-    if not reports.is_dir():
-        return
-    # 只比对一个有代表性的中等大小文件，避免全量 md5 拖慢 prep
-    probe = "tradable_mask.parquet"
-    mine = base / probe
-    if not mine.exists():
-        return  # 本臂首建，无重复可言
-    my_sum = _digest(mine)
-
-    dups: list[str] = []
-    mine_resolved = base.resolve()
-    for arm_dir in sorted(p for p in reports.iterdir() if p.is_dir()):
-        other = arm_dir / "_base"
-        # 用 resolve() 比较，避免相对/绝对、`..`、大小写等写法差异导致自比较失效
-        if other.resolve() == mine_resolved or not (other / probe).exists():
-            continue
-        if _digest(other / probe) == my_sum:
-            dups.append(arm_dir.name)
-
-    if dups:
-        log.warning(
-            "⚠️ %s/_base 与以下臂的 _base 内容相同（纯重复，可安全删除以省 %s 每份）：%s。"
-            " 结论：prep 产物与 --preproc 无关，各臂 _base 必然一致；"
-            "已归档的臂可在确认无引用后删除其 _base/。",
-            OUT.name, "约 446MB", ", ".join(dups),
-        )
-
-
 def stage_prep():
-    """构建回测所需基础面板：复权价、风格协变量、可交易掩码、基准。
+    """基础面板（复权价/市值/协变量/掩码/基准）—— 委托 :mod:`scripts.pipelines.base_prep`。
 
-    掩码恒生成**两份**，各自绑定一种成交口径，不再提供取样日开关：
-
-    * ``tradable_mask.parquet`` —— ``execution_lag=1``，``mask[T]`` = T 与 T+1
-      都可交易。**只用于选股 / 标签过滤**（对称掩码会把卖不出的票也剔掉）。
-    * ``tradable_mask_same_day.parquet`` —— ``execution_lag=0``，``mask[T]``
-      只判 T 日。
-
-    每份同时落**方向掩码** ``buyable_mask*.parquet`` / ``sellable_mask*.parquet``：
-    回测引擎在**成交日那一行**读方向掩码，做「不可买不加仓 / 不可卖不减仓」的
-    单边约束（不可交易 ≠ 目标权重 0，见 ``data/tradability.py`` 的执行口径铁律）。
-    混用取样日会引入未来状态或漏剔，量级见
-    ``reports/docs/consistency_checks/掩码顺序_offbyone_审计.md``。
+    prep 产物是**生产数据**（``reports/alla_rolling/_base`` 的 20+ 消费者含
+    ``evaluation.caliber`` / ``monitoring`` / 多个 builder），2026-12-06 起实现
+    归生产入口 ``base_prep``，本实验脚本只是转调，不再持有第二份。
     """
-    from config import Config
-    from data.cache import DataCache
-    from data.cache_helpers import load_index_returns
-    from data.industry import IndustryClassification
-    from data.offline import OfflineQuietDataSource
-    from factor.preprocessing import build_style_covariates
+    from scripts.pipelines.base_prep import build_base_panels
 
-    t0 = time.time()
-    base = OUT / "_base"
-    _warn_duplicate_base(base)
-    base.mkdir(parents=True, exist_ok=True)
-    cache_root = Path(str(Config.cache()["root"]))
-
-    daily = pd.read_parquet(cache_root / "daily_all_a.parquet")
-    daily.index = daily.index.set_levels(
-        daily.index.levels[0].normalize(), level=0)
-    daily = daily[daily.index.get_level_values(0) >= pd.Timestamp(str(PANEL_BEGIN))]
-    d = daily.reset_index()
-    d["date"] = d["date"].dt.normalize()
-
-    def _panel(col):
-        return d.pivot(index="date", columns="code", values=col).sort_index()
-
-    o, hi, lo, c = _panel("open"), _panel("high"), _panel("low"), _panel("close")
-    v = _panel("volume")
-    raw_close = c.copy()
-
-    amt = _panel("amount")
-    bf = pd.read_parquet(cache_root / "backward_factor.parquet")
-    bf = bf[[x for x in c.columns if x in bf.columns]]
-    f = bf.reindex(index=c.index, columns=c.columns).ffill()
-    for pnl in (o, hi, lo, c):
-        pnl[:] = pnl.values * f.values
-    # 次日执行价模式的执行价面板：开盘价 / 当日 VWAP（amount/volume × 后复权）
-    vwap_adj = ((amt / v.replace(0, np.nan)) * f).astype(np.float32)
-    vwap_adj = vwap_adj.replace([np.inf, -np.inf], np.nan)
-    write_parquet_atomic(o.astype(np.float32), base / "open_adj.parquet")
-    write_parquet_atomic(vwap_adj, base / "vwap_adj.parquet")
-    log.info("复权面板: %d 日 × %d 股（%s ~ %s）", len(c), c.shape[1],
-             c.index[0].date(), c.index[-1].date())
-    write_parquet_atomic(c.astype(np.float32), base / "close_adj.parquet")
-    write_parquet_atomic(raw_close.astype(np.float32), base / "close_raw.parquet")
-
-    # 市值（未复权 close × 总股本，市场真实口径）
-    eq = pd.read_parquet(cache_root / "equity_structure.parquet")
-    shares = _shares_panel(eq, c.index, c.columns)
-    mktcap = (shares * raw_close).astype(np.float32)
-    write_parquet_atomic(mktcap, base / "market_cap.parquet")
-    log.info("市值面板完成（覆盖 %.2f）", float(mktcap.notna().mean().mean()))
-
-    # 风格协变量（中性化用）
-    cache = DataCache(OfflineQuietDataSource())
-    industry = IndustryClassification(cache, level=1).get_industry_panel(
-        list(c.columns), c.index)
-    write_parquet_atomic(industry, base / "industry.parquet")
-    cov = build_style_covariates(
-        {"close": c, "volume": v, "tot_share": shares},
-        market_cap_panel=mktcap, industry_panel=industry)
-    for k, pnl in cov.items():
-        if k == "industry":
-            write_parquet_atomic(pnl, base / f"cov_{k}.parquet")   # 字符串行业代码，原样保存
-        else:
-            write_parquet_atomic(pnl.astype(np.float32), base / f"cov_{k}.parquet")
-    log.info("风格协变量: %s", list(cov))
-
-    # 可执行性掩码（涨跌停封板/停牌/ST；状态表 2019 起，2018 视为可交易）
-    # 两份、各自绑定成交口径：lag=1 给 T+1 成交（open/vwap），lag=0 给 T 日成交。
-    # 每份同时落**方向掩码**（buyable/sellable）——回测引擎按方向冻结持仓，
-    # 对称掩码只用于选股/标签过滤（见 data/tradability.py 的执行口径铁律）。
-    from data.tradability import build_tradable_masks
-    b1, s1 = build_tradable_masks(c, bwd=f, cache_root=str(cache_root),
-                                  execution_lag=1)
-    mask = b1 & s1
-    write_parquet_atomic(mask, base / "tradable_mask.parquet")
-    write_parquet_atomic(b1, base / "buyable_mask.parquet")
-    write_parquet_atomic(s1, base / "sellable_mask.parquet")
-    b0, s0 = build_tradable_masks(c, bwd=f, cache_root=str(cache_root),
-                                  execution_lag=0)
-    write_parquet_atomic(b0 & s0, base / "tradable_mask_same_day.parquet")
-    write_parquet_atomic(b0, base / "buyable_mask_same_day.parquet")
-    write_parquet_atomic(s0, base / "sellable_mask_same_day.parquet")
-    log.info("可执行掩码: T+1 口径不可交易占比 %.4f", float((~mask).mean().mean()))
-
-    # 基准：上证指数 + 全A等权
-    idx_ret = load_index_returns(BENCH_INDEX, begin=int(str(PANEL_BEGIN)[:8]),
-                                 real=True)
-    if idx_ret is None:
-        raise RuntimeError("上证指数基准不可用（index_daily 缓存缺失）")
-    write_parquet_atomic(idx_ret.to_frame("ret"), base / "bench_index.parquet")
-    eqw = c.pct_change(fill_method=None).mean(axis=1)
-    write_parquet_atomic(eqw.to_frame("ret"), base / "bench_eqw.parquet")
-    log.info("基准: 指数 %d 日 / 等权 %d 日（%s ~ %s）", len(idx_ret), len(eqw),
-             idx_ret.index[0].date(), idx_ret.index[-1].date())
-    log.info("prep 完成 %.0fs", time.time() - t0)
+    build_base_panels()
 
 
 # ---------------------------------------------------------------------------
