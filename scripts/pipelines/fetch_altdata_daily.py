@@ -40,18 +40,10 @@ akshare 的 ``stock_hold_management_detail_cninfo`` 把日期写死在函数体�
     # 日历回补到 2018（≈2000 个交易日，断点续传，可分批）
     python scripts/pipelines/fetch_altdata_daily.py --tables macro_calendar --macro-begin 20180101
 
-    # 注册计划任务（每日 18:00 全量 + 09:00-21:00 每 10 分钟快照新闻）
-    python scripts/pipelines/fetch_altdata_daily.py --install-task 18:00
-    python scripts/pipelines/fetch_altdata_daily.py --install-news-task 09:00 --every-minutes 10
-    python scripts/pipelines/fetch_altdata_daily.py --remove-task
-
 ⚠️ **解释器（2026-11-21 再订正）**：本脚本依赖 akshare。解释器已收敛到
 **conda 环境 yuriquant**（akshare 1.20.65，``pip install -e ".[altdata]"``）；
-历史变迁：2026-10-10 曾订正到系统 Python（彼时 ``.venv`` 无 akshare），但该
-``D:\python\Python312`` 本机已不存在、``.venv`` 已删。现在统一走
-``settings.runtime.python``（``${YQ_PYTHON:...}``，与登记表 ``config/schedule.yaml``
-同一环境变量；搬动仓库后须 ``task_scheduler install altdata_daily``
-重注册 —— TR/XML 内嵌绝对路径，与 ``alla_daily_rank`` 同一坑）。
+定时调度统一由 ``config/schedule.yaml`` 与 ``scripts.common.task_scheduler``
+收口到 ``daily_close`` 流水线中管理。
 """
 from __future__ import annotations
 
@@ -66,30 +58,9 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.common.cli_common import setup_logging  # noqa: E402
+from scripts.common.cli_common import attach_file_log, setup_logging  # noqa: E402
 
 log = setup_logging("fetch_altdata")
-
-
-def attach_file_log(template: str) -> Path:
-    """把本 logger 的日志同时写入文件（``--log-file``；``{date}`` → YYYYMMDD）。
-
-    计划任务无 stdout 重定向 ⇒ 失败零痕迹（2026-10-10 排查时正是卡在这）。
-    """
-    from datetime import datetime
-
-    path = Path(str(template).format(date=datetime.now().strftime("%Y%m%d")))
-    if not path.is_absolute():
-        path = ROOT / path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    setup_logging("fetch_altdata", file=path)  # 幂等
-    log.info("日志落盘 → %s", path)
-    return path
-
-#: 计划任务名（三个：全量日更 / 财联社历史回补续跑 / 高频新闻快照）
-TASK_NAME = "YuriQuant AltDataDaily"
-CLS_BACKFILL_TASK = "YuriQuant AltDataClsBackfill"
-NEWS_TASK_NAME = "YuriQuant AltDataNews"
 
 #: 本脚本必须跑在装了 akshare 的解释器上。
 #: 2026-11-21：akshare 在 conda 环境 yuriquant（settings.runtime.python 默认值）；
@@ -110,87 +81,6 @@ else:  # 非 Windows（CI）退回当前解释器
 SNAPSHOT_TABLES = ("holder_control", "inner_trade", "mgmt_hold")
 ALL_TABLES = ("holder_control", "inner_trade", "mgmt_hold", "cninfo_holder",
               "macro_calendar", "cls", "news")
-
-
-# ---------------------------------------------------------------------------
-# 计划任务（2026-09-21 收口到 scripts.common.task_scheduler）
-# ---------------------------------------------------------------------------
-def install_task(time_str: str, tables: str = "all") -> str:
-    """注册每日全量任务（默认盘后 18:00，出榜之后）。
-
-    **注册单点 = ``config/schedule.yaml`` 的 ``altdata_daily`` 条**：本函数只转调
-    :func:`scripts.common.task_scheduler.install_from_registry`，杜绝"登记表改了、
-    脚本里那份硬编码没跟上"⇒ 重注册把任务静默切回旧口径/丢参数。
-    ``tables`` 仅接受 ``"all"``（登记表就是 ``--tables all``）；要别的表集合请先改
-    登记表，再 ``python -m scripts.common.task_scheduler install altdata_daily``。
-    """
-    if tables != "all":
-        raise ValueError(
-            "注册单点 = schedule.yaml（--tables all）；要改表集合请编辑 "
-            "config/schedule.yaml 后跑 task_scheduler install altdata_daily")
-    from scripts.common.task_scheduler import install_from_registry
-
-    return install_from_registry("altdata_daily", time_str=time_str)
-
-
-def install_cls_backfill_task(time_str: str = "17:30", max_pages: int = 3000) -> str:
-    """注册财联社历史回补续跑任务（默认 17:30，每日最多翻 ``max_pages`` 页）。
-
-    为什么需要它：首次回补是「数小时级」的长任务，中途被杀是常态。
-    ``backfill_cls`` 自带断点续传（``cls_backfill_cursor``），所以这个任务在
-    回补期是「推进器」，回补完成后**自动变成空转**（游标已在 ``begin`` 之前
-    ⇒ 首轮直接 ``reached_begin``，不做任何请求）⇒ 可长期挂着，不必删任务。
-    """
-    from scripts.common.task_scheduler import install_task as _install
-
-    py = ALT_PY
-    script = (ROOT / "scripts" / "pipelines" / "fetch_altdata_daily.py").resolve()
-    return _install(
-        task_name=CLS_BACKFILL_TASK,
-        command=str(py),
-        arguments=(f'"{script}" --tables cls --cls-backfill '
-                   f'--cls-max-pages {int(max_pages)}'),
-        time_str=time_str,
-        description="YuriQuant 财联社历史回补续跑推进器",
-        working_dir=str(ROOT),
-    )
-
-
-def install_news_task(time_str: str, every_minutes: int = 10,
-                      end_time: str = "21:00") -> str:
-    """注册高频新闻快照任务（默认 09:00–21:00 每 10 分钟）。
-
-    ⚠️ **引入财联社可回补源后，本任务的价值大幅下降**（见模块 docstring）：
-    同花顺/新浪只有 20 条快照、无历史，10 分钟粒度仍会漏掉大量快讯；而财联社
-    可按 ``last_time`` 精确回补到 2015。**默认不装**，仅在需要「多源旁证」或
-    财联社端点失效时启用。
-    """
-    from scripts.common.task_scheduler import install_task as _install
-
-    py = ALT_PY
-    script = (ROOT / "scripts" / "pipelines" / "fetch_altdata_daily.py").resolve()
-    return _install(
-        task_name=NEWS_TASK_NAME,
-        command=str(py),
-        arguments=f'"{script}" --tables news',
-        time_str=time_str,
-        description="YuriQuant 高频新闻快照（盘中每 10 分钟）",
-        working_dir=str(ROOT),
-        execution_limit="PT1H",
-        schedule="minute",
-        every_minutes=every_minutes,
-        end_time=end_time,
-    )
-
-
-def remove_task(which: str = "all") -> str:
-    from scripts.common.task_scheduler import remove_task as _remove
-
-    table = {"all": [TASK_NAME, CLS_BACKFILL_TASK, NEWS_TASK_NAME],
-             "daily": [TASK_NAME],
-             "cls_backfill": [CLS_BACKFILL_TASK],
-             "news": [NEWS_TASK_NAME]}
-    return "\n".join(_remove(n) for n in table.get(which, [which]))
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +131,7 @@ def run_once(args) -> dict:
                     info = {"rows": int(len(df))}
                 elif t == "cninfo_holder":
                     df = cache.get_cninfo_holder(refresh=not args.no_refresh,
+                                                 backfill=args.cninfo_backfill,
                                                  sleep=args.cninfo_sleep)
                     info = {"rows": int(len(df)),
                             "stats": cache._meta.get("cninfo_holder_stats", {})}
@@ -320,48 +211,23 @@ def main() -> None:
                     help="忽略续传水位，从 --cls-begin 之外重新翻（幂等，但更慢）")
     ap.add_argument("--cninfo-sleep", default=0.4, type=float,
                     help="巨潮增减持每次请求间隔秒数（不给间隔会被服务端 RST）")
+    ap.add_argument("--cninfo-backfill", action="store_true",
+                    help="巨潮增减持从 2010 全量回补（默认本地已有缓存时仅增量拉最近 2 年重叠窗）")
     ap.add_argument("--table-retries", default=3, type=int,
                     help="单表失败重试次数（默认 3；Netwtw14 网卡瞬时掉线的表级自救）")
     ap.add_argument("--retry-sleep", default=20, type=float,
                     help="重试基础间隔秒数（默认 20，按尝试次数线性退避 20s/40s…）")
     ap.add_argument("--loop", default=None, type=int, metavar="SECONDS",
                     help="常驻模式：每 N 秒跑一次（仅建议配合 --tables news）")
-    ap.add_argument("--install-task", nargs="?", const="18:00", default=None,
-                    metavar="HH:MM", help="注册每日全量计划任务并退出")
-    ap.add_argument("--install-cls-backfill", nargs="?", const="17:30", default=None,
-                    metavar="HH:MM", help="注册财联社历史回补续跑任务（回补完成后自动空转）")
-    ap.add_argument("--cls-max-pages-per-run", default=3000, type=int,
-                    help="回补续跑任务每次最多翻多少页（默认 3000，≈13 分钟）")
-    ap.add_argument("--install-news-task", nargs="?", const="09:00", default=None,
-                    metavar="HH:MM", help="注册高频新闻快照任务（有 cls 后一般不需要）")
-    ap.add_argument("--every-minutes", default=10, type=int,
-                    help="高频新闻任务的间隔分钟（默认 10）")
-    ap.add_argument("--remove-task", action="store_true", help="删除计划任务并退出")
-    ap.add_argument("--remove-which", default="all",
-                    help="删除哪些：all / daily / cls_backfill / news")
     ap.add_argument("--log-file", default=None, metavar="PATH",
                     help="把日志同时写入该文件（支持 {date} 占位 = YYYYMMDD）；"
                          "计划任务用，避免失败无痕")
     args = ap.parse_args()
 
-    if args.install_task:
-        print(install_task(args.install_task, tables=args.tables))
-        return
-    if args.install_cls_backfill:
-        print(install_cls_backfill_task(args.install_cls_backfill,
-                                        max_pages=args.cls_max_pages_per_run))
-        return
-    if args.install_news_task:
-        print(install_news_task(args.install_news_task, every_minutes=args.every_minutes))
-        return
-    if args.remove_task:
-        print(remove_task(args.remove_which))
-        return
-
     _check_interpreter()
 
     if args.log_file:
-        attach_file_log(args.log_file)
+        attach_file_log("fetch_altdata", args.log_file, root=ROOT)
 
     if args.loop:
         log.info("常驻模式：每 %d 秒跑一次 tables=%s（Ctrl-C 退出）",

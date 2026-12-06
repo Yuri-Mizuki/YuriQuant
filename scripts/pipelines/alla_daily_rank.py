@@ -71,7 +71,10 @@ from scripts.builders.registry import (  # noqa: E402, F401
     compute_tail_features,
     load_long_tables as _load_long_tables,
 )
-from scripts.common.cli_common import setup_logging  # noqa: E402
+from scripts.common.cli_common import (  # noqa: E402
+    attach_file_log as _attach_file_log,
+    setup_logging,
+)
 from strategy.registry import get_tier  # noqa: E402
 from backtest.calendar import period_anchor  # noqa: E402
 
@@ -95,7 +98,6 @@ FUNDIND_SELECTION_DIR = ROOT / "reports" / "alla_rolling_ortho920fundind" / "sel
 P2_SELECTION_DIR = ROOT / "reports" / "alla_rolling_p2_aligned" / "selection"
 OUT_DIR = ROOT / "reports" / "alla_daily"
 MARKET_FEATURE_INDICES: tuple[str, ...] = ("000001_SH", "399317_SZ")
-TASK_NAME = "YuriQuant AllaDailyRank"
 
 PRESETS: dict[str, dict] = {
     # 2026-12-04 升级 p2_aligned：训练对齐选特征 + GBDT 80% ⊕ Ridge 20% (2:1:1:2)
@@ -115,8 +117,8 @@ PRESETS: dict[str, dict] = {
         "buffer_exit": 0.40,
         "tradable_labels": False,
     },
-    # 集中档出榜（``solo_live.py`` 消费：纯 p2_g80r20 异构快信号，
-    # d3/s30/a15 门控与市值旋钮由 solo_live 施加）→ ``reports/alla_daily_solo``
+    # 集中档出榜（纯 p2_g80r20 异构快信号；实际盘后出榜时由 signal_daily 写入
+    # p2_focus_a15 面板，本步只读面板出 ranking/picks）→ ``reports/alla_daily_solo``
     "focus": {
         "preproc": "ortho_fundind",
         "horizons": (1, 5, 10, 20),
@@ -131,8 +133,7 @@ PRESETS: dict[str, dict] = {
 }
 
 #: **生产出榜 = 一次运行产两份榜**（2026-12-05）：
-#: breadth 档吃 ``_defv``、K8 纸面账户吃 ``_solo``。此前默认只产前者，
-#: ``solo_live`` 只能在月初天天失败——产什么由「谁消费」决定，不是可选项。
+#: breadth 档吃 ``_defv``、K8 纸面账户吃 ``_solo``（配合 ``paper_run`` 账本展示）。
 PRODUCTION_PRESETS: tuple[str, ...] = ("dingban", "focus")
 
 #: 出榜产物的**消费方换期频率**（读登记表，单一真源）。兜底补榜与期号都用它。
@@ -143,15 +144,7 @@ PERIOD_FREQ = get_tier("yqcore-focus-k8").rebalance_freq
 # 面板预处理与兼容薄封装
 # ---------------------------------------------------------------------------
 def attach_file_log(template: str) -> Path:
-    from datetime import datetime
-
-    path = Path(str(template).format(date=datetime.now().strftime("%Y%m%d")))
-    if not path.is_absolute():
-        path = ROOT / path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    setup_logging("alla_daily_rank", file=path)
-    log.info("日志落盘 → %s", path)
-    return path
+    return _attach_file_log("alla_daily_rank", template, root=ROOT)
 
 
 def tail_n_days(window: int) -> int:
@@ -409,18 +402,6 @@ def write_outputs(ranking: pd.DataFrame, picks: pd.DataFrame,
     return paths
 
 
-def install_task(time_str: str | None = None) -> str:
-    from scripts.common.task_scheduler import install_from_registry
-
-    return install_from_registry("alla_daily_rank", time_str=time_str)
-
-
-def remove_task() -> str:
-    from scripts.common.task_scheduler import remove_task as _remove
-
-    return _remove(TASK_NAME)
-
-
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
@@ -537,16 +518,13 @@ def run(args, *, allow_catchup: bool = True) -> dict:
     log.info("口径: preproc=%s | models=%s | horizons=%s | 预设=%s | 特征并集 %d",
              preproc, model_weights_map, list(horizons), ",".join(names), len(names_all))
 
-    long_keys: set[str] = set()
-    if any(n in (_HOLDER_NUM_KEYS | _HOLDER_TOP_KEYS) for n in names_all):
-        long_keys |= {"income", "balance", "cashflow", "equity", "dividend"}
-    if any(n in _PLEDGE_KEYS for n in names_all):
-        long_keys |= {"balance", "pledge", "notice", "express"}
-    if any(n in _CONSTRUCTED_KEYS for n in names_all):
-        long_keys |= {"income", "balance", "cashflow", "dividend"}
-    if preproc in ("ortho", "ortho_fundind"):
-        long_keys.add("balance")
-    long_tables = {} if args.model_mode == "panel" else _load_long_tables(sorted(long_keys))
+    # 仅在 daily 在线训练且需市值中性化时预加载 balance；其余长表由
+    # scripts.builders.registry.compute_tail_features 按声明式注册表按需加载。
+    long_tables = (
+        _load_long_tables(["balance"])
+        if (args.model_mode != "panel" and preproc in ("ortho", "ortho_fundind"))
+        else {}
+    )
 
     cap_panel = _setup_preproc(preproc, args.model_mode, tail, long_tables)
     feats_all = {} if args.model_mode == "panel" else compute_features(
@@ -609,8 +587,8 @@ def run(args, *, allow_catchup: bool = True) -> dict:
     slow_row, slow_meta = None, {}
     if max(float(s.get("slow_blend", 0.0) or 0.0) for s in specs.values()) > 0:
         from backtest.calendar import month_firsts
-        from evaluation.fundamental_blend import build_slow_panel
         from research import alla_common as _AC
+        from research.slow_signal import build_slow_panel
 
         _base = _AC.load_base()
         _bmf = month_firsts(pd.DatetimeIndex(_base["close"].index))
@@ -663,21 +641,25 @@ def run(args, *, allow_catchup: bool = True) -> dict:
             ens_tag = f"{base_tag}+s{lam:.1f}"
             smeta = {**slow_meta, "slow_blend": lam}
 
-        # 集中档：把 d3+s30+a15 门控**在这里**施加上去，让「出榜分数」= 「p2_focus_a15 面板」
-        # 的当日一行。此前门控只在 solo_live 里施加，面板与会话各算一份 ⇒ 纸面账户与回测
-        # 选出的票可以完全不相交（2026-12-05 复核：11 月这期 0/14 重合）。
+        # 集中档：**只读**落盘面板的当日行，不再自己算门控、也不再写面板。
+        # 2026-12-06 重构：此前这里顺手 upsert p2_focus_a15（为了让「榜上分数」=
+        # 「面板当日行」），结果把「写信号」变成了出榜的副作用——出榜漏跑/换口径
+        # 会连带改变纸面账户的选股。现在信号由 ``scripts.pipelines.signal_daily``
+        # 独立生产，出榜只是下游消费者：面板缺当日行就报错，不再偷偷自算一份。
         if name == "focus":
-            from research.focus_portfolio import (
-                apply_focus_gates_and_tilt_day,
-                load_live_slow_score_day,
-                upsert_daily_panel,
-            )
-            scores = apply_focus_gates_and_tilt_day(
-                scores, mcap=mktcap,
-                slow_score=load_live_slow_score_day(predict_date, scores.index),
-            )
-            upsert_daily_panel(predict_date, scores)
-            ens_tag = f"{ens_tag}+d3s30a15"
+            from research.signal_daily import load_panel_row
+            try:
+                scores, panel_d = load_panel_row(predict_date, "p2_focus_a15", pred_dir)
+            except (FileNotFoundError, ValueError) as e:
+                log.error("集中档榜需要 p2_focus_a15 面板的当日行，但它读取失败：%s", e)
+                raise SystemExit(
+                    "先跑 `python -m scripts.pipelines.signal_daily "
+                    f"--date {predict_date:%Y%m%d}` 写信号面板，再出榜"
+                ) from e
+            if str(panel_d.date()) != f"{predict_date:%Y-%m-%d}":
+                log.warning("集中档面板沿用 %s 的行（请求 %s）——出榜榜面与面板同源，"
+                            "但该日信号并未更新", panel_d.date(), predict_date.date())
+            ens_tag = "p2_focus_a15(panel)"
 
         ranking, picks = build_ranking(scores, tradable, args.frac,
                                        names=stock_names,
@@ -781,8 +763,6 @@ def main() -> None:
     ap.add_argument("--market-features", dest="market_features", action="store_true")
     ap.add_argument("--out-tag", default=None, metavar="TAG")
     ap.add_argument("--log-file", default=None, metavar="PATH")
-    ap.add_argument("--install-task", nargs="?", const="__registry__", default=None, metavar="HH:MM")
-    ap.add_argument("--remove-task", action="store_true")
     args = ap.parse_args()
 
     _explicit_preproc, _explicit_sel, _explicit_out = args.preproc, args.selection_dir, args.out_tag
@@ -858,12 +838,6 @@ def main() -> None:
         s.strip() for s in str(args.exclude_features).split(",") if s.strip()
     )
 
-    if args.install_task is not None:
-        print(install_task(None if args.install_task == "__registry__" else args.install_task))
-        return
-    if args.remove_task:
-        print(remove_task())
-        return
     if args.log_file:
         attach_file_log(args.log_file)
     run(args)

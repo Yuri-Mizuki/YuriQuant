@@ -99,3 +99,34 @@ def period_anchor(tdays, asof, freq: str = "M", phase: int = 0) -> pd.Timestamp:
     if not len(days):
         raise ValueError(f"{asof} 之前没有调仓日（freq={freq!r}）")
     return pd.Timestamp(days[-1])
+
+
+def next_trading_day(tdays, date) -> pd.Timestamp | None:
+    """按**真实交易日历**返回 ``date`` 之后的下一个交易日（无则返回 None）。
+
+    用于 T 收盘信号 → T+1 开盘执行的日期映射；严格锚定市场交易日历，
+    禁止用信号面板行号 ``pos + 1`` 替代（信号面板缺日会把执行日静默顺延）。
+    """
+    idx = pd.DatetimeIndex(tdays).sort_values()
+    ts = pd.Timestamp(date)
+    pos = int(idx.searchsorted(ts, side="right"))
+    return pd.Timestamp(idx[pos]) if pos < len(idx) else None
+
+
+def prev_trading_day(tdays, date) -> pd.Timestamp | None:
+    """按**真实交易日历**返回 ``date`` 之前的上一个交易日（无则返回 None）。"""
+    idx = pd.DatetimeIndex(tdays).sort_values()
+    ts = pd.Timestamp(date)
+    pos = int(idx.searchsorted(ts, side="left")) - 1
+    return pd.Timestamp(idx[pos]) if pos >= 0 else None
+
+
+def map_signal_to_exec_days(tdays, signal_days) -> dict[pd.Timestamp, pd.Timestamp]:
+    """把信号日集合映射到真实交易日历上的次一交易日 ``{signal_day: exec_day}``。"""
+    idx = pd.DatetimeIndex(tdays).sort_values()
+    out: dict[pd.Timestamp, pd.Timestamp] = {}
+    for d in sorted({pd.Timestamp(x) for x in signal_days}):
+        nxt = next_trading_day(idx, d)
+        if nxt is not None:
+            out[d] = nxt
+    return out

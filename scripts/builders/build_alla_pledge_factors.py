@@ -39,11 +39,7 @@ def _safe(x, denom):
     return (x / denom.replace(0.0, np.nan))
 
 
-def _pit(report_df, cal_idx, codes, field):
-    from data.financials import build_pit_panel
-    if field not in report_df.columns:
-        return pd.DataFrame(np.nan, index=cal_idx, columns=codes)
-    return build_pit_panel(report_df, cal_idx, field).reindex(index=cal_idx, columns=codes)
+_pit = common.pit_field_panel
 
 
 def load_panels():

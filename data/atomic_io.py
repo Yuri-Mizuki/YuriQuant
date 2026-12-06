@@ -179,6 +179,32 @@ def parquet_index_dates(path: Path | str) -> pd.DatetimeIndex:
     return pd.DatetimeIndex(idx)
 
 
+def parquet_unique_dates(
+    path: Path | str,
+    *,
+    asof: pd.Timestamp | str | None = None,
+) -> pd.DatetimeIndex:
+    """只读 parquet 索引中的唯一交易日（归一化、升序，可选截断至 ``asof``）。"""
+    p = Path(path)
+    if not p.exists():
+        return pd.DatetimeIndex([])
+    idx = pd.to_datetime(parquet_index_dates(p)).normalize().unique().sort_values()
+    if asof is not None:
+        idx = idx[idx <= pd.Timestamp(asof)]
+    return pd.DatetimeIndex(idx)
+
+
+def parquet_last_timestamp(path: Path | str) -> pd.Timestamp | None:
+    """只读 parquet 索引末日（归一化 ``Timestamp``；缺失或空表返回 ``None``）。"""
+    p = Path(path)
+    if not p.exists():
+        return None
+    idx = parquet_index_dates(p)
+    if len(idx) == 0:
+        return None
+    return pd.Timestamp(pd.to_datetime(idx).max()).normalize()
+
+
 def parquet_last_date(path: Path | str) -> str:
     """单个 parquet 的索引末日（YYYY-MM-DD）；空表/异常返回可读标记。"""
     try:

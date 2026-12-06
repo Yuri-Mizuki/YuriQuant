@@ -33,21 +33,7 @@ BASE_URL = "https://basic.10jqka.com.cn/{code6}/report.html"
 _REPORT_JSON_RE = re.compile(r'id="report_list_contents">(\[.*?\])</div>', re.S)
 
 
-def to_code6(code: str) -> str:
-    """标准代码（600519.SH / 000001.SZ / 430047.BJ）转 6 位纯数字。"""
-    return str(code).split(".")[0].zfill(6)
-
-
-def to_code_std(code6: str) -> str:
-    """6 位代码补全为标准格式（按 A 股代码段推断交易所）。"""
-    c = str(code6).zfill(6)
-    if c[0] in ("6", "9", "5"):
-        return f"{c}.SH"
-    if c[0] in ("0", "2", "3"):
-        return f"{c}.SZ"
-    if c[0] in ("4", "8"):
-        return f"{c}.BJ"
-    return c
+from data.codes import to_code6, to_code_std  # noqa: F401  # 真源在 data.codes，同名重导出保兼容
 
 
 def _parse_report_json(page_text: str) -> list[dict]:

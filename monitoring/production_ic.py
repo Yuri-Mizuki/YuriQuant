@@ -240,7 +240,7 @@ def load_hist_base(hist_dir: str | Path,
     if not pred_p.exists() or not close_p.exists():
         raise FileNotFoundError(
             f"回测基线缺失：{pred_p} 或 {close_p}（先跑 scripts.pipelines.base_prep"
-            f" 或 scripts/reporting/build_monitor_seed.py）")
+            f" 并确认历史打分面板路径 --hist-pred）")
     pred = pd.read_parquet(pred_p)
     close = pd.read_parquet(close_p)
     cov: dict[str, pd.DataFrame] = {}

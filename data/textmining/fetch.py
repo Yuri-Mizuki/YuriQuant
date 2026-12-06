@@ -28,7 +28,8 @@ import pandas as pd
 
 from config import Config
 
-from data.textmining.source_ths import fetch_ths_reports, to_code6
+from data.codes import to_code6, to_code_std
+from data.textmining.source_ths import fetch_ths_reports
 from data.textmining.source_cninfo import fetch_cninfo_announcements
 from data.atomic_io import write_parquet_atomic
 
@@ -206,11 +207,6 @@ class TextMiningCache:
             code6s = {to_code6(c) for c in codes}
             local = local[local["code"].isin([to_code_std(c) for c in code6s])]
         return local
-
-
-def to_code_std(code6: str) -> str:
-    from data.textmining.source_ths import to_code_std as _std
-    return _std(code6)
 
 
 def fetch_docs(

@@ -114,6 +114,7 @@ export interface LiveAccount {
   meta: Record<string, unknown>;
   holdings: Record<string, unknown>[];
   orders?: Record<string, unknown>[];
+  pending_orders?: Record<string, unknown>[];
   candidates?: Record<string, unknown>[];
   history?: {
     date: string;

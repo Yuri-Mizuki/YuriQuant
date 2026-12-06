@@ -631,7 +631,7 @@ def test_apply_gtja_preset_resolution(signal_panel):
 
 def test_build_vwap_exec_returns_alignment():
     """VWAP 执行链：首两行应为 NaN（未来函数保护），无 inf。"""
-    from factor.gtja import build_vwap_exec_returns
+    from sideline.gtja import build_vwap_exec_returns
 
     rng = np.random.default_rng(0)
     n_days, n_codes = 80, 6

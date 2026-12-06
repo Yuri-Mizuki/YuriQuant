@@ -1,6 +1,6 @@
 # scripts 入口索引
 
-> 自动生成（86 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
+> 自动生成（81 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
 
 约定：`python -m scripts.<目录>.<文件名>` 运行；`scripts/archive/` 已于 2026-11-18 整体下线（活代码已上移，其余删除）；实验结论查 `reports/README.md` §一「结论速查」，产物落盘规则见其 §1.6。
 
@@ -40,7 +40,6 @@
 | 脚本 | 说明 |
 |---|---|
 | `common/cli_common.py` | 脚本层公共 CLI 骨架 |
-| `common/im_features.py` | ``im_*`` 分钟特征装载与评估窗口对齐（GFlowNet / GP 第二层共用口径）。 |
 | `common/task_scheduler.py` | Windows 计划任务注册收口 + 调度体检（单一真源）。 |
 
 ## data_tools
@@ -58,7 +57,6 @@
 | `factors/backfill_library_metrics.py` | 因子库指标批量回填：canonical 分层回测 + 显著性 + 路径/公式/族标签（维护工具）。 |
 | `factors/backfill_metadata.py` | registry 元数据回填：``formula`` 与 ``family``（只补空缺，不动任何统计列）。 |
 | `factors/build_fd_factors.py` | 飞书《因子字典》候选因子 → 因子库体检入库 |
-| `factors/build_intraday_factors.py` | 日内特征 → 日频因子构建与入库 |
 | `factors/build_intraday_stat_factors.py` | 分钟统计特征 → 因子库体检入库（降维路线第一层） |
 | `factors/build_minute_panel.py` | 分钟面板构建入口 |
 | `factors/dup_audit.py` | 全库冗余审计：一次性算清 965 个因子的两两截面相关，并把结论写回 registry。 |
@@ -84,7 +82,6 @@
 | `ingest/update_data.py` | 每日数据更新脚本 |
 | `ingest/update_etf.py` | ETF 数据更新脚本 |
 | `ingest/update_sdk_events.py` | 无生产者 SDK 批量事件表的每日增量（两融/龙虎榜/大宗/质押/预告/快报/限售解禁）。 |
-| `ingest/update_sw_industry.py` | 更新申万一级行业指数日线（31 条，1999-12 起） |
 
 ## live
 
@@ -92,9 +89,7 @@
 |---|---|
 | `live/etf_live.py` | ETF 多资产轮动 · 纸面账户（Top3，2026-11-28） |
 | `live/inc_pure_live.py` | `inc_pure` 实盘出单器：董监高主动增持 → T+1 开盘集合竞价买入，持 20 个交易日 |
-| `live/paper_run.py` | 纸面账户 = 「回测跑到最后一天」，不另写一套选股/整手/估值。 |
-| `live/show_holdings.py` | yqcore-focus-k8 持仓查询（只读，随时可跑） |
-| `live/solo_live.py` | yqcore-focus-k8 生产持仓生成器（2026-11-10 建立）。 |
+| `live/paper_run.py` | 纸面模拟交易账户 —— 共享回测执行规则的「持久化增量账本」（Append-Only）。 |
 | `live/yqcore.py` | yqcore-focus-k8 生产入口：出榜 / 看持仓，两个独立子命令 |
 
 ## pipelines
@@ -107,16 +102,17 @@
 | `pipelines/daily_close.py` | 统一盘后日更流水线（替代原 7 个傍晚碎片计划任务，单一入口串行编排）。 |
 | `pipelines/data_contract.py` | 数据湖与因子库契约体检 CLI（``daily_close`` 与 ``rebuild_panel_library`` 门禁）。 |
 | `pipelines/fetch_altdata_daily.py` | 另类数据每日抓取/存档入口（P0 Step 1a + Step 3） |
+| `pipelines/predict_daily.py` | 日频增量模型预测步骤：续算 ``p2_aligned`` 8 份模型预测面板（GBDT + Ridge × h1/5/10/20）。 |
 | `pipelines/rebuild_panel_library.py` | 因子库面板月度重建（守卫式入口，计划任务用）。 |
+| `pipelines/refresh_style_returns.py` | Barra 风格收益周/月频守卫刷新（供 ``topping-guard`` 过热降仓使用）。 |
 | `pipelines/rolling_grid_alla.py` | 全A多年度滚动训练实验：horizon × 调仓频率 × 模型/超参 × 年份（2018~now）。 |
+| `pipelines/signal_daily.py` | 每日信号步骤：把**当日（及缺失交易日）**生产信号截面写进落盘面板（``p2_focus_a15`` / ``p2_g80r20``）。 |
 
 ## portfolio
 
 | 脚本 | 说明 |
 |---|---|
 | `portfolio/etf_champ_signals.py` | ETF 轮动生产信号板（monthly / balanced） |
-| `portfolio/etf_contest5_eval.py` | ETF 轮动 · 档位评测（80 个滚动 2 月窗口，口径统一 T+1 open） |
-| `portfolio/etf_pool_monitor.py` | 池内环境监测：策略「机制条件」是否还成立的唯一事前指标（2026-10-30）。 |
 | `portfolio/style_attribution.py` | yqcore 三档 Barra 风格归因（TODO P1 ⑬，2026-11-25 建）。 |
 | `portfolio/style_exposure_check.py` | 定版持仓的 Barra 风格暴露体检（2026-11-25 建）。 |
 
@@ -124,7 +120,6 @@
 
 | 脚本 | 说明 |
 |---|---|
-| `reporting/build_monitor_seed.py` | 构造 monitor_production_ic 的生产口径历史种子面板（一次性，2026-10-17）。 |
 | `reporting/export_site_data.py` | 统一前端控制台的数据导出器（只吐 JSON，不含任何 HTML/CSS/JS）。 |
 | `reporting/monitor_factor_health.py` | 定版因子库健康度巡检 CLI（输出 JSON 供统一前端 web/ 展示）。 |
 | `reporting/monitor_production_ic.py` | 生产口径每日 IC / 风格暴露监控 CLI（全A · 定版 dingban · 2026-10-17 起）。 |

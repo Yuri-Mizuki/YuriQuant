@@ -138,6 +138,59 @@ export function SimTradingPage({ strategyKey, account, overview, onMode, onBack 
         <div className="meta" style={{ marginBottom: 16 }}>该账户仅保留当期快照，尚未沉淀历史期次。</div>
       )}
 
+      {account.pending_orders && account.pending_orders.length > 0 && (
+        <Panel
+          title={`待执行调仓单（信号 ${String(account.meta.pending_signal_date ?? "—")} · 下一交易日开盘成交）`}
+        >
+          <div className="table-wrap">
+            <table className="dt">
+              <thead>
+                <tr>
+                  <th>动作</th>
+                  <th>代码</th>
+                  <th>名称</th>
+                  <th>行业</th>
+                  <th className="right">现持</th>
+                  <th className="right">目标</th>
+                  <th className="right">变动</th>
+                  <th className="right">参考价</th>
+                  <th className="right">预估金额</th>
+                  <th>原因</th>
+                </tr>
+              </thead>
+              <tbody>
+                {account.pending_orders.map((p, i) => {
+                  const side = String(p.side ?? "").toUpperCase();
+                  const badgeCls = side === "BUY" ? "active" : side === "SELL" ? "event" : "";
+                  const sideLabel = side === "BUY" ? "买入" : side === "SELL" ? "卖出" : "持有";
+                  const delta = Number(p.delta_shares ?? 0);
+                  return (
+                    <tr key={i}>
+                      <td><span className={`badge ${badgeCls}`}>{sideLabel}</span></td>
+                      <td className="num">{String(p.code ?? "")}</td>
+                      <td style={{ fontWeight: 600 }}>{String(p.name ?? "")}</td>
+                      <td className="muted">{String(p.industry ?? "")}</td>
+                      <td className="right num">{String(p.cur_shares ?? 0)}</td>
+                      <td className="right num">{String(p.target_shares ?? 0)}</td>
+                      <td className={`right num ${delta > 0 ? "up" : delta < 0 ? "down" : "muted"}`}>
+                        {delta > 0 ? `+${delta}` : String(delta)}
+                      </td>
+                      <td className="right num">
+                        {typeof p.price_ref === "number" ? p.price_ref.toFixed(2) : "—"}
+                      </td>
+                      <td className="right num">
+                        {typeof p.est_amount === "number" ? p.est_amount.toFixed(0) : "—"}
+                      </td>
+                      <td className="muted">{String(p.reason ?? "—")}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
+
       <Panel
         title="持仓明细"
         extra={
@@ -175,11 +228,11 @@ export function SimTradingPage({ strategyKey, account, overview, onMode, onBack 
                   <th>代码</th>
                   <th>名称</th>
                   <th className="right">股数</th>
-                  <th className="right">参考价</th>
+                  <th className="right">{account.kind === "alpha" ? "成交价" : "参考价"}</th>
                   <th className="right">金额</th>
-                  <th className="right">增持强度</th>
-                  <th>卖出日</th>
-                  <th>备注</th>
+                  {account.kind !== "alpha" && <th className="right">增持强度</th>}
+                  <th>{account.kind === "alpha" ? "信号日" : "卖出日"}</th>
+                  <th>{account.kind === "alpha" ? "类型与费用" : "备注"}</th>
                 </tr>
               </thead>
               <tbody>
@@ -195,7 +248,9 @@ export function SimTradingPage({ strategyKey, account, overview, onMode, onBack 
                     <td className="right num">{String(r.shares ?? "")}</td>
                     <td className="right num">{typeof r.px_ref === "number" ? r.px_ref.toFixed(2) : "—"}</td>
                     <td className="right num">{typeof r.amount === "number" ? r.amount.toFixed(0) : "—"}</td>
-                    <td className="right num">{typeof r.strength === "number" ? r.strength.toFixed(2) : "—"}</td>
+                    {account.kind !== "alpha" && (
+                      <td className="right num">{typeof r.strength === "number" ? r.strength.toFixed(2) : "—"}</td>
+                    )}
                     <td className="num">{String(r.sell_date ?? r.buy_date ?? "—")}</td>
                     <td className="muted">{String(r.note ?? "—")}</td>
                   </tr>

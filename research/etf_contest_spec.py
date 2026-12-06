@@ -208,7 +208,6 @@ EXEC_CALIBER = {
 #: 不承担风控职能。50 只正常口径复评（2026-11-19）：14.75% / 0.70 / MDD 26.36%，
 #: 收益仍差 core 9.5pp/年，仅 MDD 低 1.4pp。
 #: 降仓替代闸（k0.7/21 日）同样不采纳（−5.13pp/年）；风控只能靠账户层事前少放钱。
-#: 复现：`python -m scripts.portfolio.etf_contest5_eval`（固定档位）；
 #: 证据 reports/etf_contest5/README.md §4.1–4.2。
 #: contest3 `open` 与「全索引周分组」构造的差异约 0.06pp（修复前 26.11% vs 26.17%），
 #: 来自调仓日集合构造（本表用被测回测自身的 `rebalance_dates`，另一种用全索引周分组，

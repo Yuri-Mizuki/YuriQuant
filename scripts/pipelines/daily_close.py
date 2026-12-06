@@ -1,22 +1,29 @@
 """统一盘后日更流水线（替代原 7 个傍晚碎片计划任务，单一入口串行编排）。
 
-按真实数据依赖串行执行，避免 AmazingData SDK 单账号并发撞车与下游抢跑（共 11 步）：
+按真实数据依赖串行执行，避免 AmazingData SDK 单账号并发撞车与下游抢跑（共 18 步）：
 
 1.  ``etf_daily``     ETF 50 只池日线/复权/份额/IOPV（SDK）
 2.  ``sdk_events``    两融/龙虎榜/大宗/质押/预告/快报/解禁增量（SDK）
-3.  ``update_data``   全 A 日线/复权/财报/状态表增量（SDK）
-4.  ``data_contract`` 数据湖契约快速体检（财报 st=1 / IC 列齐 / 覆盖层洁净）
-5.  ``altdata``       akshare 另类数据 7 表（独立容错，不影响出榜）
-6.  ``base_prep``     基础面板（复权价/掩码/基准）续到最近交易日（``scripts.pipelines.base_prep``）
-7.  ``daily_rank``    全 A 每日出榜（一次产 ``_defv`` + ``_solo`` 两份，只读缓存不拉数）
-8.  ``yqcore_live``   K8 纸面账户按最新收盘重估
-9.  ``prod_ic``       生产实盘 IC / 风格漂移监控
-10. ``factor_health`` 因子库 IC 漂移体检
-11. ``site_data``     导出统一前端控制台 JSON（``reports/site/data/*.json``）
+3.  ``update_data``   全 A 日线/复权/财报/股本/分红/股东增量（SDK）
+4.  ``status_table``  涨跌停/停牌/ST 状态表增量（SDK，独立子进程独占连接）
+5.  ``data_contract`` 数据湖契约快速体检（财报 st=1 / IC 列齐 / 覆盖层洁净）
+6.  ``altdata``       akshare 另类数据 7 表（独立容错，不影响出榜）
+7.  ``base_prep``     基础面板（复权价/掩码/基准）续到最近交易日（``scripts.pipelines.base_prep``）
+8.  ``style_returns`` Barra 风格收益周/月频守卫刷新（供 ``topping-guard`` 降仓用）
+9.  ``predict_daily`` 日频增量模型推理 → 8 份 ``gbdt/ridge__h{1,5,10,20}`` 预测面板
+10. ``signal_daily``  当日复合信号截面 → ``p2_g80r20`` / ``p2_focus_a15`` 面板（拒绝静默拷贝旧预测）
+11. ``daily_rank``    全 A 每日出榜（只读信号面板出 ``_defv`` + ``_solo`` 两份，不写面板）
+12. ``yqcore_live``   K8 纸面账户不可变增量账本推进（读真实行情 + ``p2_focus_a15``）
+13. ``etf_live``      ETF 信号刷新与纸面账户自动建仓/重估（幂等）
+14. ``inc_pure_live`` 增持事件 H=20/H=10 双轨纸面账户自动推进（幂等）
+15. ``prod_ic``       生产实盘 IC / 风格漂移监控
+16. ``factor_health`` 因子库 IC 漂移体检
+17. ``timing_panel``  估值定仓位面板守卫刷新（供前端 ``TimingPage`` 消费）
+18. ``site_data``     导出统一前端控制台 JSON（``reports/site/data/*.json``）
 
 每步独立子进程隔离运行。``critical`` 步骤（``update_data`` / ``base_prep`` /
-``daily_rank``）失败即中止下游并记 skipped——数据没更、面板没续就别拿旧缓存出榜；
-非关键步骤失败记 ERROR 后继续。任意步骤失败最终返回非零退出码，供
+``predict_daily`` / ``signal_daily`` / ``daily_rank``）失败即中止下游并记 skipped——
+数据没更、模型没推、信号没写，就别拿旧缓存出榜；非关键步骤失败记 ERROR 后继续。任意步骤失败最终返回非零退出码，供
 ``task_scheduler doctor`` 检出。
 
 用法::
@@ -28,16 +35,14 @@
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
-from scripts.common.cli_common import setup_logging
+from scripts.common.cli_common import attach_file_log, setup_logging
 from scripts.ingest.update_data import ALL_A_ARGV
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,6 +70,10 @@ STEPS: tuple[Step, ...] = (
     # 默认池是 hs300；分钟线必须显式关掉，否则 4 年全A 量级会把预算吃满。
     Step("update_data", "全A基础数据日更", "scripts.ingest.update_data",
          ALL_A_ARGV, 3600, critical=True),
+    # 涨跌停/停牌/ST 状态表增量：作为独立子进程串行执行，独占 SDK 连接不撞车，
+    # 且直接位于 base_prep 之前确保可交易掩码拿到当日状态（原 17:40 独立计划任务已收口至此）。
+    Step("status_table", "涨跌停/停牌/ST状态表增量", "scripts.ingest.fetch_status_batched",
+         (), 1800),
     Step("data_contract", "数据湖契约快速体检", "scripts.pipelines.data_contract",
          ("--mode", "quick"), 120),
     Step("altdata", "另类数据日更", "scripts.pipelines.fetch_altdata_daily",
@@ -77,17 +86,35 @@ STEPS: tuple[Step, ...] = (
     # 用旧价——正是 2026-12-06 事故的形态，故与 update_data / daily_rank 同级阻断。
     Step("base_prep", "基础面板续到最近交易日", "scripts.pipelines.base_prep",
          (), 1200, critical=True),
-    # 不带 --preset：缺省 = 生产出齐两份榜（breadth 吃 _defv、K8 纸面账户吃 _solo）
+    # 周/月频 Barra 风格收益守卫刷新（供 topping-guard 过热降仓；平时秒过，仅跨周重算）
+    Step("style_returns", "Barra风格收益守卫刷新", "scripts.pipelines.refresh_style_returns",
+         (), 1800),
+    # 日频增量模型推理：续算 p2_aligned 8 份预测面板（gbdt/ridge × h1/5/10/20），
+    # 彻底打通「数据 → 模型预测 → 信号 → 出榜 → 模拟盘」闭环（critical：预测失败不出旧榜）。
+    Step("predict_daily", "日频增量模型预测(p2_aligned)", "scripts.pipelines.predict_daily",
+         (), 2400, critical=True),
+    # 2026-12-06 重构：信号**生产**从出榜里拆出来。本步按最新模型预测写 p2_g80r20 / p2_focus_a15，
+    # 默认拒绝拿落后模型预测写假截面（critical：没写成就不该出榜），出榜只读。
+    Step("signal_daily", "当日信号写入 p2_focus_a15", "scripts.pipelines.signal_daily",
+         (), 900, critical=True),
+    # 不带 --preset：缺省 = 生产出齐两份榜（breadth 吃 _defv、K8 吃 _solo）
     Step("daily_rank", "全A每日出榜(defv+solo)", "scripts.pipelines.alla_daily_rank",
          (), 5400, critical=True),
-    # 纸面账户 = 回测重放到最新交易日（同一策略/成本/整手/周频 overlay），
-    # 不再走 solo_live 那套自己算权重、零成本的并行实现。
-    Step("yqcore_live", "K8 纸面账户（回测重放）", "scripts.live.paper_run",
+    # 纸面账户 = 共享回测规则的不可变增量账本（按真实交易日历推进，不改历史）
+    Step("yqcore_live", "K8 纸面账户（增量账本）", "scripts.live.paper_run",
          ("--capital", "100000"), 1800),
+    # ETF 轮动纸面账户：幂等刷新信号，新期次 T+1 就绪自动建仓
+    Step("etf_live", "ETF 纸面账户同步", "scripts.live.etf_live",
+         ("sync",), 600),
+    # inc_pure 增持事件双轨（H=20 / H=10）幂等逐日推进
+    Step("inc_pure_live", "增持事件双轨纸面推进", "scripts.live.inc_pure_live",
+         ("daily", "--holds", "20,10"), 600),
     Step("prod_ic", "生产实盘IC/风格监控", "scripts.reporting.monitor_production_ic",
          ("--no-overlap-check",), 600),
     Step("factor_health", "因子库IC漂移体检", "scripts.reporting.monitor_factor_health",
          (), 600),
+    Step("timing_panel", "估值定仓位面板刷新", "scripts.timing.valuation_position_rule",
+         ("--sync",), 300),
     Step("site_data", "前端控制台数据导出", "scripts.reporting.export_site_data", (), 300),
 )
 
@@ -107,17 +134,6 @@ def _prune_old_logs(log_dir: Path, keep_days: int = 14) -> int:
             except OSError:
                 pass
     return removed
-
-
-def _attach_file_log(template: str) -> Path:
-    path = Path(template.replace("{date}", datetime.now().strftime("%Y%m%d")))
-    if not path.is_absolute():
-        path = ROOT / path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fh = logging.FileHandler(path, encoding="utf-8")
-    fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
-    log.addHandler(fh)
-    return path
 
 
 def _run_step(step: Step, *, dry_run: bool, log_path: Path | None) -> tuple[int, float]:
@@ -164,7 +180,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--log-file", default="", help="汇总日志路径（支持 {date}）")
     args = ap.parse_args(argv)
 
-    log_path = _attach_file_log(args.log_file) if args.log_file else None
+    log_path = (
+        attach_file_log("daily_close", args.log_file, root=ROOT, announce=False)
+        if args.log_file else None
+    )
     if not args.dry_run:
         pruned = _prune_old_logs(ROOT / "logs", keep_days=14)
         if pruned:

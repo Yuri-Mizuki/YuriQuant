@@ -90,11 +90,7 @@ def _event_rolling(events: pd.DataFrame, cal_idx, codes,
     return {value_col: roll.astype(np.float32)}
 
 
-def _to_num(df, cols):
-    for c in cols:
-        if c in df.columns:
-            df[c] = pd.to_numeric(df[c], errors="coerce")
-    return df
+_to_num = common.to_numeric_cols
 
 
 # ---------------------------------------------------------------------------

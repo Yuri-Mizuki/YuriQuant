@@ -483,10 +483,28 @@ class CaliberContext:
     #: 当日 ST 面板（True = 风险警示）。只用于**候选池剔除**：ST 从 TopK 中消失 ⇒
     #: 目标权重 0 ⇒ 下个调仓日清仓（卖出已由 ``sellable`` 放行）。不参与成交约束。
     st: pd.DataFrame | None = None
+    #: 窗口内相对行情真实交易日历（``close_full.index``）缺失的信号交易日。
+    #: 非空表示信号面板内部存在断档，T+1 执行日会偏离真实次一交易日。
+    missing_trading_days: tuple[pd.Timestamp, ...] = ()
 
     @property
     def n_days(self) -> int:
         return len(self.pred)
+
+
+def load_signal_panel(signal: str) -> pd.DataFrame:
+    """按登记键读取完整信号面板（含复合信号现场构造）。"""
+    spec = SIGNALS[signal]
+    if spec.get("components"):
+        panel = _composite_panel(signal)
+    else:
+        fp = ROOT / spec["path"]
+        if not fp.exists():
+            raise FileNotFoundError(f"信号面板不存在：{fp}")
+        panel = pd.read_parquet(fp)
+    panel.index = pd.DatetimeIndex(panel.index).normalize()
+    panel.columns = panel.columns.astype(str)
+    return panel.sort_index()
 
 
 def _composite_panel(signal: str) -> pd.DataFrame:
@@ -556,6 +574,15 @@ def load_context(signal: str = "ens_h1h5", window: str = DEFAULT_WINDOW,
     if hi is not None:
         keep = keep[keep <= pd.Timestamp(hi)]
 
+    missing_tdays: tuple[pd.Timestamp, ...] = ()
+    if len(keep) >= 2:
+        cal_in_span = close_full.index[
+            (close_full.index >= keep[0]) & (close_full.index <= keep[-1])
+        ]
+        gaps = cal_in_span.difference(keep)
+        if len(gaps):
+            missing_tdays = tuple(pd.Timestamp(d) for d in gaps)
+
     cols = pred_full.columns
     pred = pred_full.reindex(index=keep, columns=cols)
     close = close_full.reindex(index=keep, columns=cols)
@@ -591,7 +618,7 @@ def load_context(signal: str = "ens_h1h5", window: str = DEFAULT_WINDOW,
         ret_hist=ret_hist,
         fingerprint=fingerprint_panel(pred), execution=execution, fill=fill,
         buyable_same_day=buyable_same_day, sellable_same_day=sellable_same_day,
-        st=st_panel,
+        st=st_panel, missing_trading_days=missing_tdays,
     )
 
 
@@ -746,6 +773,15 @@ def run_once(bt: VectorBacktest, ctx: CaliberContext, execution: str,
         raise ValueError(
             f"execution={execution!r} 需要 ctx.fill；请用 "
             f"load_context(..., execution={execution!r}) 加载成交价面板。")
+    if ctx.missing_trading_days:
+        import warnings
+        sample = ", ".join(str(d.date()) for d in ctx.missing_trading_days[:5])
+        more = f" 等 {len(ctx.missing_trading_days)} 天" if len(ctx.missing_trading_days) > 5 else ""
+        warnings.warn(
+            f"信号面板在窗口内缺失 {len(ctx.missing_trading_days)} 个交易日（{sample}{more}），"
+            f"execution={execution!r} 的 T+1 移位可能跨越缺失日；请补齐信号面板或使用真实交易日历账本。",
+            RuntimeWarning, stacklevel=2,
+        )
     sig_used = panel.shift(1)
     if signal_days is None:
         rb_signal = set(rebalance_dates(ctx.pred.index, freq=freq, phase=phase))

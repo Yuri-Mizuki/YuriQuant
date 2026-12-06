@@ -53,7 +53,7 @@ def test_all_ok_returns_zero(monkeypatch):
     assert calls == ["a", "b"]
     assert rc == 0
 
-@pytest.mark.parametrize("key", ["update_data", "base_prep", "daily_rank"])
+@pytest.mark.parametrize("key", ["update_data", "base_prep", "predict_daily", "signal_daily", "daily_rank"])
 def test_data_and_rank_are_critical(key):
     flags = {s.key: s.critical for s in dc.STEPS}
     assert flags[key], f"{key} 是下游强依赖，必须标 critical"

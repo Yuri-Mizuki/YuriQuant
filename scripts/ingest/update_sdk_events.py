@@ -52,7 +52,7 @@ if str(ROOT) not in sys.path:
 from config import Config  # noqa: E402
 from data.atomic_io import write_parquet_atomic  # noqa: E402
 from data.financials import to_datetime_col  # noqa: E402
-from scripts.common.cli_common import setup_logging  # noqa: E402
+from scripts.common.cli_common import attach_file_log, setup_logging  # noqa: E402
 
 log = setup_logging("update_sdk_events")
 
@@ -216,27 +216,6 @@ def update_table(ds, cache_root: Path, name: str, end: dt.date,
             "rows": int(len(merged))}
 
 
-def install_task() -> str:
-    """登记单点 = config/schedule.yaml 的 ``sdk_events_daily`` 条（只转调）。"""
-    from scripts.common.task_scheduler import install_from_registry
-
-    return install_from_registry("sdk_events_daily")
-
-
-def attach_file_log(template: str) -> Path:
-    """把本 logger 的日志同时写入文件（``--log-file``；``{date}`` → YYYYMMDD）。
-
-    计划任务无 stdout 重定向 ⇒ 失败零痕迹（同 fetch_altdata_daily 的房规）。
-    """
-    path = Path(str(template).format(date=dt.datetime.now().strftime("%Y%m%d")))
-    if not path.is_absolute():
-        path = ROOT / path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    setup_logging("update_sdk_events", file=path)  # 幂等
-    log.info("日志落盘 → %s", path)
-    return path
-
-
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tables", default="all",
@@ -245,19 +224,13 @@ def main() -> None:
                     help="手工放宽增量起点（YYYYMMDD；默认=缓存最新日期+1）")
     ap.add_argument("--end", type=int, default=None,
                     help="增量终点（YYYYMMDD；默认=今天）")
-    ap.add_argument("--install-task", action="store_true",
-                    help="按 schedule.yaml 的 sdk_events_daily 条重注册任务")
     ap.add_argument("--log-file", default=None, metavar="PATH",
                     help="把日志同时写入该文件（支持 {date} 占位 = YYYYMMDD）；"
                          "计划任务用，避免失败无痕")
     args = ap.parse_args()
 
-    if args.install_task:
-        print(install_task())
-        return
-
     if args.log_file:
-        attach_file_log(args.log_file)
+        attach_file_log("update_sdk_events", args.log_file, root=ROOT)
 
     names = list(TABLES) if args.tables == "all" else \
         [t.strip() for t in args.tables.split(",") if t.strip()]

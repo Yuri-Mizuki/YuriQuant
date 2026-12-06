@@ -28,7 +28,7 @@ import pandas as pd
 
 from config import Config
 from data.atomic_io import write_parquet_atomic
-from data.textmining.source_ths import to_code_std
+from data.codes import to_code_std
 
 log = logging.getLogger("source_inst_em")
 

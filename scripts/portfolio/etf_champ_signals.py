@@ -33,7 +33,7 @@ ETF 轮动生产信号板（monthly / balanced）
   4. **监控**：持仓与候选的拥挤度分位（份额 250 日）、溢价、成交额；
      候选榜单标注「拥挤剔除 / 动量非正 / 备选」。
   5. 输出：`balanced` → `reports/etf_contest5/`，`monthly` → `reports/etf_champ/`
-     （目录名为历史遗留，产物均为 `signals.csv`、`monitor.csv`、`board.html`、`meta.json`）。
+     （目录名为历史遗留，产物均为 `signals.csv`、`candidates.csv`、`meta.json`，供 `etf_live` 与统一前端 `web/` 消费）。
 
 用法:
     python -m scripts.portfolio.etf_champ_signals                       # monthly 档、1000 万、空仓建仓
@@ -78,7 +78,6 @@ from research.etf_rotation_panels import (
     gold_trend_mask,
     level_from_returns,
 )
-from research.html_report import page
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "reports" / "etf_champ"
@@ -87,25 +86,6 @@ DEF_PARTS = {"511010.SH": 0.5, "518880.SH": 0.5}
 PARTICIPATION = 0.05      # 单只单边下单 / 60 日均成交额
 PREMIUM_WARN = 0.01       # 20 日折溢价告警线
 CASH_CODES = {"CASH", "DEF"}
-
-_CSS = """
-  body { font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
-         background:#fafbfc; color:#17233b; line-height:1.65; padding:2rem 1rem 3rem; }
-  .page { max-width:1020px; margin:0 auto; }
-  h1 { font-size:1.5rem; margin-bottom:.3rem; }
-  h2 { font-size:1.1rem; margin:1.8rem 0 .6rem; border-bottom:2px solid #1559b6;
-       padding-bottom:.3rem; }
-  .meta { color:#5a6b85; font-size:.82rem; margin-bottom:1rem; }
-  .meta span { margin-right:1rem; }
-  table { width:100%; border-collapse:collapse; font-size:.86rem; }
-  th,td { padding:.45rem .6rem; text-align:right; border-bottom:1px solid #dfe6f0; }
-  th:first-child,td:first-child,th:nth-child(2),td:nth-child(2) { text-align:left; }
-  thead th { background:#eef2f7; }
-  .warn { color:#b42318; font-weight:600; }
-  .ok { color:#0f8a80; }
-  .note { margin:.8rem 0; padding:.7rem .9rem; border-left:4px solid #b45309;
-          background:#eef2f7; font-size:.84rem; }
-"""
 
 
 def def_parts(close: pd.DataFrame, asof: pd.Timestamp,
@@ -174,15 +154,6 @@ def _load_positions(path: str | None) -> pd.Series:
     return pd.Series(df.set_index("code")["weight"].astype(float))
 
 
-def _table(rows: list[dict], cols: list[tuple[str, str]]) -> str:
-    head = "".join(f"<th>{label}</th>" for _, label in cols)
-    body = "".join(
-        "<tr>" + "".join(
-            f"<td>{r.get(key, '')}</td>" for key, _ in cols) + "</tr>"
-        for r in rows)
-    return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
-
-
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="ETF 轮动生产信号板（monthly / balanced）")
     ap.add_argument("--capital", type=float, default=1e7, help="总资金（元）")
@@ -210,8 +181,6 @@ def main(argv: list[str] | None = None) -> None:
             spec.pop("max_weight", None)
         else:
             spec["max_weight"] = args.max_weight
-    label = {"balanced": "均衡轮动（Top5/ERC，中间档）",
-             "monthly": "多资产轮动（月度/波动目标 12%/债金防御，默认档）"}[args.profile]
 
     cache = DataCache(create_datasource())
     bundle = load_bundle(cache, WARMUP_BEGIN, None)
@@ -331,70 +300,6 @@ def main(argv: list[str] | None = None) -> None:
     }
     (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2),
                                    encoding="utf-8")
-
-    risk_weight = float(target.drop(index=[c for c in DEF_PARTS if c in target.index],
-                                    errors="ignore").sum())
-    alloc = (f"风险腿 {risk_weight:.1%} + 防御腿 {1 - risk_weight:.1%}"
-             if spec.get("defense") else f"满仓 {risk_weight:.1%}（无防御腿）")
-    freq_txt = "每周第一个交易日" if spec.get("freq") == "W" else "每月第一个交易日"
-    exec_txt = ("收盘后按当日截面批量出信号 → **次日开盘**按目标权重下单成交"
-                "（T+1 open；对外成绩口径）")
-    rule_txt = {
-        "balanced": ("TopK=5；12-1 动量 + 绝对动量过滤；"
-                     "120 日相关 ≥0.90 去重；ERC 等风险贡献（60 日协方差）；无波动目标"),
-        "monthly": ("TopK=3；同主题≤1 只（`etf_meta.theme`）；逆波动加权（σ 下限 10%）；"
-                    "12% 年化波动目标；防御腿 = 黄金在 200 日线上 0.5·511010 + 0.5·518880，"
-                    "跌破转纯债（月末判定）"),
-    }[args.profile]
-    evidence_txt = {
-        "balanced": ("中间档依据 <code>reports/etf_contest5/README.md</code> §四、§14.11。"
-                     "50 只正常口径、T+1 开盘成交：<b>5 相位均值年化 13.33%、Sharpe 0.64、"
-                     "MDD 29.89%（最差相位 34.25%）</b>，相位极差 5.06pp；"
-                     "k=1 单相位为 13.23%/0.64/MDD 25.54%。"
-                     "权重规则 2026-11-19 由 HRP 改 ERC（最大单只 51.3%→34.7%、碎仓 5.9%→0）。"),
-        "monthly": ("<b>月内五相位均值 12.79% / Sharpe 1.12 / MDD 14.20%</b>"
-                    "（2026-11-28 采纳「防御腿黄金趋势过滤 + 持仓同主题≤1」后；"
-                    "此前分别为 12.12%/1.04/15.22% 与 11.22%/0.92/21.83%）。"
-                    "`target_vol` 2026-11-19 由 15% 降至 12%（§14.9.1），"
-                    "同日逆波动加 σ 下限 10%（§14.12：最大单只 42.7%→31.1%）；勿线性外推。"),
-    }[args.profile]
-    body = f"""<div class="page">
-<header>
-  <h1>ETF 轮动 · 目标持仓与执行清单</h1>
-  <div class="meta">
-    <span>策略 {label}</span>
-    <span>调仓日 {asof.date()}</span>
-    <span>信号日 {sig_date.date()}</span>
-    <span>下次调仓 {nxt_txt}</span>
-    <span>执行 次日开盘（T+1 open）</span>
-    <span>资金 {args.capital / 1e4:,.0f} 万</span>
-  </div>
-</header>
-
-<h2>目标持仓（{alloc}）</h2>
-{_table(sig_rows, [("code", "代码"), ("name", "名称"), ("category", "类别"),
-                    ("weight", "目标权重"), ("amount_wan", "目标金额(万)"),
-                    ("order_wan", "下单(万)"), ("amt60_yi", "60日均额(亿)"),
-                    ("participation", "参与率"), ("crowd_pct", "拥挤分位"),
-                    ("prem20", "20日溢价"), ("flag", "提示")])}
-<div class="note">参与率 = |下单金额| / 60 日均成交额，超过 {PARTICIPATION:.0%} 需拆单或分日执行；
-20 日折溢价绝对值超过 {PREMIUM_WARN:.0%} 时，当日不在该价位追高（S3 结论：只作执行时点辅助）。
-本次告警 {warn_n} 项。</div>
-
-<h2>候选榜单（按 12-1 动量，仅可交易标的）</h2>
-{_table(board_rows, [("rank", "#"), ("code", "代码"), ("name", "名称"),
-                      ("category", "类别"), ("mom12_1", "12-1 动量"),
-                      ("crowd_pct", "拥挤分位"), ("prem20", "20日溢价"),
-                      ("status", "状态")])}
-<div class="note">状态说明：选中=进入目标持仓；拥挤剔除=份额 250 日分位 &gt; 80%；
-动量非正=绝对动量过滤；备选=满足条件但排名在 TopK 之外。</div>
-
-<h2>口径</h2>
-<div class="note">{freq_txt}调仓；{rule_txt}。<b>执行</b>：{exec_txt}。{evidence_txt}</div>
-</div>"""
-
-    html_path = out / "board.html"
-    html_path.write_text(page("ETF 轮动 · 目标持仓", body=body, css=_CSS), encoding="utf-8")
 
     print(f"[{args.profile}] 调仓日 {asof.date()} · 信号日 {sig_date.date()} · "
           f"下次 {nxt_txt} · 资金 {args.capital / 1e4:,.0f} 万 · 执行 次日开盘")

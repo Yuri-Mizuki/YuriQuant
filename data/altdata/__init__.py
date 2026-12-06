@@ -17,5 +17,16 @@ altdata 管**结构化事件表**（增减持 / 内部人交易 / 实控人变�
 ⚠️ 关键口径：四个接口的 PIT 质量**不同**，详见 ``source_akshare.PIT_QUALITY``。
 """
 from data.altdata.fetch import AltDataCache, fetch_altdata
+from data.altdata.source_inst_em import (
+    fetch_inst_hold_em,
+    fetch_repurchase_em,
+    pit_effective_date,
+)
 
-__all__ = ["AltDataCache", "fetch_altdata"]
+__all__ = [
+    "AltDataCache",
+    "fetch_altdata",
+    "fetch_inst_hold_em",
+    "fetch_repurchase_em",
+    "pit_effective_date",
+]

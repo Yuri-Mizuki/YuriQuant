@@ -466,6 +466,55 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_daily(args: argparse.Namespace) -> int:
+    """盘后幂等日更：按真实交易日逐日推进指定持有期轨道（默认 H=20 + H=10 双轨）。"""
+    cal = load_cal()
+    ann_p = PQ / "alt_cninfo_holder.parquet"
+    if not ann_p.exists():
+        print(f"[warn] 缺少增持公告表 {ann_p}，跳过 inc_pure 日更")
+        return 0
+    ann_latest = pd.to_datetime(
+        pd.read_parquet(ann_p, columns=["ann_date"])["ann_date"]
+        .astype(str), format="%Y%m%d", errors="coerce").max()
+    if pd.isna(ann_latest):
+        print("[warn] 增持公告表为空，跳过 inc_pure 日更")
+        return 0
+    ready = cal[cal <= min(cal.max(), ann_latest)]
+    if len(ready) == 0:
+        print("[warn] 无同时覆盖行情与公告的交易日，跳过 inc_pure 日更")
+        return 0
+    target = pd.Timestamp(ready[-1])
+
+    holds = [int(x.strip()) for x in str(args.holds).split(",") if x.strip()]
+    for h in holds:
+        out_dir = DEFAULT_OUT if h == HOLD else (ROOT / "reports" / f"inc_pure_live_h{h}")
+        st = load_state(out_dir / "state.json")
+        if not st.get("asof"):
+            print(f"[info] inc_pure H={h} 尚未初始化（{out_dir / 'state.json'} 不存在），跳过自动推进")
+            continue
+        prev = pd.Timestamp(st["asof"])
+        todo = ready[ready > prev]
+        if len(todo) == 0:
+            print(f"[info] inc_pure H={h} 已覆盖至 {prev.date()}（目标 {target.date()}），跳过")
+            continue
+        for d in todo:
+            sub_args = argparse.Namespace(
+                asof=pd.Timestamp(d).strftime("%Y%m%d"),
+                capital=0.0,
+                max_open=int(args.max_open),
+                max_single_pct=float(args.max_single_pct),
+                max_adv_pct=float(args.max_adv_pct),
+                gate_status=True,
+                hold=h,
+                commit=True,
+                out=str(DEFAULT_OUT),
+            )
+            rc = cmd_signal(sub_args)
+            if rc != 0:
+                return rc
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="inc_pure 实盘出单器")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -492,6 +541,13 @@ def main() -> int:
     c = sub.add_parser("check", help="查看当前持仓与到期")
     c.add_argument("--out", default=str(DEFAULT_OUT), help="产物目录")
     c.set_defaults(func=cmd_check)
+
+    d = sub.add_parser("daily", help="盘后幂等自动推进所有已初始化轨道（日更链入口）")
+    d.add_argument("--holds", default="20,10", help="逗号分隔持有期轨道（默认 20,10）")
+    d.add_argument("--max-open", type=int, default=30)
+    d.add_argument("--max-single-pct", type=float, default=0.05)
+    d.add_argument("--max-adv-pct", type=float, default=0.01)
+    d.set_defaults(func=cmd_daily)
 
     args = ap.parse_args()
     return args.func(args)

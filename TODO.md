@@ -2,16 +2,16 @@
 
 > 只写「做什么 + 结论 + 证据路径」。已收口批次直接删，不留归档册。
 
-## 当前状态（2026-12-05）
+## 当前状态（2026-12-06）
 
 - **全 A 定版 `yqcore`（`p2_aligned` = GBDT 80% ⊕ Ridge 20% + 两档阶梯 `topping-guard` 0.80/0.60，截至 2026-11-30 / 1918 日）**：
   - `breadth`（`p2_defv`，**双周 `2W`**）：**20.54% / SR 1.049 / MDD 21.15%**（uniform 1e6 无整手；native 200 万整手 **18.54% / SR 1.071 / MDD 18.09%**；10 相位 10D 均值 +0.71pp、2-sub +0.80pp NW-t +1.92）；
   - `focus-k15`（`p2_focus_a15` = `d3+s30+a15`，月频 `M`）：**24.21% / SR 0.963**（uniform 1e6；native 50 万整手 24.06% / 0.964；21 相位均值 24.44% / SR 0.972 属 …11-20 口径）；
   - `focus-k8`（`p2_focus_a15`，月频 `M`）：**24.88% / SR 0.959 / MDD 30.33%**（native 10 万整手；21 相位均值 24.57% / SR 0.931 属 …11-20 口径，4-sub 24.95% / SR 1.008）。
-  - 实盘 `solo_live.py` 支持 `d3+s30+a15`、`--dynamic-size-tilt`、`--overlay topping-guard` 及 E4b 4 子组合错峰；口径详见 `config/baselines.yaml`（version 8）。
+  - 实盘纸面账户统一走 `scripts/live/paper_run.py` + `backtest/paper_ledger.py`（共享回测规则的持久化增量账本，含 `d3+s30+a15` 与两档阶梯 `topping-guard`）；口径详见 `config/baselines.yaml`（version 8）。
 - **ETF 轮动**：`monthly` 默认（50 只池、Top3 + 同主题上限 1 + 黄金趋势防御腿，5 相位均值 **12.79% / SR 1.12 / MDD 14.20%**）、`balanced` 备选（ERC 13.33% / 0.64），`core` 已退役；证据 `reports/etf_pool/README.md`。
 - **事件驱动 `inc_pure`（董监高主动增持，H=20）**：毛超额 +14.53%、扣费 +11.95%（t 3.23），必须开盘集合竞价成交；出单器 `scripts/live/inc_pure_live.py`。
-- **工程与运维基线**：统一 React 控制台 `web/` 上线（纯 JSON 驱动，含实盘 IC/风格漂移与因子库健康度监控）；Windows 计划任务收口为 3 个（06:00 `RebuildPanels` + 17:40 `StatusTable` + 18:00 `DailyClose` 11 步）；`base_prep` 独立成生产入口并标 critical（面板不新即不出榜）；GP / GFlowNet / LLM-MCTS / AlphaPool RL 与 QP 族统一归 `sideline/`（含各自 CLI，主链零 import）；因子库面板统一 `float32 + snappy`；`tests/` 按 9 个域收纳，仓库纪律守卫集中在 `tests/guards/`（4 个文件）。
+- **工程与运维基线**：统一 React 控制台 `web/` 上线（纯 JSON 驱动，含实盘 IC/风格漂移、因子库健康度与择时定仓位；旧 HTML/Excel 渲染层及 `matplotlib`/`openpyxl` 核心依赖已下线）；Windows 计划任务收口为 2 个（06:00 `RebuildPanels` + 18:00 `DailyClose` 18 步，已并入 `status_table`、`timing_panel` 与三线模拟盘全自动推进）；`base_prep`/`predict_daily`/`signal_daily`/`daily_rank` 标 critical 串行防陈旧出榜；11 个主包收敛为严格单向 DAG（破除 `research` ↔ `evaluation` 循环依赖并加守卫，`data/codes.py` 解除 `altdata -> textmining` 耦合）；GP / GFlowNet / LLM-MCTS / AlphaPool RL 与 QP 族（含 `im_features`/`gtja`）统一归 `sideline/`（主链零 import）；因子库面板统一 `float32 + snappy`；`tests/` 按 9 个域收纳，仓库纪律守卫集中在 `tests/guards/`（4 个文件）。
 - **已收线方向**：研报 DL、行业选因子（含 `sue_low`）、纯择时十一探针均已判负或收口。
 
 ## P0（当前推进）
@@ -20,7 +20,7 @@
   H=10 轨账本已落 `reports/inc_pure_live_h10/`（本金 400 万），需**每日与 H=20 轨同步跑**
   `python -m scripts.live.inc_pure_live signal --asof <T> --hold 10 --commit`；判据：实测单边 <30bp 切 H=10，>48bp 维持 H=20。
 - **盘后新调度与面板重建首跑核验**：
-  确认收口后的 `YuriQuant DailyClose`（18:00，11 步串行）与 `YuriQuant RebuildPanels`（06:00）完整跑通且 `python -m scripts.common.task_scheduler doctor` 零告警。
+  确认收口后的 `YuriQuant DailyClose`（18:00，18 步串行）与 `YuriQuant RebuildPanels`（06:00）完整跑通且 `python -m scripts.common.task_scheduler doctor` 零告警。
 
 ## P1（近期计划）
 

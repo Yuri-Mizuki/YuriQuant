@@ -1,5 +1,5 @@
-# YuriQuant 定时任务单一登记表（2026-12-03 收口：8 个傍晚碎片任务 → 2 个 Windows 任务；
-# 2026-12-05 状态表独立成第 3 个任务 → 3 个）
+# YuriQuant 定时任务单一登记表（2026-12-03 收口 8 → 2；2026-12-06 status_table 并入 daily_close，
+# 保持 2 个 Windows 计划任务：日更盘后 daily_close + 月度守卫 rebuild_panels）
 #
 # 本表是机器可读真源，由 `scripts.common.task_scheduler` 消费：
 #   python -m scripts.common.task_scheduler doctor          # 体检：漂移 / 结果码 / 产物新鲜度
@@ -42,29 +42,7 @@ tasks:
     working_dir: '${YQ_REPO:E:\YuriQuant}'
     execution_limit: PT4H
     product_check: daily_close_bundle
-    description: '统一盘后日更流水线（ETF → SDK事件 → 全A日线 → 另类数据 → 每日出榜 → K8持仓重估 → 实盘IC/因子健康监控 → 前端JSON导出）'
+    description: '统一盘后日更流水线（ETF/SDK事件/全A日线/状态表/另类 → 基础面板/Barra风格 → 日频模型预测/信号 → 出榜 → K8/ETF/增持三线模拟盘 → 监控/择时面板 → 前端JSON导出）'
     notes: >-
-      2026-12-03 收口：合并原 17:05~19:30 的 7 个碎片计划任务（etf_daily / sdk_events_daily /
-      altdata_daily / alla_daily_rank / yqcore_live / yqcore_live_page / yqcore_picks_page），
-      并接入生产 IC 与因子健康度监控，按真实依赖串行编排，彻底消除 SDK 单账号并发撞车与下游抢跑。
-
-  - key: status_table
-    name: 'YuriQuant StatusTable'
-    system: schtasks
-    status: active
-    time: '17:40'
-    schedule: daily
-    command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
-    arguments: >-
-      -m scripts.ingest.fetch_status_batched
-      --log-file logs\status_table_task_{date}.log
-    working_dir: '${YQ_REPO:E:\YuriQuant}'
-    execution_limit: PT1H
-    description: '涨跌停/停牌/ST 状态表独占拉取（断点续拉，缺口>5 交易日则退出码 1）'
-    notes: >-
-      2026-12-05 从 update_data 内移出。原因：AmazingData 单账号只允许 1 个并发登录，
-      update_data 里「分离式启动、不等待」的子进程指向的脚本早已被删，每晚以
-      No module named 退出且父进程看不见——状态表自 2026-12-01 起断更。独立任务
-      自己持有 SDK 连接，跑完即退出，退出码如实反映缺口。
-      排在 17:40（daily_close 之前）：出榜用可交易掩码，需要当日状态先就绪；
-      晚于 SDK 发布则本次退出码 1，次日自动续拉补上（分块落盘，不丢进度）。
+      2026-12-03 收口原 7 个傍晚碎片任务；2026-12-06 收口 status_table（fetch_status_batched）
+      为串行步骤并入本流水线（独立子进程独占 SDK 连接，免去单独维护计划任务与漏注册风险）。

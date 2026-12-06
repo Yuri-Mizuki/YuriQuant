@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.common.cli_common import setup_logging  # noqa: E402
+from scripts.common.cli_common import attach_file_log, setup_logging  # noqa: E402
 
 
 import argparse  # noqa: E402
@@ -35,22 +35,6 @@ from data.etf_universe import ETF_CANDIDATES, ETF_TABLE  # noqa: E402
 
 
 log = setup_logging("update_etf")
-
-
-def attach_file_log(template: str) -> Path:
-    """把本 logger 的日志同时写入文件（``--log-file``；``{date}`` → YYYYMMDD）。
-
-    计划任务无 stdout 重定向 ⇒ 失败零痕迹（同 update_sdk_events 的房规）。
-    """
-    import datetime
-
-    path = Path(str(template).format(date=datetime.datetime.now().strftime("%Y%m%d")))
-    if not path.is_absolute():
-        path = ROOT / path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    setup_logging("update_etf", file=path)  # 幂等
-    log.info("日志落盘 → %s", path)
-    return path
 
 #: 全市场 ETF 池（池扩容 P0，2026-11-28）：与生产 50 只池分开落盘，互不覆盖。
 ETF_ALL_TABLE = "etf_all"
@@ -109,35 +93,75 @@ def _merge_fund(path, parts: list) -> None:
              new.index.get_level_values("code").nunique())
 
 
-def _update_fund(cache: DataCache, ds, codes: list[str]) -> None:
+def _fund_table_fresh(cache: DataCache, filename: str, table_name: str,
+                      codes: list[str], max_age_days: int = 1) -> bool:
+    """份额/IOPV 同日短路：refreshed_on 未超期且本地已覆盖 >=95% 目标代码。"""
+    p = cache.root / filename
+    if max_age_days <= 0 or not p.exists() or not cache.is_fresh(table_name, max_age_days):
+        return False
+    try:
+        idx = pd.read_parquet(p, columns=[]).index
+        have = set(idx.get_level_values("code").unique())
+    except Exception:  # noqa: BLE001
+        return False
+    missing = len(set(codes) - have)
+    return missing <= max(1, int(0.05 * len(codes)))
+
+
+def update_fund(cache: DataCache, ds, codes: list[str], *, force: bool = False) -> None:
     """全市场 ETF 份额 + IOPV（拥挤度与折溢价特征的数据前提）。
 
     生产 50 只池原先只有 50 只的份额数据；池结构研究要用 ``mom_crowd_f20``
     在扩大的可投池上做同口径比较，就必须把份额补齐。IOPV 一并拉取，供
     跨境/商品折溢价闸门（P4）使用。
+
+    两张表各自按 ``refreshed_on`` + 代码覆盖率做同日短路（``force=True`` 强制重拉）。
     """
+    age = 0 if force else 1
+    need_share = not _fund_table_fresh(cache, "fund_share.parquet", "fund_share", codes, age)
+    need_iopv = not _fund_table_fresh(cache, "fund_iopv.parquet", "fund_iopv", codes, age)
+    if not need_share and not need_iopv:
+        log.info("fund_share / fund_iopv 当日已刷新且代码已覆盖，跳过回源")
+        return
+    if not need_share:
+        log.info("fund_share 当日已刷新，跳过")
+    if not need_iopv:
+        log.info("fund_iopv 当日已刷新，跳过")
+
     shares, iopvs = [], []
+    share_failed, iopv_failed = 0, 0
     n_batch = (len(codes) + FUND_BATCH - 1) // FUND_BATCH
     for i in range(0, len(codes), FUND_BATCH):
         b = codes[i:i + FUND_BATCH]
-        try:
-            s = ds.get_fund_share(b)
-            if len(s):
-                shares.append(s)
-        except Exception as e:  # noqa: BLE001 - 单批失败不应中断整链
-            log.warning("  fund_share 批次 %d/%d 失败: %s", i // FUND_BATCH + 1, n_batch, e)
-        try:
-            v = ds.get_fund_iopv(b)
-            if len(v):
-                iopvs.append(v)
-        except Exception as e:  # noqa: BLE001
-            log.warning("  fund_iopv 批次 %d/%d 失败: %s", i // FUND_BATCH + 1, n_batch, e)
+        if need_share:
+            try:
+                s = ds.get_fund_share(b)
+                if len(s):
+                    shares.append(s)
+            except Exception as e:  # noqa: BLE001 - 单批失败不应中断整链
+                share_failed += 1
+                log.warning("  fund_share 批次 %d/%d 失败: %s", i // FUND_BATCH + 1, n_batch, e)
+        if need_iopv:
+            try:
+                v = ds.get_fund_iopv(b)
+                if len(v):
+                    iopvs.append(v)
+            except Exception as e:  # noqa: BLE001
+                iopv_failed += 1
+                log.warning("  fund_iopv 批次 %d/%d 失败: %s", i // FUND_BATCH + 1, n_batch, e)
         log.info("  份额/IOPV 批次 %d/%d 完成（%d 只）", i // FUND_BATCH + 1, n_batch, len(b))
-    _merge_fund(cache.root / "fund_share.parquet", shares)
-    _merge_fund(cache.root / "fund_iopv.parquet", iopvs)
+    if need_share:
+        _merge_fund(cache.root / "fund_share.parquet", shares)
+        if shares and share_failed == 0:
+            cache.mark_refreshed("fund_share")
+    if need_iopv:
+        _merge_fund(cache.root / "fund_iopv.parquet", iopvs)
+        if iopvs and iopv_failed == 0:
+            cache.mark_refreshed("fund_iopv")
 
 
-def _update_all(cache: DataCache, ds, begin: int, end: int | None) -> None:
+def _update_all(cache: DataCache, ds, begin: int, end: int | None,
+                *, force: bool = False) -> None:
     """全市场 ETF 日线 + 元数据（``--all``）。
 
     与生产 50 只池完全隔离：日线写 ``daily_etf_all.parquet``、元数据写
@@ -168,12 +192,12 @@ def _update_all(cache: DataCache, ds, begin: int, end: int | None) -> None:
                  i // ALL_BATCH + 1, (len(codes) + ALL_BATCH - 1) // ALL_BATCH,
                  len(batch), len(k), total)
 
-    log.info("拉取全市场 ETF 后复权因子（%d 只）...", len(codes))
-    backward = cache.get_backward_factor(codes)
+    log.info("拉取全市场 ETF 后复权因子（%d 只，upto=%s）...", len(codes), end)
+    backward = cache.get_backward_factor(codes, upto=None if force else end)
     log.info("后复权因子列数: %d", backward.shape[1] if not backward.empty else 0)
 
     log.info("拉取全市场 ETF 份额 / IOPV ...")
-    _update_fund(cache, ds, codes)
+    update_fund(cache, ds, codes, force=force)
 
 
 def main():
@@ -184,13 +208,15 @@ def main():
                         help="拉取全市场 ETF（EXTRA_ETF）到 daily_etf_all，并落盘 etf_meta")
     parser.add_argument("--fund-only", action="store_true",
                         help="配合 --all：只补份额/IOPV，不重拉日线与复权因子")
+    parser.add_argument("--force", action="store_true",
+                        help="忽略同日缓存短路，强制重拉后复权因子与份额/IOPV")
     parser.add_argument("--log-file", default=None, metavar="PATH",
                         help="把日志同时写入该文件（支持 {date} 占位 = YYYYMMDD）；"
                              "计划任务用，避免失败无痕")
     args = parser.parse_args()
 
     if args.log_file:
-        attach_file_log(args.log_file)
+        attach_file_log("update_etf", args.log_file, root=ROOT)
 
     cfg = Config.get()
     cfg["fetch"]
@@ -207,10 +233,10 @@ def main():
 
     if args.all:
         if args.fund_only:
-            _update_fund(cache, ds, list(ds.get_code_list("EXTRA_ETF")))
+            update_fund(cache, ds, list(ds.get_code_list("EXTRA_ETF")), force=args.force)
             log.info("ETF 份额/IOPV 更新完成。")
             return
-        _update_all(cache, ds, begin, end)
+        _update_all(cache, ds, begin, end, force=args.force)
         log.info("全市场 ETF 数据更新完成。缓存目录: %s", cache.root)
         return
 
@@ -234,13 +260,13 @@ def main():
     log.info("日K线行数: %d, 代码数: %d", len(kline), n_code)
     _pool_audit(kline, codes)
 
-    log.info("拉取后复权因子 ...")
-    backward = cache.get_backward_factor(codes)
+    log.info("拉取后复权因子（upto=%s）...", end)
+    backward = cache.get_backward_factor(codes, upto=None if args.force else end)
     log.info("后复权因子列数: %d", backward.shape[1] if not backward.empty else 0)
 
     # 份额/IOPV 属生产最小集：mom_crowd_f20 拥挤度过滤与折溢价特征的数据前提
     # （2026-11-28 起 17:05 计划任务走默认模式 ⇒ 份额随日线一并日更）。
-    _update_fund(cache, ds, codes)
+    update_fund(cache, ds, codes, force=args.force)
 
     log.info("ETF 数据更新完成。缓存目录: %s", cache.root)
 

@@ -244,20 +244,46 @@ def load_panels(consolidated_only: bool = True):
 
 
 def _equity_float_pit(equity, cal_idx, codes) -> pd.DataFrame:
-    """流通股本按 change_date 前向填充到交易日。"""
-    out = pd.DataFrame(np.nan, index=cal_idx, columns=codes)
-    if equity is None or equity.empty or "float_share" not in equity.columns:
-        return out
+    """流通股本按 change_date 前向填充到交易日（零碎片 numpy searchsorted）。"""
+    if equity is None or equity.empty or "float_share" not in equity.columns or len(cal_idx) == 0:
+        return pd.DataFrame(np.nan, index=cal_idx, columns=codes)
     d = equity[["code", "change_date", "float_share"]].copy()
+    d["code"] = d["code"].astype(str)
+    code_set = set(codes.astype(str))
+    d = d[d["code"].isin(code_set)]
     d["change_date"] = pd.to_datetime(d["change_date"], errors="coerce")
+    d["float_share"] = pd.to_numeric(d["float_share"], errors="coerce")
     d = d.dropna(subset=["change_date", "float_share"])
-    for code, g in d.groupby("code"):
-        if code not in codes:
+    if d.empty:
+        return pd.DataFrame(np.nan, index=cal_idx, columns=codes)
+
+    d = d.sort_values(["code", "change_date"]).drop_duplicates(
+        subset=["code", "change_date"], keep="last"
+    )
+    codes_arr = d["code"].to_numpy()
+    dt_ns = d["change_date"].to_numpy(dtype="datetime64[ns]").view("int64")
+    vals = d["float_share"].to_numpy(dtype=np.float64)
+    cal_ns = pd.DatetimeIndex(cal_idx).to_numpy(dtype="datetime64[ns]").view("int64")
+
+    col_map = {str(c): i for i, c in enumerate(codes)}
+    mat = np.full((len(cal_idx), len(codes)), np.nan, dtype=np.float64)
+    n_rows = len(codes_arr)
+    change = np.empty(n_rows, dtype=bool)
+    change[0] = True
+    if n_rows > 1:
+        change[1:] = codes_arr[1:] != codes_arr[:-1]
+    starts = np.flatnonzero(change)
+    ends = np.append(starts[1:], n_rows)
+    for lo, hi in zip(starts, ends):
+        j = col_map.get(codes_arr[lo])
+        if j is None:
             continue
-        g = (g.dropna(subset=["float_share"]).sort_values("change_date")
-              .drop_duplicates(subset="change_date", keep="last"))
-        s = g.set_index("change_date")["float_share"]
-        out[code] = s.reindex(cal_idx, method="ffill").values
+        pos = np.searchsorted(dt_ns[lo:hi], cal_ns, side="right") - 1
+        valid = pos >= 0
+        if valid.any():
+            mat[valid, j] = vals[lo:hi][pos[valid]]
+
+    out = pd.DataFrame(mat, index=cal_idx, columns=codes)
     from data.in_market import in_market_mask
 
     m = in_market_mask(cal_idx, out.columns)
@@ -417,47 +443,62 @@ def _dividend_factors(dividend, cal_idx, codes, close, cap, np_ttm):
         index=cal_idx, columns=codes)
     out["div_yield"] = cps / close.replace(0.0, np.nan)
 
-    # 2) div_yield_ttm：派息日落在过去365天的累计分红 / 市值（事件级循环，稀疏可接受）
-    base_share = dd["base_share"] if "base_share" in dd.columns else None
+    # 2) div_yield_ttm：派息日落在过去365天的累计分红 / 市值（向量化区间累加，零碎片）
     if "base_share" in dd.columns:
         base_share = pd.to_numeric(dd["base_share"], errors="coerce").fillna(1.0)
     else:
         base_share = pd.Series(1.0, index=dd.index)
+    cal_ns = pd.DatetimeIndex(cal_idx).to_numpy(dtype="datetime64[ns]").view("int64")
+    col_map = {str(c): i for i, c in enumerate(codes)}
+    cap_cols = set(cap.columns.astype(str))
+    day365_ns = np.int64(365 * 86400 * 1_000_000_000)
+
     paid = dd.dropna(subset=["payout_date"])
-    for code, g in paid.groupby("code"):
-        if code not in codes or code not in cap.columns:
-            continue
-        amt = (g["cash_per_share_pre_tax"].values * base_share.reindex(g.index).fillna(1.0).values)
-        acc = pd.Series(0.0, index=cal_idx, dtype=float)
-        for r, a in zip(g["payout_date"].values, amt):
-            win = cal_idx[(cal_idx >= r) & (cal_idx <= r + pd.Timedelta(days=365))]
-            if len(win):
-                acc.loc[win] += a
-        # pandas 3 Copy-on-Write：任何链式赋值（col.loc / df[col][code]）都不回写，
-        # 必须用单步 .loc[行, 列] 落到原表，否则整张 div_yield_ttm 保持全 NaN
-        out["div_yield_ttm"].loc[:, code] = (acc.where(acc != 0.0)).to_numpy()
+    if not paid.empty and len(cal_idx):
+        mat_ttm = np.zeros((len(cal_idx), len(codes)), dtype=np.float64)
+        p_codes = paid["code"].astype(str).to_numpy()
+        p_dates = paid["payout_date"].to_numpy(dtype="datetime64[ns]").view("int64")
+        p_amt = (
+            paid["cash_per_share_pre_tax"].to_numpy(dtype=np.float64)
+            * base_share.reindex(paid.index).fillna(1.0).to_numpy(dtype=np.float64)
+        )
+        lo_arr = np.searchsorted(cal_ns, p_dates, side="left")
+        hi_arr = np.searchsorted(cal_ns, p_dates + day365_ns, side="right")
+        for c_str, lo, hi, a in zip(p_codes, lo_arr, hi_arr, p_amt):
+            if hi <= lo or c_str not in cap_cols:
+                continue
+            j = col_map.get(c_str)
+            if j is not None:
+                mat_ttm[lo:hi, j] += a
+        mat_ttm[mat_ttm == 0.0] = np.nan
+        out["div_yield_ttm"] = pd.DataFrame(mat_ttm, index=cal_idx, columns=codes)
     out["div_yield_ttm"] = (out["div_yield_ttm"] / cap.replace(0.0, np.nan))
 
-    # 3) div_payout_ratio：每股分红×基准股本 / 对应报告期净利（PIT ann_date）
-    if "report_period" in dd.columns:
-        rows = []
-        for code, g in dd.dropna(subset=["report_period"]).groupby("code"):
-            if code not in codes:
-                continue
-            if code not in np_ttm.columns:
-                continue
-            np_series = np_ttm[code]
-            bs = base_share.reindex(g.index).fillna(1.0).values
-            for ann, cps_v, bsv in zip(g["ann_date"].values,
-                                       g["cash_per_share_pre_tax"].values, bs):
-                known = np_series[np_series.index <= ann]
-                if known.empty:
+    # 3) div_payout_ratio：每股分红×基准股本 / 对应报告期净利（PIT ann_date，searchsorted 定位）
+    if "report_period" in dd.columns and len(cal_idx):
+        sub_dd = dd.dropna(subset=["report_period"])
+        if not sub_dd.empty:
+            np_col_map = {str(c): i for i, c in enumerate(np_ttm.columns)}
+            np_mat = np_ttm.to_numpy(dtype=np.float64)
+            np_idx_ns = pd.DatetimeIndex(np_ttm.index).to_numpy(dtype="datetime64[ns]").view("int64")
+            s_codes = sub_dd["code"].astype(str).to_numpy()
+            s_anns = sub_dd["ann_date"].to_numpy(dtype="datetime64[ns]")
+            s_ann_ns = s_anns.view("int64")
+            s_cps = sub_dd["cash_per_share_pre_tax"].to_numpy(dtype=np.float64)
+            s_bs = base_share.reindex(sub_dd.index).fillna(1.0).to_numpy(dtype=np.float64)
+            pos_arr = np.searchsorted(np_idx_ns, s_ann_ns, side="right") - 1
+            rows = []
+            for c_str, ann, pos, cps_v, bsv in zip(s_codes, s_anns, pos_arr, s_cps, s_bs):
+                if pos < 0 or c_str not in col_map:
                     continue
-                np_val = float(known.iloc[-1])
+                nj = np_col_map.get(c_str)
+                if nj is None:
+                    continue
+                np_val = np_mat[pos, nj]
                 if np_val and np_val == np_val:
-                    rows.append((ann, code, float(cps_v) * float(bsv) / np_val))
-        if rows:
-            pl = pd.DataFrame(rows, columns=["ann_date", "code", "ratio"])
-            out["div_payout_ratio"] = build_pit_panel(pl, cal_idx, "ratio").reindex(
-                index=cal_idx, columns=codes)
+                    rows.append((ann, c_str, float(cps_v) * float(bsv) / float(np_val)))
+            if rows:
+                pl = pd.DataFrame(rows, columns=["ann_date", "code", "ratio"])
+                out["div_payout_ratio"] = build_pit_panel(pl, cal_idx, "ratio").reindex(
+                    index=cal_idx, columns=codes)
     return out

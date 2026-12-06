@@ -36,7 +36,7 @@ log = setup_logging("run_gp_mining")
 
 
 # ---------------------------------------------------------------------------
-# 国君研报口径：应用基准预设（次日 VWAP 执行链收益率见 factor.gtja）
+# 国君研报口径：应用基准预设（次日 VWAP 执行链收益率见 sideline.gtja）
 # ---------------------------------------------------------------------------
 def apply_gtja_preset(args, panel: dict[str, pd.DataFrame],
                       real: bool) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
@@ -50,7 +50,7 @@ def apply_gtja_preset(args, panel: dict[str, pd.DataFrame],
       beam/family/crowding 不动（消融项，由用户显式叠加）。
     只填用户未显式指定的项（None 哨兵），显式传参优先。
     """
-    from factor.gtja import build_gtja_tradable, build_vwap_exec_returns
+    from sideline.gtja import build_gtja_tradable, build_vwap_exec_returns
 
     missing = [f for f in ("amount", "volume") if f not in panel]
     if missing:

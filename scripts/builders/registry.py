@@ -288,6 +288,18 @@ FUNDAMENTAL_FAMILY = FamilySpec(
     _compute_fundamental,
 )
 
+#: 纯离线因子族登记表（仅由 ``rebuild_panel_library`` 月度/批处理重建，无在线日频尾部计算路径）。
+#: 键 = 族标识，值 = (构建脚本模块, 仅离线原因)。用于在 ``predict_daily`` 与审计中显式
+#: 划清「在线 13 族 vs 离线 6 族」边界，防止静默脱节。
+OFFLINE_ONLY_FAMILIES: dict[str, tuple[str, str]] = {
+    "altfactors": ("scripts.builders.build_alla_altfactors", "外部另类数据（巨潮/财联社/宏观）离线批处理"),
+    "holder_dyn": ("scripts.builders.build_alla_holder_dyn_factors", "股东/内部人动态持股离线长表聚合"),
+    "analyst": ("scripts.builders.build_alla_analyst_factors", "卖方研报与评级离线汇总"),
+    "lhb_seat": ("scripts.builders.build_alla_lhb_seat_factors", "龙虎榜席位拆解离线批处理"),
+    "intraday": ("scripts.builders.build_alla_intraday_factors", "全A 5分钟高频微结构离线流式聚合"),
+    "inst_hold": ("scripts.builders.build_alla_inst_hold_factors", "东财六类机构季度持仓与回购离线批处理"),
+}
+
 
 def dispatch_feature_names(names: list[str]) -> dict[str, list[str]]:
     """把特征清单按声明式注册表分派到 13 个构建族。"""

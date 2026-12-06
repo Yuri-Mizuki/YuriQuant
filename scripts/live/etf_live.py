@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -143,14 +145,46 @@ def check() -> int:
     return 0
 
 
+def sync(capital: float | None = None) -> int:
+    """盘后幂等同步：刷新 ETF 信号板；若进入新调仓期且 T+1 开盘价已就绪则自动建仓。"""
+    cmd = [sys.executable, "-m", "scripts.portfolio.etf_champ_signals"]
+    if capital is not None and capital > 0:
+        cmd += ["--capital", str(capital)]
+    rc = subprocess.call(cmd, cwd=str(ROOT))
+    if rc != 0:
+        return rc
+
+    meta_p = SIGNAL_DIR / "meta.json"
+    if not meta_p.exists():
+        return 1
+    meta = json.loads(meta_p.read_text(encoding="utf-8"))
+    ds = pd.Timestamp(meta["asof_rebalance"])
+    tag = ds.strftime("%Y%m%d")
+    if (LIVE / f"meta_{tag}.json").exists():
+        print(f"[ETF 纸面] 当期 {tag} 已建仓，仅重估最新净值")
+        return check()
+
+    opens, _ = _load_prices()
+    if not len(opens.index[opens.index > ds]):
+        print(f"[ETF 纸面] 新信号日 {ds.date()} 已生成，待下一交易日开盘数据落盘后自动建仓")
+        return check()
+    return build(capital)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="ETF 月频 Top3 纸面账户")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="按当前 signals.csv 建仓")
     b.add_argument("--capital", type=float, default=None)
+    s = sub.add_parser("sync", help="刷新信号并在新期次 T+1 就绪时自动建仓（日更幂等入口）")
+    s.add_argument("--capital", type=float, default=None)
     sub.add_parser("check", help="查看当前持仓与最新盈亏")
     args = ap.parse_args(argv)
-    return build(args.capital) if args.cmd == "build" else check()
+    if args.cmd == "build":
+        return build(args.capital)
+    if args.cmd == "sync":
+        return sync(args.capital)
+    return check()
 
 
 if __name__ == "__main__":

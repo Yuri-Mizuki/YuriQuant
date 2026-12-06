@@ -63,7 +63,7 @@ from research.alla_common import (  # noqa: E402
     FUNDIND_SUBDIR,
     layer_panel_file,
 )
-from scripts.common.cli_common import setup_logging  # noqa: E402
+from scripts.common.cli_common import attach_file_log, setup_logging  # noqa: E402
 
 log = setup_logging("rebuild_panel_library")
 
@@ -429,17 +429,10 @@ def main() -> int:
                     help="日志落盘模板（计划任务用，{date} → YYYYMMDD）")
     args = ap.parse_args()
 
-    log_path: Path | None = None
-    if args.log_file:
-        # 🚨 不能复用 alla_daily_rank.attach_file_log —— 它把 file handler **硬编码挂到
-        # "alla_daily_rank" logger**，而本脚本的 log 是 "rebuild_panel_library"
-        # ⇒ 句柄挂空、日志全丢（2026-10-16 首次计划任务触发：exit=1 而日志仅 1 行）。
-        log_path = Path(str(args.log_file).format(date=datetime.now().strftime("%Y%m%d")))
-        if not log_path.is_absolute():
-            log_path = ROOT / log_path
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        setup_logging("rebuild_panel_library", file=log_path)
-        log.info("日志落盘 → %s", log_path)
+    log_path: Path | None = (
+        attach_file_log("rebuild_panel_library", args.log_file, root=ROOT)
+        if args.log_file else None
+    )
 
     cov = coverage_table()
     target = _prev_month_end_trading_day()

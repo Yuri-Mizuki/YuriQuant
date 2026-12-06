@@ -61,11 +61,7 @@ from data.fundamental import (  # noqa: E402
 _CFO_FIELD = "NET_CASH_FLOWS_OPERA_ACT"
 
 
-def _pit(report_df, cal_idx, codes, field):
-    from data.financials import build_pit_panel
-    if field not in report_df.columns or report_df[field].isna().all():
-        return pd.DataFrame(np.nan, index=cal_idx, columns=codes)
-    return build_pit_panel(report_df, cal_idx, field).reindex(index=cal_idx, columns=codes)
+_pit = common.pit_field_panel
 
 
 def _safe(x, denom):

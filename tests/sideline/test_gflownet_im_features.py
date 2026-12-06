@@ -17,7 +17,7 @@ import pytest
 
 from sideline.gflownet.env import FactorMDP
 from sideline.gflownet.reward import make_reward_fn
-from scripts.common.im_features import (
+from sideline.im_features import (
     FEAT_SOURCES,
     RAW_FEATURES,
     aligned_eval_masks,

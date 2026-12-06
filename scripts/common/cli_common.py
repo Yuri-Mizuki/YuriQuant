@@ -9,6 +9,7 @@
 
 - ``setup_logging(name)``      : 统一 ``logging.basicConfig`` 格式并返回 logger
                                   （替代 55 处逐字复制的两行样板）
+- ``attach_file_log``          : 把指定 logger 日志落盘到 ``--log-file``（支持 ``{date}``）
 - ``add_real_mock_args``       : ``--real`` / ``--mock``（可选 ``--offline``）参数对
                                   （替代 21 个脚本各自手写的 add_argument）
 - ``add_build_args``           : build 家族完整参数组（--mock/--offline/--index/
@@ -51,6 +52,25 @@ if str(ROOT) not in sys.path:
 from config.log import LOG_DATEFMT, LOG_FORMAT, setup_logging  # noqa: E402,F401
 
 log = logging.getLogger("cli_common")
+
+
+def attach_file_log(
+    logger_name: str,
+    template: str,
+    *,
+    root: Path | None = None,
+    announce: bool = True,
+) -> Path:
+    """把指定 logger 的日志同时写入文件（支持 ``{date}`` → YYYYMMDD 占位）。"""
+    base = root if root is not None else ROOT
+    path = Path(str(template).format(date=datetime.datetime.now().strftime("%Y%m%d")))
+    if not path.is_absolute():
+        path = base / path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lg = setup_logging(logger_name, file=path)
+    if announce:
+        lg.info("日志落盘 → %s", path)
+    return path
 
 # 三态对应的默认区间与数据集名（与三个 build 脚本原默认一致）
 # 2026-11-18：HS300 时代两个库（hs300_2025 / hs300_2022_2025）已下线冷归档，

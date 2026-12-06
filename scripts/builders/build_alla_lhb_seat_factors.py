@@ -47,12 +47,7 @@ LHB_SEAT_LABELS: dict[str, str] = {
 }
 
 
-def _pivot_sum(df: pd.DataFrame, col: str, cal_idx: pd.DatetimeIndex,
-               codes: pd.Index) -> pd.DataFrame:
-    if df.empty:
-        return pd.DataFrame(0.0, index=cal_idx, columns=codes, dtype=np.float32)
-    g = df.groupby(["eff", "code"], sort=False)[col].sum().unstack("code")
-    return g.reindex(index=cal_idx, columns=codes).fillna(0.0).astype(np.float32)
+_pivot_sum = common.pivot_sum
 
 
 def build_panels(

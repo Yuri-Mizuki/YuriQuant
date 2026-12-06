@@ -75,6 +75,15 @@ def test_research_does_not_import_sideline():
             offenders.append(f"{f.relative_to(ROOT)} -> {sorted(bad)}")
     assert not offenders, "research -> sideline 违规:\n" + "\n".join(offenders)
 
+def test_research_does_not_import_evaluation():
+    """research 层不得反向依赖 evaluation（evaluation 消费 research，库层保持严格 DAG）。"""
+    offenders = []
+    for f in (ROOT / "research").rglob("*.py"):
+        bad = _imports_of(f) & {"evaluation"}
+        if bad:
+            offenders.append(f"{f.relative_to(ROOT)} -> {sorted(bad)}")
+    assert not offenders, "research -> evaluation 反向循环违规:\n" + "\n".join(offenders)
+
 def test_scripts_do_not_import_sideline():
     """入口层不得依赖支线（支线整区可删，主链必须照跑）。
 
@@ -104,8 +113,7 @@ def test_schedule_tasks_do_not_point_to_sideline():
 def test_no_module_level_research_import_in_lower_layers():
     """model / monitoring / sideline 不得在**模块级** import research（守卫 13）。
 
-    research 是实验层：其 ``__init__`` / ``html_report`` / ``xlsx_report`` 拖
-    matplotlib + openpyxl。上层包（消费方）对其的引用一律**函数级**按需——
+    research 是实验层：其子模块拖重依赖。上层包（消费方）对其的引用一律**函数级**按需——
     否则 ``import monitoring`` 这类生产入口被连带拖慢，且埋下潜在运行时环。
     AST 区分模块级（col_offset == 0）与函数内 import；子模块直接 import
     （``import research.factor_analysis``）同样算模块级违规。
@@ -280,10 +288,6 @@ _TESTS_ONLY_PRIVATE: set[tuple[str, str]] = {
     # 2026-09-15 逐年指标重构：_yearly_rows 是「度量列逐年重算」的唯一实现，
     # 测试直连以验证逐年表不再从整体行继承 excess/ir/turnover。
     ("scripts.pipelines.rolling_grid_alla", "_yearly_rows"),
-    ("research.html_report", "_fmt"),
-    ("research.html_report", "_month_cell_style"),
-    ("research.html_report", "_monthly_html"),
-    ("research.html_report", "_monthly_table"),
     ("sideline.optimizer.multi_period", "_rebalance_days"),
     ("sideline.optimizer.solver", "_risk_parity_ccd"),
     # 2026-10-13 α 尺度标定（修 mvo 目标量级失配）：标准化与自动标定是求解器内部

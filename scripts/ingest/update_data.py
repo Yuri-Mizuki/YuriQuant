@@ -327,7 +327,7 @@ def _run(args) -> None:
             metrics=metrics,
             note="数据更新完成",
         )
-        log.info("数据指纹: %s（状态表末日 %s，由独立任务 status_table 维护）",
+        log.info("数据指纹: %s（状态表末日 %s，由 daily_close 的 status_table 步骤维护）",
                  fingerprint, status.last_date.date() if status.last_date else "无")
 
     # ---- 收尾：SDK 分片缓存清理（可选）------------------------------------
@@ -336,8 +336,7 @@ def _run(args) -> None:
             _prune_sdk_cache()
 
     log.info("数据更新完成。缓存目录: %s", cache.root)
-    log.info("状态表不在本脚本内拉取：由独立任务维护 "
-             "`python -m scripts.ingest.fetch_status_batched`（计划任务 status_table）")
+    log.info("状态表不在本脚本内拉取：由 daily_close 的 status_table 步骤（`python -m scripts.ingest.fetch_status_batched`）串联维护")
 
 
 def main() -> int:

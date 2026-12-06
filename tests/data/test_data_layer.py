@@ -480,3 +480,151 @@ def test_industry_classification_same_refresh_policy(tmp_path: Path, mock_ds):
     _mark_refreshed(cache2, "industry_classification_level1", days_ago=10)
     merged = cache2.get_industry_classification(1)
     assert len(merged) == 2
+
+
+def test_new_ipo_code_does_not_refetch_existing_codes_history(tmp_path: Path):
+    """新股上市只应从 begin_date 补拉新代码，不得把全部老代码全量重拉覆写。"""
+    calls: list[tuple[list[str], int, int]] = []
+
+    class _SpyKlineDS(MockDataSource):
+        def get_daily_kline(self, code_list, begin_date: int, end_date: int) -> pd.DataFrame:
+            codes = list(code_list)
+            calls.append((codes, begin_date, end_date))
+            idx = pd.MultiIndex.from_product(
+                [pd.DatetimeIndex([pd.Timestamp(str(begin_date)), pd.Timestamp(str(end_date))]).unique(),
+                 codes],
+                names=["date", "code"],
+            )
+            return pd.DataFrame(
+                {"open": 10.0, "high": 10.5, "low": 9.5, "close": 10.0,
+                 "volume": 1000.0, "amount": 10000.0},
+                index=idx,
+            )
+
+    ds = _SpyKlineDS()
+    cache = DataCache(ds, cache_root=tmp_path)
+    old_codes = ["000001.SZ", "000002.SZ"]
+    cache.get_daily_kline(old_codes, 20240102, 20240110, pool="all_a")
+    calls.clear()
+
+    # 新增一只新股 000003.SZ，日期推进到 20240111
+    cache.get_daily_kline(old_codes + ["000003.SZ"], 20240102, 20240111, pool="all_a")
+    # 已有代码只拉增量 [20240111, 20240111]，新股才从 20240102 拉
+    assert (old_codes, 20240111, 20240111) in calls
+    assert (["000003.SZ"], 20240102, 20240111) in calls
+    assert all(
+        not (set(old_codes) <= set(c) and b == 20240102)
+        for c, b, _ in calls
+    ), f"不应因新股重拉老代码全历史：{calls}"
+
+
+def test_merge_membership_events_closes_open_out_date_without_ghost_row():
+    """旧缓存 out_date=NaT、新数据同一 (code, industry_code, in_date) 闭合 out_date 时，
+    必须替换为闭合行，不能保留旧 NaT 鬼行导致永不退出。"""
+    cached = pd.DataFrame([
+        {"code": "600000.SH", "industry_code": "L1_BANK", "industry_name": "银行",
+         "level": 1, "in_date": "2020-01-01", "out_date": pd.NaT},
+        {"code": "600001.SH", "industry_code": "L1_TECH", "industry_name": "科技",
+         "level": 1, "in_date": "2020-01-01", "out_date": pd.NaT},
+    ])
+    new = pd.DataFrame([
+        {"code": "600000.SH", "industry_code": "L1_BANK", "industry_name": "银行",
+         "level": 1, "in_date": "2020-01-01", "out_date": "2026-12-01"},
+        {"code": "600000.SH", "industry_code": "L1_FIN", "industry_name": "非银",
+         "level": 1, "in_date": "2026-12-01", "out_date": pd.NaT},
+    ])
+    merged = DataCache._merge_membership_events(cached, new)
+    bank_rows = merged[(merged["code"] == "600000.SH") & (merged["industry_code"] == "L1_BANK")]
+    assert len(bank_rows) == 1, "同一入池记录闭合后不得残留旧 NaT 鬼行"
+    assert str(bank_rows.iloc[0]["out_date"])[:10] == "2026-12-01"
+    # 未出现在 new 的历史代码仍保留
+    assert "600001.SH" in set(merged["code"])
+
+
+def test_wide_table_historical_drift_emits_warning(tmp_path: Path, caplog):
+    """宽表全量刷新时若历史重叠区段数值发生变化，必须打出历史变动告警。"""
+    import logging
+
+    dates = pd.DatetimeIndex(["2024-01-02", "2024-01-03"])
+    step = {"n": 0}
+
+    class _DriftDS(MockDataSource):
+        def get_backward_factor(self, code_list) -> pd.DataFrame:
+            step["n"] += 1
+            val = 1.0 if step["n"] == 1 else 1.25
+            return pd.DataFrame({c: [val, val] for c in code_list}, index=dates)
+
+    cache = DataCache(_DriftDS(), cache_root=tmp_path)
+    cache.get_backward_factor(["000001.SZ"])
+    with caplog.at_level(logging.WARNING, logger="data.cache"):
+        cache.get_backward_factor(["000001.SZ"])
+    assert any("历史数据变动" in rec.message for rec in caplog.records)
+
+
+def test_sparse_table_ttl_short_circuits_and_respects_force(tmp_path: Path):
+    """稀疏事件表同日重跑命中 refreshed_on 冷却不回源；max_age_days=0 强制回源。"""
+    calls = {"div": 0, "holder": 0}
+
+    class _CountingSparseDS(MockDataSource):
+        def get_dividend(self, code_list) -> pd.DataFrame:
+            calls["div"] += 1
+            return pd.DataFrame({"code": list(code_list), "cash": [0.5] * len(code_list)})
+
+        def get_share_holder(self, code_list) -> pd.DataFrame:
+            calls["holder"] += 1
+            return pd.DataFrame({"code": list(code_list), "top10": [50.0] * len(code_list)})
+
+    cache = DataCache(_CountingSparseDS(), cache_root=tmp_path)
+    codes = ["000001.SZ", "000002.SZ"]
+
+    df1 = cache.get_dividend(codes)
+    df2 = cache.get_dividend(codes)
+    assert len(df1) == 2 and len(df2) == 2
+    assert calls["div"] == 1, "同日第二次调用应命中 TTL 冷却跳过回源"
+
+    # max_age_days=0 强制回源
+    cache.get_dividend(codes, max_age_days=0)
+    assert calls["div"] == 2
+
+    # 股东表 7 天冷却
+    cache.get_share_holder(codes)
+    cache.get_share_holder(codes)
+    assert calls["holder"] == 1
+    assert cache.is_fresh("share_holder", max_age_days=7)
+
+
+def test_update_etf_fund_short_circuits_same_day(tmp_path: Path):
+    """ETF 份额/IOPV 同日重跑跳过回源，force=True 强制重拉。"""
+    from scripts.ingest.update_etf import update_fund
+
+    calls = {"share": 0, "iopv": 0}
+
+    class _FundDS(MockDataSource):
+        def get_fund_share(self, code_list) -> pd.DataFrame:
+            calls["share"] += 1
+            idx = pd.MultiIndex.from_product(
+                [pd.to_datetime(["2026-12-04"]), list(code_list)], names=["date", "code"]
+            )
+            return pd.DataFrame({"share": [1e8] * len(code_list)}, index=idx)
+
+        def get_fund_iopv(self, code_list) -> pd.DataFrame:
+            calls["iopv"] += 1
+            idx = pd.MultiIndex.from_product(
+                [pd.to_datetime(["2026-12-04"]), list(code_list)], names=["date", "code"]
+            )
+            return pd.DataFrame({"iopv": [1.05] * len(code_list)}, index=idx)
+
+    ds = _FundDS()
+    cache = DataCache(ds, cache_root=tmp_path)
+    codes = ["510300.SH", "510500.SH"]
+
+    update_fund(cache, ds, codes)
+    assert calls == {"share": 1, "iopv": 1}
+
+    # 第二次同日调用：跳过回源
+    update_fund(cache, ds, codes)
+    assert calls == {"share": 1, "iopv": 1}
+
+    # force=True：强制重拉
+    update_fund(cache, ds, codes, force=True)
+    assert calls == {"share": 2, "iopv": 2}

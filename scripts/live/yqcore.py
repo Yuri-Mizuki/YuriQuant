@@ -1,54 +1,38 @@
 """yqcore-focus-k8 生产入口：出榜 / 看持仓，两个独立子命令
 
-为什么分成两个子命令而不是一条命令跑完
---------------------------------------
-`yqcore-focus-k8` 是**月频**策略，但两个功能的频率差 20 倍：
-
-- ``rank``（出榜）：**每天**盘后跑 —— 用最新数据给全市场重新打分排序；
-- ``holdings``（看持仓）：**一个月一期** —— 信号日 = 当月首个交易日，
-  成交日 = 其次一交易日开盘，整月不变。
-
-若合成一条命令每天跑，会天天生成内容相同的 ``holdings_<日期>.csv``，
-把「当前生效的是哪一份」搅浑。所以：
-
-- ``rank`` 会落盘（每日一份 ranking）；
-- ``holdings`` **默认只读**（查当期，按最新价重估，不写任何文件），
-  只有显式 ``--commit`` 才生成新一期持仓。
+- ``rank``（出榜）：每日盘后调用 ``scripts.pipelines.alla_daily_rank``；
+- ``holdings``（看持仓）：默认**只读**查询持久化增量账本（``reports/yqcore/live/paper/``），
+  显式传 ``--commit`` 时调用 ``scripts.live.paper_run`` 推进账本到最新交易日。
 
 用法
 ----
     # 功能一：出榜（每天盘后）
     python -m scripts.live.yqcore rank
-    python -m scripts.live.yqcore rank --date 20261109            # 一次出两份榜
-    python -m scripts.live.yqcore rank --preset dingban           # 只出 breadth 榜
+    python -m scripts.live.yqcore rank --date 20261109
+    python -m scripts.live.yqcore rank --preset dingban
 
-    # 功能二：看持仓（随时查，只读）
+    # 功能二：看持仓（默认只读，不写文件）
     python -m scripts.live.yqcore holdings
     python -m scripts.live.yqcore holdings --all
-    python -m scripts.live.yqcore holdings --date 20261102
+    python -m scripts.live.yqcore holdings --date 20261204
 
-    # 换仓日：生成新一期持仓（有副作用）
+    # 推进纸面账本（有副作用）
     python -m scripts.live.yqcore holdings --commit
-
-时序口径（别混）
-----------------
-2026-11 这一期：
-
-- ``11-02``（周一，当月第 **1** 个交易日）= **信号日**，收盘后算分
-- ``11-03``（周二，当月第 **2** 个交易日）= **成交日**，开盘买入
-- ``12-01`` = 下一期信号日
-
-即「信号日 = 当月首个交易日，调仓（成交）= 次一交易日开盘」。
-见 ``evaluation/caliber.py::rebalance_dates``（``groupby(月).first()``）。
+    python -m scripts.live.yqcore holdings --commit --capital 100000
 """
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
 
+import pandas as pd
+
 ROOT = Path(__file__).resolve().parents[2]
+PAPER_DIR = ROOT / "reports" / "yqcore" / "live" / "paper"
+DEFAULT_TIER = "yqcore-focus-k8"
 
 
 def _run(module: str, argv: list[str], label: str) -> int:
@@ -56,6 +40,33 @@ def _run(module: str, argv: list[str], label: str) -> int:
     cmd = [sys.executable, "-m", module, *argv]
     print(f"[{label}] {' '.join(cmd)}\n", flush=True)
     return subprocess.call(cmd, cwd=str(ROOT))
+
+
+def list_snapshots(paper_dir: Path | None = None, tier: str = DEFAULT_TIER) -> list[str]:
+    """返回持久化纸面账本已落盘的快照日期（YYYYMMDD，升序）。"""
+    d = paper_dir or PAPER_DIR
+    if not d.exists():
+        return []
+    prefix = f"paper_{tier}_"
+    out = []
+    for p in d.glob(f"{prefix}*.json"):
+        ds = p.stem[len(prefix):]
+        if len(ds) == 8 and ds.isdigit():
+            out.append(ds)
+    return sorted(out)
+
+
+def load_snapshot(ds: str, paper_dir: Path | None = None,
+                  tier: str = DEFAULT_TIER) -> tuple[dict, pd.DataFrame]:
+    """只读加载指定快照日的元信息与持仓表。"""
+    d = paper_dir or PAPER_DIR
+    meta_p = d / f"paper_{tier}_{ds}.json"
+    hold_p = d / f"holdings_{ds}.csv"
+    if not meta_p.exists() and not hold_p.exists():
+        raise FileNotFoundError(f"没有 {ds} 这一期的纸面快照：{d}")
+    meta = json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.exists() else {}
+    df = pd.read_csv(hold_p, dtype={"code": str}) if hold_p.exists() else pd.DataFrame()
+    return meta, df
 
 
 # ---------------------------------------------------------------------------
@@ -76,42 +87,48 @@ def cmd_rank(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# 功能二：看持仓
+# 功能二：看持仓 / 推进账本
 # ---------------------------------------------------------------------------
 def cmd_holdings(args: argparse.Namespace) -> int:
     if args.commit:
-        # 生成新一期：需要榜单路径；缺省自动取 live 目录已记录的最新榜单
-        from scripts.live import show_holdings as sh
-
-        ds = args.date or sh.latest_period()
-        if ds is None:
-            print("live/ 下还没有任何持仓期次，无法推断用哪份榜单；"
-                  "请显式给 --ranking 与 --date", file=sys.stderr)
-            return 2
-        ranking = args.ranking
-        if not ranking:
-            meta = sh.load_meta(ds)
-            ranking = meta.get("ranking", "")
-            if not ranking:
-                print(f"meta_{ds}.json 里没有记录榜单路径，请显式给 --ranking",
-                      file=sys.stderr)
-                return 2
-        argv = ["--ranking", str(ranking), "--date", ds]
-        if args.capital:
+        argv: list[str] = ["--tier", args.tier]
+        if args.date:
+            argv += ["--asof", args.date]
+        if args.capital is not None:
             argv += ["--capital", str(args.capital)]
-        if args.k:
-            argv += ["--k", str(args.k)]
-        if args.gross is not None:
-            argv += ["--gross", str(args.gross)]
-        return _run("scripts.live.solo_live", argv, "holdings --commit")
+        if args.overlay is not None:
+            argv += ["--overlay", args.overlay]
+        return _run("scripts.live.paper_run", argv, "holdings --commit")
 
-    # 只读查询
-    argv = []
-    if args.date:
-        argv += ["--date", args.date]
+    # 默认只读查询持久化纸面账本快照
+    snaps = list_snapshots(tier=args.tier)
+    if not snaps:
+        print(f"未找到 {args.tier} 纸面账本快照（{PAPER_DIR}）；"
+              "请先运行 `python -m scripts.live.yqcore holdings --commit`",
+              file=sys.stderr)
+        return 1
+
     if args.all:
-        argv += ["--all"]
-    return _run("scripts.live.show_holdings", argv, "holdings")
+        print(f"{args.tier} 纸面快照一览（共 {len(snaps)} 期）：")
+        for ds in snaps[-30:]:
+            meta, _ = load_snapshot(ds, tier=args.tier)
+            ret = meta.get("portfolio_ret")
+            ret_s = f"{ret * 100:+.2f}%" if isinstance(ret, (int, float)) else "—"
+            eq = meta.get("equity")
+            eq_s = f"{eq:,.0f}" if isinstance(eq, (int, float)) else "—"
+            print(f"  {ds}  权益={eq_s:>10s}  持仓={meta.get('n_holdings', '—')}只  累计={ret_s}")
+        return 0
+
+    ds = args.date or snaps[-1]
+    meta, df = load_snapshot(ds, tier=args.tier)
+    print(f"[{args.tier}] 快照日 {meta.get('asof', ds)} | 信号日 {meta.get('signal_date') or '—'} "
+          f"| 最后成交 {meta.get('exec_date') or '—'} | 权益 {meta.get('equity', '—')} "
+          f"| 现金 {meta.get('cash', '—')}")
+    if df.empty:
+        print("（当前空仓）")
+    else:
+        print(df.to_string(index=False))
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -135,18 +152,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="状态表断更时中止出榜而非降级")
     r.set_defaults(func=cmd_rank)
 
-    h = sub.add_parser("holdings", help="功能二：看持仓（默认只读，随时可查）")
+    h = sub.add_parser("holdings", help="功能二：看持仓（默认只读，--commit 推进纸面账本）")
+    h.add_argument("--tier", default=DEFAULT_TIER, help="策略档位（默认 yqcore-focus-k8）")
     h.add_argument("--date", default=None, metavar="YYYYMMDD",
-                   help="信号日；缺省 = 最新一期")
-    h.add_argument("--all", action="store_true", help="列出全部期次一览")
+                   help="快照日或推进目标日；缺省 = 最新一期")
+    h.add_argument("--all", action="store_true", help="列出全部快照期次一览")
     h.add_argument("--commit", action="store_true",
-                   help="生成新一期持仓（有副作用，仅换仓日用）")
-    h.add_argument("--ranking", default=None, help="--commit 时的榜单路径")
-    h.add_argument("--capital", type=float, default=None, help="--commit 时资金")
-    h.add_argument("--k", type=int, default=None, help="--commit 时目标只数")
-    h.add_argument("--gross", type=float, default=None,
-                   help="--commit 时目标总仓位 0~1（风险档位）；缺省 = 满仓。"
-                        "降回撤只能调它，不能用 --capital 代替")
+                   help="推进纸面账本（调用 scripts.live.paper_run）")
+    h.add_argument("--capital", type=float, default=None, help="--commit 时初始资金")
+    h.add_argument("--overlay", default=None, help="--commit 时覆盖 overlay 规则")
     h.set_defaults(func=cmd_holdings)
 
     return ap

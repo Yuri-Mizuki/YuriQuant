@@ -30,7 +30,7 @@ from typing import Iterable
 
 import pandas as pd
 
-from data.textmining.source_ths import to_code6, to_code_std  # noqa: F401  （2026-09-11 删逐字拷贝，委托 ths 真源）
+from data.codes import to_code6, to_code_std  # noqa: F401
 import requests
 
 log = logging.getLogger(__name__)

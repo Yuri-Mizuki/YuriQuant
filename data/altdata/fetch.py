@@ -299,44 +299,48 @@ class AltDataCache:
     # ------------------------------------------------------------------
     def get_cninfo_holder(
         self,
-        begin: int | str = CNINFO_HOLDER_MIN_YEAR * 10000 + 101,
+        begin: int | str | None = None,
         end: int | str | None = None,
         *,
         directions: tuple[str, ...] = ("增持", "减持"),
         refresh: bool = True,
+        backfill: bool = False,
         sleep: float = 0.4,
         span_years: int = 2,
         verify: bool = True,
     ) -> pd.DataFrame:
-        """回补/刷新 2010 起高管增减持全历史（:mod:`data.altdata.cninfo_holder`）。
+        """回补/增量刷新 2010 起高管增减持历史（:mod:`data.altdata.cninfo_holder`）。
 
         取数策略（每一层都对应一个实测到的接口怪癖，详见 cninfo_holder 模块头）：
 
-        1. **stride-1 的 2 年年段**（``iter_overlap_windows``），不是逐年切
+        1. **增量默认只拉最近一个 ``span_years`` 重叠窗**（如 2025–2026）：本地已有历史
+           且未显式传 ``begin`` / ``backfill=True`` 时，起点取 ``max(2010, min(last_year, y1) - span_years + 1)``，
+           既覆盖跨年晚披露行、又避免每日重拉 2010 起全部 16 年历史；
+        2. **stride-1 的 2 年年段**（``iter_overlap_windows``），不是逐年切
            —— 切窄会丢「变动在年内、公告日推后」的行（实测 2019 分季比全年少 2 886 条）；
-        2. **撞 20000 行上限自动二分递归**（``total > len(records)`` 即判截断）；
-        3. **完整性与幂等**：按关键列去重 + **逐年覆盖闸门**
+        3. **撞 20000 行上限自动二分递归**（``total > len(records)`` 即判截断）；
+        4. **完整性与幂等**：按关键列去重 + **逐年覆盖闸门**
            （``assert_no_empty_years``，2026-09-20 的非法日期二分事故让 3 个整年消失）。
-
-        Parameters
-        ----------
-        begin / end : int | str
-            ``YYYYMMDD``；``begin`` 缺省 = ``CNINFO_HOLDER_MIN_YEAR`` 年初。
-        directions : tuple
-            ``("增持", "减持")``。
-        refresh : bool
-            False 且本地有缓存 ⇒ 直接返回本地。
-        sleep : float
-            请求间隔（秒）—— 不给间隔会被服务端 RST。
-        span_years / verify : int / bool
-            窗口跨度 / 是否跑逐年覆盖闸门。
         """
         local = self.load("cninfo_holder")
         if not refresh and not local.empty:
             return local
         end = end if end is not None else int(pd.Timestamp.today().strftime("%Y%m%d"))
-        y0 = int(str(begin)[:4])
         y1 = int(str(end)[:4])
+        if begin is not None:
+            y0 = int(str(begin)[:4])
+        elif backfill or local.empty or "ann_date" not in local.columns:
+            y0 = CNINFO_HOLDER_MIN_YEAR
+        else:
+            ann_s = local["ann_date"].dropna().astype(str).str.replace("-", "", regex=False)
+            ann_y = pd.to_numeric(ann_s.str.slice(0, 4), errors="coerce").dropna()
+            if ann_y.empty:
+                y0 = CNINFO_HOLDER_MIN_YEAR
+            else:
+                last_y = int(ann_y.max())
+                y0 = max(CNINFO_HOLDER_MIN_YEAR, min(last_y, y1) - max(1, int(span_years)) + 1)
+                log.info("[altdata] cninfo_holder 增量模式：本地已至 %d 年，仅刷新 %d~%d（--cninfo-backfill 可全量回补）",
+                         last_y, y0, y1)
         years = list(range(y0, y1 + 1))
         windows = list(cninfo.iter_overlap_windows(years, span=span_years))
         frames: list[pd.DataFrame] = []

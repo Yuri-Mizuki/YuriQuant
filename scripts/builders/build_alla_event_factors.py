@@ -83,11 +83,7 @@ def _load_event_tables() -> dict[str, pd.DataFrame]:
 # ---------------------------------------------------------------------------
 # PIT helper（长表 code+eff → date×code 宽表）
 # ---------------------------------------------------------------------------
-def _to_num(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
-    for c in cols:
-        if c in df.columns:
-            df[c] = pd.to_numeric(df[c], errors="coerce")
-    return df
+_to_num = common.to_numeric_cols
 
 
 # ---------------------------------------------------------------------------

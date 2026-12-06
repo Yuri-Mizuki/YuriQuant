@@ -193,7 +193,7 @@ def materialize_p2_signals(
     - ``p2_focus_a15__h1.parquet``    集中档旗舰信号（``p2_g80r20 + d3 + s30 + a15``）
     - ``p2_defv__h1.parquet``         广度档旗舰信号（``0.5·rank(p2_g80r20) + 0.5·rank(clean_slow_neu)``）
     """
-    from evaluation.fundamental_blend import build_slow_panel
+    from research.slow_signal import build_slow_panel
 
     root = Path(pred_dir)
     pdir = root / "pred" if (root / "pred").is_dir() else root

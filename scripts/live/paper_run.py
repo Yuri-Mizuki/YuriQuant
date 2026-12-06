@@ -1,37 +1,46 @@
-"""纸面账户 = 「回测跑到最后一天」，不另写一套选股/整手/估值。
+"""纸面模拟交易账户 —— 共享回测执行规则的「持久化增量账本」（Append-Only）。
 
-设计
-----
-实盘与回测不一致的根因是**两条执行链**：回测走 ``run_tier_backtest``（同一策略类、
-同一成本模型、同一周频 overlay 调仓计划、同一整手约束），纸面账户却在
-``scripts/live/solo_live.py`` 里自己算权重、按开盘价全额成交、不算成本、收益用
-``市值/买入额``。两套代码必然漂移（2026-12-05 复核：11 月同期持仓 0/14 重合）。
+设计（2026-12-06 重构）
+----------------------
+此前两版各自踩过一个极端：
+- 旧版 ``solo_live.py`` 另写了一套选股/估值逻辑（零成本、无现金拖累）⇒ 与回测漂移；
+- 上一版 ``paper_run.py`` 每天从 2019 重放全历史回测 ⇒ 撞上三个结构缺陷：
+  1. 末日跳过规则导致最新信号日无法生成明日开盘待执行单；
+  2. T+1 靠信号面板行号 ``pos+1`` 定位，面板缺日会把调仓日静默顺延；
+  3. 每次从 2019 重放会导致上游数据更新/勘误回溯改写历史持仓与净值，且 2019 起复利后的
+     资金规模与当前本金不一致（整手口径失真）。
 
-本脚本把它压成一条：直接调 ``scripts.reporting.yqcore_report.run_tier_backtest``，
-把回测跑到最新交易日，然后
-
-- ``res.weights_history`` 末行 = 今日应有持仓（含周频 overlay 降仓、整手、成本后）
-- ``res.equity_curve`` = 账户净值（含现金、含成本）
-- 建仓价取 ``ctx.fill``（复权开盘）在**最后一次调仓执行日**的价格，收益同理用复权价
+现架构改为「**共享单步规则 + 持久化增量账本**」（核心实现见 :mod:`backtest.paper_ledger`）：
+- **共享规则**：复用同一策略类（``strategy.registry.get_tier``）、同一单边可交易约束
+  （``_apply_tradability_constraints``）、同一整手向下取整（``_apply_lot_rounding``）、
+  同一成本模型（``caliber.cost_profile("production")``）与同一周频 overlay 规则；
+- **真实交易日历主轴**：按行情真实交易日逐日向前推进，不依赖信号面板行号连续性；
+- **历史不可篡改**：已推进日期（``<= ledger.last_date``）永不重跑、永不覆写；
+- **两阶段挂单/成交**：信号日 T 盘后立即生成 ``pending`` 待执行单（末日也落地），
+  真实下一个交易日 T+1 开盘按实际开盘价与当日可交易掩码成交入账，并按 ``dividend.parquet``
+  自动处理除权除息（现金分红入现金、送转股增股数）。
 
 产物（``reports/yqcore/live/paper/``）::
 
-    paper_<tier>_<asof>.json   元信息（含建仓以来年化/Sharpe/回撤、实投率、现金）
-    holdings_<asof>.csv       逐票股数/成本/市值/盈亏（与旧 live 表同列名）
-    orders_<asof>.csv         下单清单
-    equity_<tier>.csv         日频净值（date, nav, dd）
+    ledger_<tier>.json          持久化账本真源（现金/真实持仓/待执行单/历史净值/成交流水）
+    paper_<tier>_<asof>.json    当日账户快照元信息（供 export_site_data 读取）
+    holdings_<asof>.csv         逐票真实股数/成本/市值/盈亏
+    orders_<asof>.csv           当日持仓或下单明细（兼容前端）
+    pending_orders_<asof>.csv   若有待执行单，显式输出次日开盘参考下单单
+    equity_<tier>.csv           只追加的日频净值（date, nav, dd, equity, cash, invested_ratio）
+    trades_<tier>.csv           只追加的逐笔成交流水
 
 用法::
 
-    python -m scripts.live.paper_run                         # 跑到最新交易日
-    python -m scripts.live.paper_run --asof 20261204 --from 20261103
+    python -m scripts.live.paper_run                           # 增量推进到最新交易日
+    python -m scripts.live.paper_run --asof 20261204 --from 20261102
+    python -m scripts.live.paper_run --reset --from 20261102   # 显式重建账本
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -41,20 +50,17 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backtest.metrics import drawdown_series  # noqa: E402
+from backtest.calendar import next_trading_day, period_anchor, rebalance_days  # noqa: E402
+from backtest.paper_ledger import MissingSignalError, PaperLedger  # noqa: E402
 from config import Config  # noqa: E402
+from data.tradability import build_st_mask, build_tradable_masks  # noqa: E402
 from evaluation import caliber as cal  # noqa: E402
-from scripts.reporting.yqcore_report import (  # noqa: E402
-    END_ALIGN,
-    LOT,
-    PROFILE,
-    run_tier_backtest,
-)
+from research.alla_common import BASE_DIR, load_same_day_masks  # noqa: E402
+from strategy.registry import get_tier  # noqa: E402
 
 DEFAULT_OUT = ROOT / "reports" / "yqcore" / "live" / "paper"
-COLS = ["rank", "name", "industry", "weight_target", "price_ref", "shares",
-        "amount", "weight_actual", "open_exec", "last_close", "mv",
-        "pnl", "ret_since_exec"]
+PROFILE = "production"
+LOT = 100
 
 
 def _name_map(asof: pd.Timestamp) -> tuple[dict[str, str], dict[str, str]]:
@@ -71,45 +77,87 @@ def _name_map(asof: pd.Timestamp) -> tuple[dict[str, str], dict[str, str]]:
     return names, ind
 
 
-def _overlay_weight(asof: pd.Timestamp, overlay_id: str) -> float | None:
-    if not overlay_id:
-        return None
-    from research.topping_overlay import live_weight
-    return float(live_weight(asof, overlay_id=overlay_id)[0])
-
-
 def _raw_px(cols: tuple[str, ...] = ("open", "close")) -> dict[str, pd.DataFrame]:
-    """不复权价宽表（date × code）——展示与整手用，与行情软件对得上。"""
+    """不复权价宽表（date × code）—— 真实交易日历与实盘成交/估值真源。"""
     fp = Path(str(Config.cache()["root"])) / "daily_all_a.parquet"
     px = pd.read_parquet(fp, columns=list(cols))
-    px.index = pd.MultiIndex.from_arrays(
-        [pd.to_datetime(px.index.get_level_values(0)),
-         px.index.get_level_values(1).astype(str)])
-    return {c: px[c].unstack(level=1) for c in cols}
+    px.index = pd.MultiIndex.from_arrays([
+        pd.to_datetime(px.index.get_level_values(0)).normalize(),
+        px.index.get_level_values(1).astype(str),
+    ])
+    return {c: px[c].unstack(level=1).sort_index() for c in cols}
 
 
-def _last_exec(res) -> pd.Timestamp:
-    """引擎**实际执行过调仓**的最后一天。
-
-    用 ``turnover_series``（只在调仓日有值，含换手 0 的调仓事件），不用权重 diff：
-    等权 K8 连续两期选到同一批票时 diff 恰为 0，会把真调仓日误判成更早的日子
-    （2026-12-06：12-04 调仓被漏报成"仍是 11-03 建仓"）。
-    """
-    ts = res.turnover_series.dropna()
-    if len(ts):
-        return pd.Timestamp(ts.index[-1])
-    wh = res.weights_history
-    moved = wh.diff().abs().sum(axis=1)
-    idx = wh.index[moved.fillna(True)]
-    return idx[-1] if len(idx) else wh.index[0]
+def _load_signal_panel(signal_key: str) -> pd.DataFrame:
+    """按登记键读取信号面板（不裁剪到 pred 自身索引外，保持原日期与列）。"""
+    return cal.load_signal_panel(signal_key)
 
 
-def _account_start(out: Path, tier: str, default: pd.Timestamp) -> pd.Timestamp:
-    """账户开仓日 —— 取已落盘快照里最早的那个，**不随后续调仓滚动**。
+def _load_dividends_by_date() -> dict[str, list[tuple[str, float, float]]]:
+    """加载分红送转表并按除权除息日 ``ex_date`` 索引。"""
+    fp = Path(str(Config.cache()["root"])) / "dividend.parquet"
+    if not fp.exists():
+        return {}
+    df = pd.read_parquet(fp)
+    if df.empty or "ex_date" not in df.columns or "code" not in df.columns:
+        return {}
+    df = df.dropna(subset=["ex_date"]).copy()
+    df["ex_str"] = pd.to_datetime(df["ex_date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    df = df.dropna(subset=["ex_str"])
+    cps = pd.to_numeric(df.get("cash_per_share_pre_tax"), errors="coerce").fillna(0.0)
+    bon = pd.to_numeric(df.get("bonus_rate"), errors="coerce").fillna(0.0)
+    out: dict[str, list[tuple[str, float, float]]] = {}
+    for ex_s, code, c_val, b_val in zip(df["ex_str"], df["code"].astype(str), cps, bon):
+        if c_val > 0 or b_val > 0:
+            out.setdefault(ex_s, []).append((code, float(c_val), float(b_val)))
+    return out
 
-    账户是持续运行的：``exec_date`` 每次调仓都会前进，若「建仓以来」跟着它走，
-    每次调仓都会把历史清零（2026-12-06 实际读到：调仓到 12-04 后收益只剩 1 天）。
-    """
+
+def _overlay_helper(overlay_id: str, trading_days: pd.DatetimeIndex):
+    """构造 overlay 查表器与周期末日集合（只读一次风格收益表）。"""
+    if not overlay_id:
+        return None, set(), False
+    from research.style_returns import month_last, style_monthly, style_weekly, week_last
+    from research.topping_overlay import overlay_spec, raw_target_weights
+
+    spec = overlay_spec(overlay_id)
+    is_weekly = str(spec.get("freq", "M")).upper().startswith("W")
+    if is_weekly:
+        styles = style_weekly()
+        look = int(round(float(spec.get("lookback_months", 12)) * 52 / 12))
+        min_p = int(round(float(spec.get("min_periods", 24)) * 52 / 12))
+        freq = "W-FRI"
+        period_ends = set(pd.DatetimeIndex(week_last(trading_days).to_numpy()))
+    else:
+        styles = style_monthly()
+        look = int(spec.get("lookback_months", 12))
+        min_p = int(spec.get("min_periods", 24))
+        freq = "M"
+        period_ends = set(pd.DatetimeIndex(month_last(trading_days).to_numpy()))
+
+    raw = raw_target_weights(styles, spec, look, min_p)
+    raw.index = raw.index.to_period(freq)
+    shifted = raw.shift(1).fillna(1.0)
+    if not raw.empty:
+        next_per = raw.index[-1] + 1
+        extended = pd.concat([shifted, pd.Series([float(raw.iloc[-1])], index=[next_per])])
+    else:
+        extended = shifted
+
+    def _weight_on(exec_date: pd.Timestamp) -> float:
+        if extended.empty:
+            return 1.0
+        per = pd.Timestamp(exec_date).to_period(freq)
+        if per in extended.index:
+            return float(extended.loc[per])
+        past = extended.loc[extended.index <= per]
+        return float(past.iloc[-1]) if not past.empty else 1.0
+
+    return _weight_on, period_ends, is_weekly
+
+
+def _legacy_account_start(out: Path, tier: str) -> pd.Timestamp | None:
+    """兼容旧快照：从已有 ``paper_<tier>_*.json`` 继承最早账户开仓日。"""
     best: pd.Timestamp | None = None
     for p in sorted(out.glob(f"paper_{tier}_*.json")):
         try:
@@ -121,55 +169,37 @@ def _account_start(out: Path, tier: str, default: pd.Timestamp) -> pd.Timestamp:
             continue
         t = pd.Timestamp(v)
         best = t if best is None or t < best else best
-    return best if best is not None else default
+    return best
 
 
-def _to_frame(res, ctx, capital: float, asof: pd.Timestamp) -> pd.DataFrame:
-    """末行权重的逐票明细。
+def _load_masks(close_raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """读取同日有方向可交易掩码（execution_lag=0）与当日 ST 面板。"""
+    try:
+        buy_m, sell_m = load_same_day_masks()
+    except FileNotFoundError:
+        buy_m, sell_m = build_tradable_masks(close_raw, execution_lag=0)
+    buy_m.index = pd.DatetimeIndex(buy_m.index).normalize()
+    sell_m.index = pd.DatetimeIndex(sell_m.index).normalize()
+    st_m = build_st_mask(close_raw)
+    st_m.index = pd.DatetimeIndex(st_m.index).normalize()
+    return buy_m, sell_m, st_m
 
-    股数用**不复权**收盘价（与引擎 ``price_panel`` 同价、与行情软件同价），
-    所以 ``shares × 参考价`` 与引擎的整手约束自洽；盈亏同用不复权价（不含分红，
-    账户级净值仍取引擎的复权口径）。
-    """
-    w = res.weights_history.iloc[-1]
-    w = w[w.abs() > 1e-9].sort_values(ascending=False)
-    exec_d = _last_exec(res)
-    raw = _raw_px()
-    cal_days = raw["close"].index[raw["close"].index < exec_d]
-    signal_d = cal_days[-1] if len(cal_days) else exec_d
-    size_px = raw["close"].loc[signal_d].reindex(w.index).astype(float) \
-        if signal_d in raw["close"].index else pd.Series(np.nan, index=w.index)
-    fill_px = raw["open"].loc[exec_d].reindex(w.index).astype(float) \
-        if exec_d in raw["open"].index else pd.Series(np.nan, index=w.index)
-    close = raw["close"].loc[asof].reindex(w.index).astype(float) \
-        if asof in raw["close"].index else pd.Series(np.nan, index=w.index)
-    names, inds = _name_map(asof)
-    rows = []
-    for code, weight in w.items():
-        p_sz = size_px.get(code, np.nan)          # 信号日收盘（引擎定手数用价）
-        p_in = fill_px.get(code, np.nan)          # T+1 开盘（实际成交价）
-        p_now = close.get(code, np.nan)
-        shares = int(round(weight * capital / p_sz / LOT) * LOT) \
-            if np.isfinite(p_sz) and p_sz > 0 else 0
-        cost = shares * p_in
-        mv = shares * p_now
-        rows.append({
-            "rank": np.nan,
-            "name": names.get(code, ""),
-            "industry": inds.get(code, ""),
-            "weight_target": float(weight),
-            "price_ref": float(p_in) if np.isfinite(p_in) else np.nan,
-            "shares": shares,
-            "amount": float(cost),
-            "weight_actual": float(mv / capital) if np.isfinite(mv) else np.nan,
-            "open_exec": float(p_in) if np.isfinite(p_in) else np.nan,
-            "last_close": float(p_now) if np.isfinite(p_now) else np.nan,
-            "mv": float(mv),
-            "pnl": float(mv - cost),
-            "ret_since_exec": float(p_now / p_in - 1) if np.isfinite(p_now) and p_in else np.nan,
-        })
-    frame = pd.DataFrame(rows, index=pd.Index(list(w.index), name="code"))
-    return frame[COLS], exec_d
+
+def _summary_metrics(eq_df: pd.DataFrame) -> dict[str, float | None]:
+    if eq_df.empty:
+        return {"ret": None, "ann": None, "vol": None, "sharpe": None, "max_dd": None}
+    nav = eq_df["nav"].astype(float)
+    n_days = len(nav)
+    ret = float(nav.iloc[-1] / float(nav.iloc[0]) - 1.0) if n_days else None
+    ann = (
+        float((1.0 + ret) ** (252.0 / n_days) - 1.0)
+        if (ret is not None and n_days > 1 and (1.0 + ret) > 0) else None
+    )
+    dr = nav.pct_change().dropna()
+    vol = float(dr.std() * np.sqrt(252.0)) if len(dr) > 2 else None
+    sharpe = float(ann / vol) if (ann is not None and vol and vol > 0) else None
+    max_dd = float(eq_df["dd"].astype(float).min()) if n_days else None
+    return {"ret": ret, "ann": ann, "vol": vol, "sharpe": sharpe, "max_dd": max_dd}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -178,113 +208,220 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--capital", type=float, default=100000.0)
     ap.add_argument("--overlay", default="topping-guard", help="传空串关闭")
     ap.add_argument("--asof", default=None,
-                    help="YYYYMMDD，缺省 = 今天（超出数据末端自动截断）")
+                    help="YYYYMMDD，缺省 = 行情缓存最新交易日")
     ap.add_argument("--from", dest="start", default=None,
-                    help="建仓以来指标起点 YYYYMMDD，缺省 = 末窗首日")
+                    help="冷启动开仓日 YYYYMMDD（已有账本时忽略，除非加 --reset）")
+    ap.add_argument("--reset", action="store_true",
+                    help="显式清空并从开仓日重建账本（谨慎使用）")
     ap.add_argument("--out-dir", default=str(DEFAULT_OUT))
     a = ap.parse_args(argv)
 
-    end = int(a.asof) if a.asof else int(datetime.now().strftime("%Y%m%d"))
-    end = max(end, int(END_ALIGN))          # 数据末端不足时至少跑到登记末窗
-    cost = cal.cost_profile(PROFILE)
-    res, ctx, spec = run_tier_backtest(a.tier, cost, a.capital, LOT,
-                                       overlay=a.overlay, end_align=end,
-                                       allow_last_rebalance=True)
-    asof = pd.Timestamp(res.equity_curve.index[-1])
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    ledger_path = out / f"ledger_{a.tier}.json"
 
-    frame, exec_d = _to_frame(res, ctx, a.capital, asof)
-    ds = asof.strftime("%Y%m%d")
-    frame.to_csv(out / f"holdings_{ds}.csv", encoding="utf-8-sig")
-    frame.to_csv(out / f"orders_{ds}.csv", encoding="utf-8-sig")
-
-    eq = res.equity_curve.dropna()
-    dd = drawdown_series(eq)
-    pd.DataFrame({"date": eq.index.strftime("%Y-%m-%d"),
-                  "nav": (eq / float(eq.iloc[0])).to_numpy(),
-                  "dd": dd.to_numpy()}).to_csv(
-        out / f"equity_{a.tier}.csv", index=False, encoding="utf-8-sig")
-
-    # 「建仓以来」= 账户开仓日（首份快照固定下来，不随后续调仓滚动）。
-    if a.start:
-        start = pd.Timestamp(a.start)
+    # 1) 真实市场行情与交易日历（唯一时间主轴）
+    raw = _raw_px(("open", "close"))
+    all_tdays = raw["close"].index
+    if len(all_tdays) == 0:
+        raise SystemExit("daily_all_a.parquet 为空，无法推进模拟账户")
+    if a.asof:
+        asof_cap = pd.Timestamp(a.asof)
+        tdays = all_tdays[all_tdays <= asof_cap]
     else:
-        before = eq.index[eq.index < exec_d]
-        start = _account_start(out, a.tier,
-                              before[-1] if len(before) else eq.index[0])
-    seg = eq.loc[eq.index >= start]
-    seg_ret = seg / float(seg.iloc[0])
-    dd_seg = seg_ret / seg_ret.cummax() - 1
-    n_days = len(seg_ret)
-    ret = float(seg_ret.iloc[-1] - 1) if n_days else None
-    ann = float((1 + ret) ** (252 / n_days) - 1) if n_days and n_days > 1 else None
-    dr = seg_ret.pct_change().dropna()
-    vol = float(dr.std() * np.sqrt(252)) if len(dr) > 2 else None
+        tdays = all_tdays
+    if len(tdays) == 0:
+        raise SystemExit(f"行情缓存无 <= {a.asof} 的交易日")
+    asof = pd.Timestamp(tdays[-1])
 
-    # 信号面板缺口：账户能跑到哪天由 p2_focus_a15 面板决定，不由行情决定。
-    # 判据用**交易日缺口**而不是日历天差 —— 2026-12-06 事故就栽在这里：面板缺
-    # 12-02/12-03 两个交易日，日历差只有 3 天（阈值 >3 不触发），于是 12 月这笔
-    # 月频调仓的执行日被从 12-02 顺延到 12-04（末日），再被末日规则吞掉，
-    # 页面整月显示 11-03 建仓，而没有任何告警。
-    px_idx = _raw_px(("close",))["close"].index
-    px_last = px_idx.max()
-    sig_last = pd.Timestamp(ctx.pred.index[-1])
-    missing = [d for d in px_idx[px_idx > sig_last]]
+    # 2) 加载策略规格、成本与输入面板
+    spec = get_tier(a.tier)
+    cost = cal.cost_profile(PROFILE)
+    sig_panel = _load_signal_panel(spec.runnable_signal)
+    overrides = {}
+    if spec.panel is not None:
+        ind = pd.read_parquet(BASE_DIR / f"{spec.panel}.parquet")
+        ind.index = pd.DatetimeIndex(ind.index).normalize()
+        ind.columns = ind.columns.astype(str)
+        overrides[spec.panel] = ind
+    strat = spec.build(**overrides)
+    buy_m, sell_m, st_m = _load_masks(raw["close"])
+    div_map = _load_dividends_by_date()
+    ov_fn, period_ends, _is_weekly = _overlay_helper(a.overlay, tdays)
+
+    # 3) 加载已有不可变账本，或冷启动新建账本
+    if ledger_path.exists() and not a.reset:
+        ledger = PaperLedger.load(ledger_path)
+        start_anchor = pd.Timestamp(ledger.account_start) if ledger.account_start else tdays[0]
+        if ledger.last_date is not None:
+            days_to_run = tdays[tdays > pd.Timestamp(ledger.last_date)]
+        else:
+            days_to_run = tdays[tdays >= start_anchor]
+    else:
+        ledger = PaperLedger(tier=a.tier, initial_capital=float(a.capital), lot_size=LOT)
+        if a.start:
+            start_anchor = pd.Timestamp(a.start)
+        else:
+            legacy_start = _legacy_account_start(out, a.tier)
+            start_anchor = (
+                legacy_start if legacy_start is not None
+                else period_anchor(tdays, asof, freq=spec.rebalance_freq)
+            )
+        days_to_run = tdays[tdays >= start_anchor]
+
+    # 调仓信号日严格锚定真实交易日历（与信号面板是否缺日无关）
+    rb_signal_days = set(rebalance_days(tdays, freq=spec.rebalance_freq))
+
+    # 4) 按真实交易日历逐日增量推进（永不回改历史）
+    for d in days_to_run:
+        ts = pd.Timestamp(d)
+        ds = ts.strftime("%Y-%m-%d")
+        nxt = next_trading_day(tdays, ts)
+        exec_probe = nxt if nxt is not None else (ts + pd.offsets.BDay(1))
+        ow_next = ov_fn(exec_probe) if ov_fn is not None else 1.0
+
+        trig_reb = ts in rb_signal_days
+        trig_ov = bool(
+            ov_fn is not None
+            and ts in period_ends
+            and ledger.last_overlay_weight is not None
+            and abs(ow_next - ledger.last_overlay_weight) > 1e-9
+        )
+
+        sig_row = sig_panel.loc[ts] if ts in sig_panel.index else None
+        st_row = st_m.loc[ts] if ts in st_m.index else None
+        buy_row = buy_m.loc[ts] if ts in buy_m.index else None
+        sell_row = sell_m.loc[ts] if ts in sell_m.index else None
+
+        try:
+            ledger.advance_day(
+                ts,
+                open_row=raw["open"].loc[ts],
+                close_row=raw["close"].loc[ts],
+                costs=cost,
+                buyable_row=buy_row,
+                sellable_row=sell_row,
+                dividends=div_map.get(ds),
+                trigger_rebalance=trig_reb,
+                trigger_overlay=trig_ov,
+                overlay_weight=ow_next,
+                signal_row=sig_row,
+                st_row=st_row,
+                strategy=strat,
+                next_trading_day=nxt,
+            )
+        except MissingSignalError as exc:
+            # 原子保存已推进的完整日期，随后非零退出提醒补信号（绝不静默顺延！）
+            if ledger.last_date is not None:
+                ledger.save(ledger_path)
+            print(f"❌ {exc}", file=sys.stderr)
+            return 2
+
+    # 5) 持久化账本 + 导出兼容前端的快照产物
+    ledger.save(ledger_path)
+    mark_ts = pd.Timestamp(ledger.last_date) if ledger.last_date else asof
+    ds_compact = mark_ts.strftime("%Y%m%d")
+    names, inds = _name_map(mark_ts)
+
+    holdings_df = ledger.holdings_frame(names=names, industries=inds)
+    holdings_df.to_csv(out / f"holdings_{ds_compact}.csv", encoding="utf-8-sig")
+
+    pending_df = ledger.pending_orders_frame(names=names, industries=inds)
+    if ledger.pending is not None:
+        pending_df.to_csv(out / f"pending_orders_{ds_compact}.csv", encoding="utf-8-sig")
+    # orders_<ds>.csv 保持旧列名兼容；有待执行单时优先落 pending_orders_<ds>.csv
+    holdings_df.to_csv(out / f"orders_{ds_compact}.csv", encoding="utf-8-sig")
+
+    eq_df = ledger.equity_frame()
+    eq_df.to_csv(out / f"equity_{a.tier}.csv", index=False, encoding="utf-8-sig")
+
+    trades_df = ledger.trades_frame()
+    if not trades_df.empty and names:
+        trades_df.insert(3, "name", trades_df["code"].astype(str).map(lambda c: names.get(c, "")))
+    trades_df.to_csv(out / f"trades_{a.tier}.csv", index=False, encoding="utf-8-sig")
+
+    # 信号面板新鲜度体检（仅供状态提示；账本推进本身不再受非调仓日缺口影响）
+    px_last = pd.Timestamp(all_tdays.max())
+    sig_last = pd.Timestamp(sig_panel.index.max()) if len(sig_panel) else mark_ts
+    missing_sig = [d for d in all_tdays[all_tdays > sig_last]]
     lag_days = int((px_last - sig_last).days)
-    if missing:
-        head = ", ".join(str(pd.Timestamp(d).date()) for d in missing[:6])
-        more = f" 等 {len(missing)} 天" if len(missing) > 6 else ""
-        print(f"⚠️ 信号面板缺 {len(missing)} 个交易日：{head}{more}"
-              f"——调仓执行日会被顺延到 {asof.date()}；先补 p2_focus_a15 面板",
-              file=sys.stderr)
+    if missing_sig:
+        head = ", ".join(str(pd.Timestamp(d).date()) for d in missing_sig[:6])
+        more = f" 等 {len(missing_sig)} 天" if len(missing_sig) > 6 else ""
+        print(f"⚠️ 信号面板落后行情 {len(missing_sig)} 个交易日：{head}{more}"
+              f"（非调仓日估值不受影响；调仓日前需补齐信号）", file=sys.stderr)
 
-    invested = float(frame["weight_actual"].sum())
-    # 信号日 T = 执行日 E 的前一交易日（T 收盘选股、E 开盘成交），别拿 E 冒充。
-    sig_rows = ctx.pred.index[ctx.pred.index < exec_d]
-    sig_d = sig_rows[-1] if len(sig_rows) else exec_d
+    m = _summary_metrics(eq_df)
+    cur_eq = ledger.current_equity()
+    invested = float(holdings_df["mv"].sum() / cur_eq) if (cur_eq > 0 and len(holdings_df)) else 0.0
+    cash_ratio = round(float(ledger.cash / cur_eq), 6) if cur_eq > 0 else 1.0
+    ov_now = ov_fn(mark_ts) if ov_fn is not None else None
+
     meta = {
         "tier": a.tier,
-        "signal_date": sig_d.strftime("%Y%m%d"),
-        "exec_date": exec_d.strftime("%Y-%m-%d"),
-        "mark_date": asof.strftime("%Y-%m-%d"),
-        "asof": asof.strftime("%Y-%m-%d"),
-        "capital": float(a.capital),
+        "signal_date": (ledger.last_signal_date or "").replace("-", "") or None,
+        "exec_date": ledger.last_exec_date,
+        "mark_date": mark_ts.strftime("%Y-%m-%d"),
+        "asof": mark_ts.strftime("%Y-%m-%d"),
+        "capital": float(ledger.initial_capital),
+        "equity": round(float(cur_eq), 2),
+        "cash": round(float(ledger.cash), 2),
         "overlay": a.overlay or None,
-        "overlay_weight": _overlay_weight(asof, a.overlay),
-        "lot": LOT,
+        "overlay_weight": ov_now,
+        "lot": ledger.lot_size,
         "cost_profile": PROFILE,
-        "since": pd.Timestamp(start).strftime("%Y-%m-%d"),
-        "account_start": pd.Timestamp(start).strftime("%Y-%m-%d"),
-        "n_holdings": int(len(frame)),
-        "cash_ratio": round(1 - invested, 6),
-        "portfolio_ret": ret,
-        "ann": ann,
-        "vol": vol,
-        "sharpe": float(ann / vol) if ann is not None and vol else None,
-        "max_dd": float(dd_seg.min()) if n_days else None,
+        "since": ledger.account_start,
+        "account_start": ledger.account_start,
+        "n_holdings": int(len(holdings_df)),
+        "cash_ratio": cash_ratio,
+        "portfolio_ret": m["ret"],
+        "ann": m["ann"],
+        "vol": m["vol"],
+        "sharpe": m["sharpe"],
+        "max_dd": m["max_dd"],
+        "has_pending_orders": ledger.pending is not None,
+        "pending_signal_date": ledger.pending.signal_date if ledger.pending else None,
+        "pending_reason": ledger.pending.reason if ledger.pending else None,
+        "n_trades": int(len(ledger.trades)),
         "signal_panel_date": sig_last.strftime("%Y-%m-%d"),
         "price_last_date": px_last.strftime("%Y-%m-%d"),
         "signal_lag_days": lag_days,
-        "signal_missing_n": int(len(missing)),
-        "signal_missing_dates": [str(pd.Timestamp(d).date()) for d in missing],
-        "source": "scripts.reporting.yqcore_report.run_tier_backtest（与站内回测同一函数）",
+        "signal_missing_n": int(len(missing_sig)),
+        "signal_missing_dates": [str(pd.Timestamp(d).date()) for d in missing_sig],
+        "source": "backtest.paper_ledger.PaperLedger（共享回测规则的不可变增量账本）",
     }
-    (out / f"paper_{a.tier}_{ds}.json").write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out / f"paper_{a.tier}_{ds_compact}.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8",
+    )
 
-    print(f"回测跑到 {meta['asof']} | {a.tier} | 资金 {a.capital:,.0f} | overlay {a.overlay or '关'}")
-    print(f"持仓 {meta['n_holdings']} 只 | 实投 {invested*100:.1f}% | 现金 {meta['cash_ratio']*100:.1f}%"
-          f" | 最后调仓 {meta['exec_date']}")
-    if ret is not None:
-        print(f"建仓以来（{meta['since']} 起）：收益 {ret*100:+.2f}% | 年化 {ann*100:+.2f}%"
-              f" | 波动 {vol*100:.1f}% | 回撤 {meta['max_dd']*100:.1f}%")
-    show = frame.drop(columns=["rank"]).copy()
-    for c in ("weight_target", "weight_actual", "ret_since_exec"):
-        show[c] = (show[c] * 100).round(2)
-    for c in ("amount", "mv", "pnl"):
-        show[c] = show[c].round(0)
-    print(show.to_string())
+    print(
+        f"账本推进至 {meta['asof']}（本次新增 {len(days_to_run)} 日）| {a.tier} "
+        f"| 初始 {ledger.initial_capital:,.0f} → 当前权益 {cur_eq:,.0f} | overlay {a.overlay or '关'}"
+    )
+    print(
+        f"持仓 {meta['n_holdings']} 只 | 实投 {invested*100:.1f}% | 现金 {cash_ratio*100:.1f}%"
+        f" | 最后成交 {meta['exec_date'] or '无'} | 累计成交 {meta['n_trades']} 笔"
+    )
+    if ledger.pending is not None:
+        print(
+            f"📌 已生成待执行调仓单（信号日 {ledger.pending.signal_date} / {ledger.pending.reason}，"
+            f"将于下一交易日开盘执行）→ {out / f'pending_orders_{ds_compact}.csv'}"
+        )
+    if m["ret"] is not None:
+        ann_s = f"{m['ann']*100:+.2f}%" if m["ann"] is not None else "N/A"
+        vol_s = f"{m['vol']*100:.1f}%" if m["vol"] is not None else "N/A"
+        dd_s = f"{m['max_dd']*100:.1f}%" if m["max_dd"] is not None else "N/A"
+        print(
+            f"建仓以来（{meta['since']} 起）：收益 {m['ret']*100:+.2f}% | 年化 {ann_s}"
+            f" | 波动 {vol_s} | 回撤 {dd_s}"
+        )
+    if len(holdings_df):
+        show = holdings_df.drop(columns=["rank"]).copy()
+        for c in ("weight_target", "weight_actual", "ret_since_exec"):
+            show[c] = (show[c] * 100).round(2)
+        for c in ("amount", "mv", "pnl"):
+            show[c] = show[c].round(0)
+        print(show.to_string())
     print(f"产物: {out}")
     return 0
 

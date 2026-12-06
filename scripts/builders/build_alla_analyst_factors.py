@@ -55,16 +55,7 @@ ANALYST_LABELS: dict[str, str] = {
 }
 
 
-def _map_to_trade_day(dates: pd.Series, cal_idx: pd.DatetimeIndex) -> pd.Series:
-    """将公告/研报自然日映射到首个 >= 该日的交易日（超出日历末日置 NaT，严格 PIT）。"""
-    cal_ns = pd.DatetimeIndex(cal_idx).as_unit("ns").asi8
-    dt = pd.to_datetime(dates, errors="coerce").dt.normalize()
-    dt_ns = pd.DatetimeIndex(dt).as_unit("ns").asi8
-    pos = np.searchsorted(cal_ns, dt_ns, side="left")
-    valid = dt.notna().to_numpy() & (pos < len(cal_idx))
-    out = pd.Series(pd.NaT, index=dates.index, dtype="datetime64[ns]")
-    out.iloc[valid] = cal_idx.take(pos[valid])
-    return out
+_map_to_trade_day = common.map_to_trade_day
 
 
 def _code6_map(codes: pd.Index) -> dict[str, str]:
@@ -72,12 +63,7 @@ def _code6_map(codes: pd.Index) -> dict[str, str]:
     return {str(c).split(".")[0]: str(c) for c in codes}
 
 
-def _pivot_sum(df: pd.DataFrame, val_col: str, cal_idx: pd.DatetimeIndex,
-               codes: pd.Index) -> pd.DataFrame:
-    if df.empty:
-        return pd.DataFrame(0.0, index=cal_idx, columns=codes, dtype=np.float32)
-    g = df.groupby(["eff", "code"], sort=False)[val_col].sum().unstack("code")
-    return g.reindex(index=cal_idx, columns=codes).fillna(0.0).astype(np.float32)
+_pivot_sum = common.pivot_sum
 
 
 def _pivot_count(df: pd.DataFrame, cal_idx: pd.DatetimeIndex,

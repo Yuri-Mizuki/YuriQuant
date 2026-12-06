@@ -372,33 +372,29 @@ def build_overview_payload(
 
 
 def _snapshot_history(live_dir: Path, limit: int = 60) -> list[dict[str, Any]]:
-    """扫描期次快照，供前端做历史期切换。
+    """扫描持久化纸面账本快照（``paper/paper_<tier>_<ds>.json``），供前端历史期切换。
 
-    ``paper/paper_<tier>_<ds>.json``（回测重放，现行）优先，回落旧
-    ``meta_<ds>.json``（solo_live，已停用）——两处都按同一套
-    ``meta + holdings + orders`` 结构出，前端不用分叉。
-
-    **两套不混排**：旧 solo_live 快照是另一条执行链（零成本、mv/买入额口径），
-    混进同一张期次表会让同一账户相邻两期持仓对不上（2026-12-06 实际读到
-    11-02→11-03 的 7 只、12-01→12-02 的 6 只与 paper 口径的 12-04 并存）。
+    若目录内已有新版 ``PaperLedger`` 快照，自动过滤掉改造前旧全历史重放
+    （``run_tier_backtest``）遗留的快照，避免口径混杂。
     """
     paper_dir = live_dir / "paper"
     paper = sorted(paper_dir.glob("paper_*.json"))
-    found: list[tuple[str, Path, Path]] = []
-    if paper:
-        for pf in paper:
-            found.append((pf.stem.rsplit("_", 1)[-1], pf, paper_dir))
-    else:
-        for mf in live_dir.glob("meta_*.json"):
-            found.append((mf.stem.replace("meta_", ""), mf, live_dir))
+    raw_items: list[tuple[str, dict[str, Any]]] = [
+        (pf.stem.rsplit("_", 1)[-1], _read_json(pf) or {}) for pf in paper
+    ]
+    has_ledger = any("PaperLedger" in str(m.get("source", "")) for _, m in raw_items)
+    found = [
+        (ds, m) for ds, m in raw_items
+        if (not has_ledger) or ("PaperLedger" in str(m.get("source", "")))
+    ]
     found.sort(key=lambda x: x[0])
     snaps: list[dict[str, Any]] = []
-    for ds, meta_file, d in found[-limit:]:
+    for ds, meta in found[-limit:]:
         snaps.append({
             "date": ds,
-            "meta": _read_json(meta_file) or {},
-            "holdings": _read_csv_records(d / f"holdings_{ds}.csv"),
-            "orders": _read_csv_records(d / f"orders_{ds}.csv"),
+            "meta": meta,
+            "holdings": _read_csv_records(paper_dir / f"holdings_{ds}.csv"),
+            "orders": _read_csv_records(paper_dir / f"orders_{ds}.csv"),
         })
     return snaps
 
@@ -423,21 +419,51 @@ def _event_trade_history(orders_dir: Path, limit: int = 120) -> list[dict[str, A
     return out
 
 
+def _ledger_trade_history(trades_csv: Path, limit: int = 120) -> list[dict[str, Any]]:
+    """汇总纸面账本 ``trades_<tier>.csv`` 逐日买卖流水，按成交日倒序。"""
+    rows = _read_csv_records(trades_csv)
+    if not rows:
+        return []
+    by_date: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        d = str(r.get("date") or "")
+        if not d:
+            continue
+        cost_v = r.get("cost")
+        cost_str = f"费 {float(cost_v):.2f}" if isinstance(cost_v, (int, float)) else ""
+        reason = str(r.get("reason") or "")
+        note = " · ".join(x for x in (reason, cost_str) if x)
+        by_date.setdefault(d, []).append({
+            "side": str(r.get("side") or "").lower(),
+            "code": str(r.get("code") or ""),
+            "name": str(r.get("name") or ""),
+            "shares": r.get("shares"),
+            "px_ref": r.get("price"),
+            "amount": r.get("amount"),
+            "buy_date": r.get("signal_date"),
+            "note": note or None,
+        })
+    dates = sorted(by_date.keys())[-limit:]
+    return [{"date": d, "rows": by_date[d]} for d in reversed(dates)]
+
+
 def build_live_payload() -> dict[str, Any]:
     """纸面模拟持仓账户（yqcore K8 / ETF / inc_pure）。"""
     accounts: list[dict[str, Any]] = []
 
-    # 1. yqcore-focus-k8：优先读 paper_run 的「回测重放」产物（与站内回测同口径）
+    # 1. yqcore-focus-k8：优先读 paper_run 的持久化增量账本产物
     live_dir = REPORTS / "yqcore" / "live"
     paper_dir = live_dir / "paper"
     pmeta_file = _latest_file(paper_dir, "paper_*.json")
     if pmeta_file is not None:
         pm = _read_json(pmeta_file) or {}
+        tier = str(pm.get("tier", "yqcore-focus-k8"))
         ds = str(pm.get("asof", "")).replace("-", "")
         eq_rows = [
-            r for r in _read_csv_records(paper_dir / f"equity_{pm.get('tier', 'yqcore-focus-k8')}.csv")
+            r for r in _read_csv_records(paper_dir / f"equity_{tier}.csv")
             if str(r.get("date", "")) >= str(pm.get("since", ""))
         ]
+        paper_trades = _ledger_trade_history(paper_dir / f"trades_{tier}.csv")
         accounts.append({
             "key": "yqcore-focus-k8",
             "label": "股票多因子 · K8 纸面账户",
@@ -447,11 +473,15 @@ def build_live_payload() -> dict[str, Any]:
                 "exec_date": pm.get("exec_date"),
                 "mark_date": pm.get("mark_date"),
                 "capital": pm.get("capital"),
+                "equity": pm.get("equity"),
+                "cash": pm.get("cash"),
                 "n_holdings": pm.get("n_holdings"),
                 "cash_ratio": pm.get("cash_ratio"),
                 "portfolio_ret": pm.get("portfolio_ret"),
                 "overlay": pm.get("overlay"),
                 "overlay_weight": pm.get("overlay_weight"),
+                "has_pending_orders": pm.get("has_pending_orders"),
+                "pending_signal_date": pm.get("pending_signal_date"),
                 "signal_panel_date": pm.get("signal_panel_date"),
                 "price_last_date": pm.get("price_last_date"),
                 "signal_lag_days": pm.get("signal_lag_days"),
@@ -466,26 +496,16 @@ def build_live_payload() -> dict[str, Any]:
             },
             "holdings": _read_csv_records(paper_dir / f"holdings_{ds}.csv"),
             "orders": _read_csv_records(paper_dir / f"orders_{ds}.csv"),
+            "pending_orders": (
+                _read_csv_records(paper_dir / f"pending_orders_{ds}.csv")
+                if pm.get("has_pending_orders") else []
+            ),
+            "trades": paper_trades,
             "equity": {
                 "dates": [r["date"] for r in eq_rows],
                 "values": [r["nav"] for r in eq_rows],
                 "dd": [r["dd"] for r in eq_rows],
             },
-            "history": _snapshot_history(live_dir),
-        })
-    meta_file = _latest_file(live_dir, "meta_*.json")
-    if pmeta_file is None and meta_file is not None:
-        ds = meta_file.stem.replace("meta_", "")
-        meta = _read_json(meta_file) or {}
-        holdings = _read_csv_records(live_dir / f"holdings_{ds}.csv")
-        orders = _read_csv_records(live_dir / f"orders_{ds}.csv")
-        accounts.append({
-            "key": "yqcore-focus-k8",
-            "label": "股票多因子 · K8 纸面账户",
-            "kind": "alpha",
-            "meta": meta,
-            "holdings": holdings,
-            "orders": orders,
             "history": _snapshot_history(live_dir),
         })
 

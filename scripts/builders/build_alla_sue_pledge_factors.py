@@ -58,21 +58,11 @@ WINS_CAP = 2.0  # 冻结/持股 密度 winsorize 上界
 # PIT helper（长表 code+date → date×code 宽表）
 # ---------------------------------------------------------------------------
 def _pit_panel(series_long, cal_idx, codes, value_col: str) -> pd.DataFrame:
-    """按 eff 前向填充：返回 date×code 宽表（含 NaN 未覆盖）。"""
-    frame = pd.DataFrame(np.nan, index=cal_idx, columns=codes)
-    for code, g in series_long.groupby("code"):
-        g = g.dropna(subset=["eff", value_col])
-        if g.empty:
-            continue
-        g = (g.sort_values("eff").drop_duplicates(subset="eff", keep="last"))
-        if g.empty:
-            continue
-        s = g.set_index("eff")[value_col].reindex(cal_idx, method="ffill")
-        frame[code] = s.values
-    from data.in_market import in_market_mask
-
-    m = in_market_mask(cal_idx, codes)
-    return frame if m is None else frame.where(m)
+    """按 eff 前向填充：返回 date×code 宽表（复用零碎片 common.ffill_pit_multi）。"""
+    if series_long is None or series_long.empty:
+        return pd.DataFrame(np.nan, index=cal_idx, columns=codes)
+    clean = series_long.dropna(subset=["eff", value_col])
+    return common.ffill_pit_multi(clean, cal_idx, codes, [value_col])[value_col]
 
 
 def _event_window_cum(series_long, cal_idx, codes, value_col: str) -> pd.DataFrame:
@@ -226,11 +216,7 @@ def _build_pledge_depth(pledge, close_raw, cal_idx, codes) -> dict[str, pd.DataF
 # ---------------------------------------------------------------------------
 # 数据 & 主流程
 # ---------------------------------------------------------------------------
-def _to_num(df, cols):
-    for c in cols:
-        if c in df.columns:
-            df[c] = pd.to_numeric(df[c], errors="coerce")
-    return df
+_to_num = common.to_numeric_cols
 
 
 def load_panels():

@@ -56,9 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--hist-dir", default="reports/alla_rolling",
                    help="回测基线目录（_base/ 复权价 + 风格协变量）")
     p.add_argument("--hist-pred", default="reports/monitoring/seed_dingban_h1020slow.parquet",
-                   help="历史段打分面板（生产口径复合信号种子，"
-                        "scripts/reporting/build_monitor_seed.py 产出）；"
-                        "传空串则回退 --hist-dir/pred/--hist-stem")
+                   help="历史段打分面板路径；传空串则回退 --hist-dir/pred/--hist-stem")
     p.add_argument("--hist-stem", default="ens_h1h5__h1",
                    help="回退的 pred 文件名后缀（仅 --hist-pred 为空时使用）")
     p.add_argument("--cache-root", default=None, help="行情缓存根（默认 config）")

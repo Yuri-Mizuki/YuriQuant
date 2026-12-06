@@ -581,9 +581,25 @@ def self_check() -> None:
     print("[self-check] OK")
 
 
+def _cache_is_fresh(path: Path, max_age_days: int = 7) -> bool:
+    """缓存存在且末行日期距今不超过 ``max_age_days`` 自然日。"""
+    if not path.exists():
+        return False
+    try:
+        idx = pd.read_parquet(path, columns=[]).index
+        if len(idx) == 0:
+            return False
+        last = pd.Timestamp(pd.to_datetime(idx).max()).normalize()
+        return (pd.Timestamp.today().normalize() - last).days <= max_age_days
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="估值定仓位规则：回测 + 面板")
     ap.add_argument("--refresh-data", action="store_true", help="用 akshare 刷新 PE / 国债收益率缓存")
+    ap.add_argument("--sync", action="store_true",
+                    help="盘后守卫刷新：PE/国债缓存超 7 天才调 akshare 补拉，随后重算并导出 panel.json")
     ap.add_argument("--root", default=None, help="parquet 缓存根（默认按 YQ_DATA_ROOT/config 解析）")
     ap.add_argument("--self-check", action="store_true", help="只跑规则纯函数自检")
     ap.add_argument("--variants", action="store_true", help="敏感性：候选状态量/现金腿对照")
@@ -596,6 +612,14 @@ def main() -> None:
     if args.refresh_data:
         refresh_data(root)
         return
+    if args.sync:
+        pe_p = root / "index_valuation_000300.parquet"
+        bond_p = root / "cn_bond_yield_10y.parquet"
+        if not (_cache_is_fresh(pe_p) and _cache_is_fresh(bond_p)):
+            try:
+                refresh_data(root)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[sync] 外部估值/国债刷新失败（沿用本地缓存继续重算面板）：{exc}")
     if args.variants:
         run_variants(root)
         return

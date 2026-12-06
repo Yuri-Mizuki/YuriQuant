@@ -109,54 +109,6 @@ def cmd_view(args):
                       "ic": info["ic_series"].reindex(info["daily_returns"].index).values}).to_csv(out, index=False)
         log.info("时间段回测已保存: %s", out)
 
-def cmd_report(args):
-    from research.xlsx_report import generate_excel_report
-
-    lib = _lib()
-    reg = lib.list_all()
-    if reg.empty:
-        print("因子库为空。")
-        return
-    if args.names:
-        names = [n.strip() for n in args.names.split(",") if n.strip()]
-    else:
-        names = reg["name"].tolist()
-    results = {}
-    summaries = {}
-    for name in names:
-        try:
-            res = lib.reconstruct_backtest(name, config=args.config)
-            ev = lib._load_eval(name)
-            ic = ev["ic"].dropna() if ev is not None else pd.Series(dtype=float)
-            summaries[name] = {
-                "ic_series": ic,
-                "ic_mean": float(ic.mean()) if len(ic) else float("nan"),
-                "ir": 0.0,
-                "ic_win_rate": float((ic > 0).mean()) if len(ic) else float("nan"),
-                "ic_decay": {},
-                "layer_returns": {},
-            }
-            results[name] = res
-        except Exception as e:
-            log.warning("跳过 %s: %s", name, e)
-    if not results:
-        print("没有可生成报告的因子。")
-        return
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    generate_excel_report(results, summaries, output_path=out)
-    log.info("Excel 对比报告已生成: %s", out)
-    if not args.no_html:
-        from research.html_report import generate_html_report
-        html_path = Path(args.html_out)
-        html_path.parent.mkdir(parents=True, exist_ok=True)
-        generate_html_report(
-            results, summaries, output_path=html_path,
-            title=f"因子库报告 — {lib.dataset or 'legacy'}",
-            meta=f"config={args.config} · 共 {len(results)} 个因子 · 点击表头排序 / 标签页切换因子",
-        )
-        log.info("HTML 交互报告已生成: %s", html_path)
-
 def cmd_features(args):
     lib = _lib()
     feats = lib.load_library_features(kind=args.kind)
@@ -272,15 +224,6 @@ def main():
     p = sub.add_parser("monitor", parents=[common], help="生命周期监控：全期 vs 近期 IC 漂移")
     p.add_argument("--window", type=int, default=60, help="近期窗口交易日数（默认 60）")
     p.set_defaults(func=cmd_monitor)
-
-    p = sub.add_parser("report", parents=[common], help="导出 Excel + HTML 对比报告")
-    p.add_argument("--names", default=None, help="逗号分隔；不填则全部")
-    p.add_argument("--config", default="ls_M")
-    p.add_argument("--out", default="reports/factor_library_report.xlsx")
-    p.add_argument("--html-out", default="reports/factor_library_report.html",
-                   help="交互式 HTML 报告输出路径（--no-html 跳过）")
-    p.add_argument("--no-html", action="store_true", help="只导出 Excel，不生成 HTML")
-    p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("features", parents=[common], help="列出可迭代特征")
     p.add_argument("--kind", choices=["raw", "composite"], default=None)

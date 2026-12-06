@@ -140,6 +140,14 @@ class DataCache:
         )
         self._save_meta()
 
+    def is_fresh(self, table: str, max_age_days: int = 1) -> bool:
+        """公开查询：表在 ``max_age_days`` 天内已刷新过返回 True。"""
+        return not self._refresh_stale(table, max_age_days)
+
+    def mark_refreshed(self, table: str, day: str | None = None) -> None:
+        """公开打标：记录表最近一次全量/批拉成功刷新日期。"""
+        self._set_refreshed_on(table, day=day)
+
     def _refresh_stale(self, table: str, max_age_days: int) -> bool:
         """判断整表覆盖型 PIT 表是否超过刷新间隔、需要回源。
 
@@ -233,6 +241,7 @@ class DataCache:
 
         new_df = fetch_fn(codes)
         if not new_df.empty:
+            self._warn_historical_drift_wide(filename, local_df, new_df)
             # 内存友好合并：只并 local 独有列。
             # 原实现 ``pd.concat([local, new], axis=1)`` 会在 5807 列上把两份
             # 405MB 宽表整份复制、再做一次布尔掩码全量拷贝（峰值约 2.8GB），是
@@ -366,19 +375,46 @@ class DataCache:
                         pass
                     if req_first < local_min_int:
                         fetch_begin = min(begin_date, last)
-        # 若请求的 code 中有本地完全没有的（新上市票），从 begin_date 全量拉取，
-        # 否则全局 last_date 会跳过这些票上市以来的全部历史。
+        # 若请求的 code 中有本地完全没有的（新上市票），**仅对新增代码**从
+        # begin_date 全量补拉，已有代码仍按增量起点 fetch_begin 拉取——此前把
+        # 全局 fetch_begin 退回 begin_date 会把全部 5500+ 只老股票从头重拉并覆写，
+        # 既白费时间又增加历史行情被上游静默改写的风险。
+        missing_codes: list[str] = []
+        existing_codes = codes
         if not local_full.empty:
             cached_codes = set(local_full.index.get_level_values("code").unique())
-            if cached_codes and any(c not in cached_codes for c in codes):
-                fetch_begin = begin_date
-        if fetch_begin > end_date:
+            if cached_codes:
+                missing_codes = [c for c in codes if c not in cached_codes]
+                if missing_codes:
+                    existing_codes = [c for c in codes if c in cached_codes]
+
+        frames: list[pd.DataFrame] = []
+        if fetch_begin <= end_date:
+            if not missing_codes or fetch_begin <= begin_date:
+                part = fetch_fn(codes, fetch_begin, end_date)
+                if part is not None and not part.empty:
+                    frames.append(part)
+            else:
+                if existing_codes:
+                    part_inc = fetch_fn(existing_codes, fetch_begin, end_date)
+                    if part_inc is not None and not part_inc.empty:
+                        frames.append(part_inc)
+                part_new = fetch_fn(missing_codes, begin_date, end_date)
+                if part_new is not None and not part_new.empty:
+                    frames.append(part_new)
+        elif missing_codes:
+            # 已有代码日期已覆盖，只为新代码补拉历史
+            part_new = fetch_fn(missing_codes, begin_date, end_date)
+            if part_new is not None and not part_new.empty:
+                frames.append(part_new)
+        else:
             return self._filter_long(local_full, codes, begin_date, end_date, time_col)
 
-        new_df = fetch_fn(codes, fetch_begin, end_date)
+        new_df = pd.concat(frames) if frames else pd.DataFrame()
         if not new_df.empty:
             if not isinstance(new_df.index, pd.MultiIndex):
                 new_df = new_df.set_index([time_col, "code"]).sort_index()
+            self._warn_historical_drift_long(table_name, local_full, new_df)
             # 合并全量本地 + 新数据后写盘（不丢历史）
             combined = pd.concat([local_full, new_df])
             combined = combined[~combined.index.duplicated(keep="last")]
@@ -391,6 +427,64 @@ class DataCache:
             self._set_last_date(table_name, last_int)
             return self._filter_long(combined, codes, begin_date, end_date, time_col)
         return self._filter_long(local_full, codes, begin_date, end_date, time_col)
+
+    @staticmethod
+    def _warn_historical_drift_wide(
+        table_name: str, local_df: pd.DataFrame, new_df: pd.DataFrame
+    ) -> None:
+        """检测宽表全量刷新时，已有历史重叠区段是否发生数值变化并记录告警。"""
+        if local_df.empty or new_df.empty:
+            return
+        common_idx = local_df.index.intersection(new_df.index)
+        common_cols = local_df.columns.intersection(new_df.columns)
+        if not len(common_idx) or not len(common_cols):
+            return
+        import numpy as np
+        a = local_df.loc[common_idx, common_cols].to_numpy(dtype=float, copy=False)
+        b = new_df.loc[common_idx, common_cols].to_numpy(dtype=float, copy=False)
+        changed = ~np.isclose(a, b, rtol=1e-6, atol=1e-8, equal_nan=True)
+        n_changed = int(changed.sum())
+        if n_changed:
+            max_diff = float(np.nanmax(np.abs(np.where(changed, a - b, 0.0))))
+            n_days = int(changed.any(axis=1).sum())
+            log.warning(
+                "[历史数据变动] %s 重叠历史区段有 %d 个单元格发生变化（涉及 %d 日，最大绝对差 %.6g）",
+                table_name, n_changed, n_days, max_diff,
+            )
+
+    @staticmethod
+    def _warn_historical_drift_long(
+        table_name: str, local_full: pd.DataFrame, new_df: pd.DataFrame
+    ) -> None:
+        """检测长表增量合并时，已有历史重叠键是否发生数值变化并记录告警。"""
+        if local_full.empty or new_df.empty:
+            return
+        common_idx = local_full.index.intersection(new_df.index)
+        if not len(common_idx):
+            return
+        common_cols = [
+            c for c in local_full.columns.intersection(new_df.columns)
+            if pd.api.types.is_numeric_dtype(local_full[c])
+            and pd.api.types.is_numeric_dtype(new_df[c])
+        ]
+        if not common_cols:
+            return
+        import numpy as np
+        old_sub = local_full.loc[common_idx, common_cols]
+        new_sub = new_df.loc[common_idx, common_cols]
+        old_sub = old_sub[~old_sub.index.duplicated(keep="last")]
+        new_sub = new_sub[~new_sub.index.duplicated(keep="last")].reindex(old_sub.index)
+        a = old_sub.to_numpy(dtype=float, copy=False)
+        b = new_sub.to_numpy(dtype=float, copy=False)
+        changed = ~np.isclose(a, b, rtol=1e-6, atol=1e-8, equal_nan=True)
+        n_changed = int(changed.sum())
+        if n_changed:
+            max_diff = float(np.nanmax(np.abs(np.where(changed, a - b, 0.0))))
+            n_rows = int(changed.any(axis=1).sum())
+            log.warning(
+                "[历史数据变动] %s 重叠历史键有 %d 个单元格发生变化（涉及 %d 行，最大绝对差 %.6g）",
+                table_name, n_changed, n_rows, max_diff,
+            )
 
     @staticmethod
     def _filter_long(
@@ -627,10 +721,32 @@ class DataCache:
 
     @staticmethod
     def _merge_membership_events(cached: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
-        """成员关系事件表合并：按全部列去重（新旧重叠期的事件一致时仅保留一份）。"""
+        """成员关系事件表合并：按区间身份键去重（keep='last'），避免旧 ``out_date=NaT`` 鬼行残留。
+
+        此前直接 ``drop_duplicates()`` 全列去重：当某股票被调出指数或更换行业时，
+        旧缓存里该 ``in_date`` 的行 ``out_date`` 为空，新拉回的行填上了具体
+        ``out_date``——两行不完全相同于是并存，导致 PIT 区间查询里该股票永远不退出。
+        现按 ``(con_code/code, industry_code, level, INDEX_NAME, in_date)`` 去重并
+        保留最新行（既保留未出现在 new 的历史事件，又正确闭合已退出的区间）。
+        """
         if cached is None or cached.empty:
             return new
+        if new is None or new.empty:
+            return cached
         combined = pd.concat([cached, new], ignore_index=True)
+        id_cols = [
+            c for c in ("con_code", "code", "industry_code", "level", "INDEX_NAME")
+            if c in combined.columns
+        ]
+        if id_cols and "in_date" in combined.columns:
+            # 归一化 in_date 仅用于去重键，不改原列 dtype
+            in_norm = pd.to_datetime(combined["in_date"], errors="coerce")
+            key_df = combined[id_cols].copy()
+            key_df["__in_key__"] = (
+                in_norm.dt.strftime("%Y-%m-%d").fillna(combined["in_date"].astype(str))
+            )
+            keep_mask = ~key_df.duplicated(keep="last")
+            return combined.loc[keep_mask].reset_index(drop=True)
         return combined.drop_duplicates().reset_index(drop=True)
 
     # ---- 证券信息 ----
@@ -696,51 +812,73 @@ class DataCache:
         self._set_refreshed_on(table)
         return df
 
-    # ---- 股本结构 ----
-    def _get_sparse_table(self, filename: str, codes: list[str],
-                          fetch_fn) -> pd.DataFrame:
-        """稀疏事件表（股本/分红/十大股东/股东户数）：分批 + 每批重试 + 每批落盘。
+    # ---- 股本结构 / 分红 / 十大股东 / 股东户数（稀疏事件表）----
+    #: 高频稀疏事件表（股本变动/分红除权）本地新鲜天数：1 = 同日重跑跳过，跨日刷新。
+    SPARSE_EVENT_REFRESH_DAYS = 1
+    #: 低频股东表（十大股东/股东户数，季报/旬度更新）本地新鲜天数：7 天刷新一次。
+    HOLDER_REFRESH_DAYS = 7
 
-        与 ``_get_financial`` 同因同治（见其注释）：整池一次性请求时，服务端
-        偶发抖动会让整张表拉取失败、update_data 直接 exit；分批后单批抖动
-        最多损失一批，已得批次不受影响，重跑即断点续拉。
+    def _get_sparse_table(self, filename: str, table_name: str, codes: list[str],
+                          fetch_fn, *, max_age_days: int = 1) -> pd.DataFrame:
+        """稀疏事件表（股本/分红/十大股东/股东户数）：TTL 短路 + 分批 + 每批重试落盘。
+
+        上游 SDK 接口均无日期过滤参数，若不设 ``refreshed_on`` 冷却水位，每次
+        ``update_data``（含同日补跑）都会把 5800+ 只 × 全历史重拉一遍。
+        仅在全部分批无失败且未熔断时推进 ``refreshed_on``，缺批时下次重跑自动续拉。
         """
         p = self._root / filename
+        hit = self._cached_code_table(filename, table_name, codes, max_age_days, label="稀疏表")
+        if hit is not None:
+            return hit
         parts, failed, aborted = self._fetch_batched(filename, codes, fetch_fn)
         if parts:
             if failed or aborted:
                 log.warning("%s 有 %d 批未取到（熔断=%s），重跑本步骤可断点续拉",
                             filename, len(failed), aborted)
+            else:
+                self._set_refreshed_on(table_name)
             return pd.concat(parts, ignore_index=True)
         if p.exists():
             cached = pd.read_parquet(p)
             return cached[cached["code"].isin(codes)] if "code" in cached.columns else cached
         return pd.DataFrame()
 
-    def get_equity_structure(self, code_list: Iterable[str]) -> pd.DataFrame:
-        """稀疏事件表，没有"增量"概念，整表覆盖缓存（同 get_code_info）。"""
+    def get_equity_structure(self, code_list: Iterable[str], *,
+                             max_age_days: int | None = None) -> pd.DataFrame:
+        """股本结构稀疏事件表（默认 1 天冷却，同日重跑跳过）。"""
         codes = list(code_list)
+        age = self.SPARSE_EVENT_REFRESH_DAYS if max_age_days is None else max_age_days
         return self._get_sparse_table(
-            "equity_structure.parquet", codes, self._ds.get_equity_structure
+            "equity_structure.parquet", "equity_structure", codes,
+            self._ds.get_equity_structure, max_age_days=age,
         )
 
-    # ---- 分红 / 十大股东 / 股东户数（稀疏事件表，整表覆盖缓存，同股本结构）----
-    def get_dividend(self, code_list: Iterable[str]) -> pd.DataFrame:
+    # ---- 分红 / 十大股东 / 股东户数（稀疏事件表，TTL 冷却 + 按 code 覆盖）----
+    def get_dividend(self, code_list: Iterable[str], *,
+                     max_age_days: int | None = None) -> pd.DataFrame:
         codes = list(code_list)
+        age = self.SPARSE_EVENT_REFRESH_DAYS if max_age_days is None else max_age_days
         return self._get_sparse_table(
-            "dividend.parquet", codes, self._ds.get_dividend
+            "dividend.parquet", "dividend", codes,
+            self._ds.get_dividend, max_age_days=age,
         )
 
-    def get_share_holder(self, code_list: Iterable[str]) -> pd.DataFrame:
+    def get_share_holder(self, code_list: Iterable[str], *,
+                         max_age_days: int | None = None) -> pd.DataFrame:
         codes = list(code_list)
+        age = self.HOLDER_REFRESH_DAYS if max_age_days is None else max_age_days
         return self._get_sparse_table(
-            "share_holder.parquet", codes, self._ds.get_share_holder
+            "share_holder.parquet", "share_holder", codes,
+            self._ds.get_share_holder, max_age_days=age,
         )
 
-    def get_holder_num(self, code_list: Iterable[str]) -> pd.DataFrame:
+    def get_holder_num(self, code_list: Iterable[str], *,
+                       max_age_days: int | None = None) -> pd.DataFrame:
         codes = list(code_list)
+        age = self.HOLDER_REFRESH_DAYS if max_age_days is None else max_age_days
         return self._get_sparse_table(
-            "holder_num.parquet", codes, self._ds.get_holder_num
+            "holder_num.parquet", "holder_num", codes,
+            self._ds.get_holder_num, max_age_days=age,
         )
 
     # ---- 财务报表（稀疏报告期表，整表覆盖 + code 过滤）----
@@ -853,16 +991,14 @@ class DataCache:
             parts.append(part)
         return parts, failed, aborted
 
-    def _financial_cached(self, filename: str, table_name: str,
-                          codes: list[str], max_age_days: int) -> pd.DataFrame | None:
-        """本地财报已覆盖且未过期 → 直接返回切片，不回源。
+    def _cached_code_table(self, filename: str, table_name: str,
+                           codes: list[str], max_age_days: int,
+                           *, label: str = "财报") -> pd.DataFrame | None:
+        """本地按 code 存储的表已覆盖且未过期 → 直接返回切片，不回源。
 
-        财报是「按代码整段全历史」查询，**没有增量接口**（SDK 的
-        ``get_income(code_list)`` 收完代码就拉全量），所以每次 ``update_data``
-        都会把 5,830 只的全历史重拉一遍。以前靠 SDK 的 ``sdk_cache/infodata``
-        分片缓存把那 36 GB 挡在本地（代价是磁盘），这里改成在数据层做**水位
-        短路**：``refreshed_on`` 未超期 + 本地覆盖了请求的代码 → 直接读 parquet，
-        一次请求都不发。``max_age_days<=0`` 表示强制回源。
+        ``refreshed_on`` 未超期 + 本地覆盖了请求代码（允许 5% 容差，防新股/退市股
+        常年缺记录导致每次强刷）→ 直接读 parquet，一次请求都不发。
+        ``max_age_days <= 0`` 表示强制回源。
         """
         p = self._root / filename
         if not p.exists() or self._refresh_stale(table_name, max_age_days):
@@ -870,17 +1006,21 @@ class DataCache:
         try:
             have = set(pd.read_parquet(p, columns=["code"])["code"].unique())
         except Exception as e:  # noqa: BLE001 - 列不存在/文件损坏都按未命中处理
-            log.debug("财报 %s 本地探测失败，回源: %s", table_name, e)
+            log.debug("%s %s 本地探测失败，回源: %s", label, table_name, e)
             return None
         missing = len(set(codes) - have)
-        # 新股/退市股常年缺财报，留 5% 容差，不然一次新上市就把整表重拉变成常态
+        # 新股/退市股常年缺记录，留 5% 容差，不然一次新上市就把整表重拉变成常态
         if missing > max(1, int(0.05 * len(codes))):
-            log.info("财报 %s 本地缺 %d/%d 只代码，仍回源", table_name, missing, len(codes))
+            log.info("%s %s 本地缺 %d/%d 只代码，仍回源", label, table_name, missing, len(codes))
             return None
         cached = pd.read_parquet(p)
-        log.info("财报 %s 命中本地（刷新于 %s，阈值 %d 天），跳过回源",
-                 table_name, self._get_refreshed_on(table_name), max_age_days)
+        log.info("%s %s 命中本地（刷新于 %s，阈值 %d 天），跳过回源",
+                 label, table_name, self._get_refreshed_on(table_name), max_age_days)
         return cached[cached["code"].isin(codes)] if "code" in cached.columns else cached
+
+    def _financial_cached(self, filename: str, table_name: str,
+                          codes: list[str], max_age_days: int) -> pd.DataFrame | None:
+        return self._cached_code_table(filename, table_name, codes, max_age_days, label="财报")
 
     def _financial_report_begin(self, p: Path) -> int:
         """增量回源的报告期起点：本地最新报告期往前推一年（覆盖年报重述）。

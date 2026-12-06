@@ -713,3 +713,40 @@ def test_inner_trade_direct_empty_items_returns_typed_empty(monkeypatch):
     assert "股票代码" in df.columns
 
 
+def test_cninfo_holder_incremental_only_fetches_recent_window(tmp_path: Path, monkeypatch):
+    """本地已有 cninfo_holder 缓存时，默认刷新只拉最近 2 年重叠窗，不得从 2010 重拉。"""
+    from data.altdata import AltDataCache
+    from data.altdata import cninfo_holder as ch
+
+    cache = AltDataCache(tmp_path)
+    # 预置本地 2024~2026 历史缓存
+    seed = pd.DataFrame([
+        {"code": "000001.SZ", "ann_date": 20240501, "chg_date": 20240430,
+         "direction": "增持", "person": "甲", "chg_qty": 100.0},
+        {"code": "000001.SZ", "ann_date": 20261203, "chg_date": 20261202,
+         "direction": "增持", "person": "乙", "chg_qty": 200.0},
+    ])
+    cache._write("cninfo_holder", seed)
+
+    seen_windows: list[tuple[int, int, str]] = []
+
+    def _fake_fetch(wb, we, direction, sleep=0.0):
+        seen_windows.append((int(wb), int(we), direction))
+        return pd.DataFrame([
+            {"code": "000002.SZ", "ann_date": 20250601, "chg_date": 20250530,
+             "direction": direction, "person": "丙", "chg_qty": 300.0},
+            {"code": "000002.SZ", "ann_date": 20261204, "chg_date": 20261203,
+             "direction": direction, "person": "丁", "chg_qty": 400.0},
+        ])
+
+    monkeypatch.setattr(ch, "fetch_holder_trades", _fake_fetch)
+    out = cache.get_cninfo_holder(end=20261206, sleep=0, verify=True)
+
+    # 只拉最近一个 2 年重叠窗 (20250101, 20261231)，而非从 2010 起
+    assert all(wb == 20250101 and we == 20261231 for wb, we, _ in seen_windows), seen_windows
+    assert len(seen_windows) == 2  # 增持 + 减持 各 1 窗
+    # 老数据（2024）与新数据（2026-12-04）均保留
+    assert 20240501 in set(out["ann_date"])
+    assert 20261204 in set(out["ann_date"])
+
+

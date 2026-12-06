@@ -74,18 +74,7 @@ _PAT_FUND = "证券投资基金|交易型开放式|基金"
 _PAT_INSUR = "保险|人寿|人保"
 
 
-def _map_to_trade_day(dates: pd.Series, cal_idx: pd.DatetimeIndex,
-                      lag_days: int = 0) -> pd.Series:
-    """将自然日映射到首个 >= 该日的交易日（可选再向后保守滞后 lag_days 个交易日）。"""
-    cal_ns = pd.DatetimeIndex(cal_idx).as_unit("ns").asi8
-    dt = pd.to_datetime(dates, errors="coerce")
-    ns = pd.DatetimeIndex(dt).as_unit("ns").asi8
-    pos = np.searchsorted(cal_ns, ns, side="left") + int(lag_days)
-    valid = dt.notna().to_numpy() & (pos < len(cal_idx))
-    out = pd.Series(pd.NaT, index=dates.index, dtype="datetime64[ns]")
-    if valid.any():
-        out.iloc[np.where(valid)[0]] = cal_idx[pos[valid]]
-    return out
+_map_to_trade_day = common.map_to_trade_day
 
 
 def _mcap_at_report_date(mcap: pd.DataFrame, report_dates: pd.Series,

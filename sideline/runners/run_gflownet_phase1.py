@@ -61,7 +61,7 @@ from sideline.gflownet.net import TBPolicy  # noqa: E402
 from sideline.gflownet.reward import RewardCache, make_reward_fn  # noqa: E402
 from sideline.gflownet.selection import select_low_corr  # noqa: E402
 from sideline.gflownet.tb import sample_formulas, sample_uniform, train_tb  # noqa: E402
-from scripts.common.im_features import (  # noqa: E402
+from sideline.im_features import (  # noqa: E402
     FEAT_SOURCES,
     RAW_FEATURES,
     aligned_eval_masks,
@@ -111,7 +111,7 @@ OP_NAMES = [
 ]
 WINDOWS = (5, 10, 20, 30, 60)  # 研报 §2.2 为 5 个可选窗口；正文未列具体值，按华泰同族惯例补 30
 #: ``--feat-source raw`` 时的终端特征（= 改动前的行为）。启用 im 后实际特征集由
-#: :func:`scripts.common.im_features.attach_im_features` 在 main 内动态给出。
+#: :func:`sideline.im_features.attach_im_features` 在 main 内动态给出。
 FEATURES = list(RAW_FEATURES)
 
 

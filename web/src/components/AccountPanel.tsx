@@ -13,25 +13,31 @@ export function accountMetaLine(acc: LiveAccount): string {
       : acc.kind === "etf"
         ? `信号 ${dateOf(acc.meta.signal_date)} · 调仓 ${dateOf(acc.meta.asof_rebalance)}`
         : `更新 ${dateOf(acc.meta.asof)}`;
-  // 信号面板缺日必须显式说出来：调仓执行日由「信号面板」决定，不是由行情决定。
-  // 缺一个交易日就足以把月频调仓顺延到下一根有榜的日子（2026-12-06 事故）。
+  const pendingTag = acc.meta.has_pending_orders
+    ? ` · 待执行单（信号 ${dateOf(acc.meta.pending_signal_date)}，下一交易日开盘成交）`
+    : "";
+  // 信号面板缺日提示（增量账本仅在调仓日强制需要信号，非调仓日估值不受影响）
   const missN = Number(acc.meta.signal_missing_n);
   const missDs = (acc.meta.signal_missing_dates as string[] | undefined) ?? [];
   if (Number.isFinite(missN) && missN > 0) {
     const head = missDs.slice(0, 3).join("、");
     const more = missDs.length > 3 ? ` 等 ${missN} 天` : "";
-    return `${base} · ⚠️ 信号面板缺 ${missN} 个交易日（${head}${more}），调仓被顺延`;
+    return `${base}${pendingTag} · ⚠️ 信号面板落后 ${missN} 个交易日（${head}${more}）`;
   }
   const lag = Number(acc.meta.signal_lag_days);
   return Number.isFinite(lag) && lag > 3
-    ? `${base} · ⚠️ 信号止于 ${dateOf(acc.meta.signal_panel_date)}（滞后 ${lag} 天）`
-    : base;
+    ? `${base}${pendingTag} · ⚠️ 信号止于 ${dateOf(acc.meta.signal_panel_date)}（滞后 ${lag} 天）`
+    : `${base}${pendingTag}`;
 }
 
 /** 账户指标：与回测指标区分——这里是账户状态，不是绩效口径。 */
 export function accountMetricItems(acc: LiveAccount): MetricItem[] {
   const nHold = Number(acc.meta.n_holdings ?? acc.holdings.length);
   if (acc.kind === "alpha") {
+    const ovRaw = Number(acc.meta.overlay_weight);
+    const hasOv = Number.isFinite(ovRaw) && ovRaw > 0;
+    const ovName = acc.meta.overlay ? String(acc.meta.overlay) : "overlay";
+    const isCut = hasOv && ovRaw < 0.999;
     return [
       {
         label: "账户收益",
@@ -42,6 +48,16 @@ export function accountMetricItems(acc: LiveAccount): MetricItem[] {
       { label: "持仓", value: `${nHold} 只` },
       { label: "本金", value: fmtMoney(acc.meta.capital) },
       { label: "现金占比", value: fmtPct(acc.meta.cash_ratio, 1) },
+      ...(hasOv
+        ? [
+            {
+              label: "目标仓位",
+              value: fmtPct(ovRaw, 0),
+              tone: (isCut ? "down" : "") as MetricItem["tone"],
+              sub: isCut ? `${ovName} 过热降仓` : `${ovName} 满仓`,
+            },
+          ]
+        : []),
     ];
   }
   if (acc.kind === "etf") {

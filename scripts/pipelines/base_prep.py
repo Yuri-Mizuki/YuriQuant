@@ -7,7 +7,7 @@
 
 产物清单
 --------
-* ``open_adj`` / ``vwap_adj`` / ``close_adj`` / ``close_raw`` —— 前复权 OHLC 与原始收盘
+* ``open_adj`` / ``vwap_adj`` / ``close_adj`` / ``close_raw`` —— 后复权 OHLC 与原始收盘
 * ``market_cap`` —— 未复权 close × 总股本（市场真实口径）
 * ``industry`` / ``cov_*`` —— 申万一级与风格协变量（中性化用）
 * ``tradable_mask`` / ``buyable_mask`` / ``sellable_mask`` —— ``execution_lag=1`` 口径

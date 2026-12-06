@@ -35,7 +35,7 @@ from config import Config
 from strategy.base import Strategy
 
 
-def _apply_tradability_constraints(
+def apply_tradability_constraints(
     target: np.ndarray,
     current: np.ndarray,
     buyable: np.ndarray | None,
@@ -107,7 +107,11 @@ def _apply_tradability_constraints(
     return w
 
 
-def _apply_lot_rounding(
+# 兼容历史单测/内部别名
+_apply_tradability_constraints = apply_tradability_constraints
+
+
+def apply_lot_rounding(
     weights: np.ndarray,
     prices: np.ndarray,
     capital: float,
@@ -142,6 +146,109 @@ def _apply_lot_rounding(
     lots = np.trunc(shares / lot_size) * lot_size
     weights[held] = lots * prices[held] / float(capital)
     return weights
+
+
+# 兼容历史单测/内部别名
+_apply_lot_rounding = apply_lot_rounding
+
+
+@dataclass(frozen=True)
+class RebalanceStepResult:
+    """单次调仓步的结果（回测引擎与模拟盘账本共用同一原语）。"""
+
+    weights: np.ndarray
+    shares: np.ndarray | None
+    turnover: float
+    cost: float
+    impact_cost: float
+
+
+def rebalance_step(
+    *,
+    date: pd.Timestamp,
+    codes: pd.Index,
+    factor_row: pd.Series,
+    current_weights: np.ndarray,
+    capital: float,
+    strategy: Strategy,
+    costs: TransactionCosts,
+    buy_row: np.ndarray | None = None,
+    sell_row: np.ndarray | None = None,
+    price_row: np.ndarray | None = None,
+    lot_size: int | None = None,
+    adv_row: np.ndarray | None = None,
+    vol_row: np.ndarray | None = None,
+    deleverage: bool = False,
+    short_costs: ShortCostModel | None = None,
+) -> RebalanceStepResult:
+    """单日调仓纯函数：选股 → 方向可交易约束 → 整手取整 → 换手与成本。
+
+    回测（:meth:`VectorBacktest.run`）与模拟交易账本（:mod:`backtest.paper_ledger`）
+    共同调用本函数，保证两条链在选股过滤、涨跌停/停牌单边冻结、整手向下取整、
+    交易成本（含时变印花税与冲击模型）上走**同一份代码**，同时不强迫模拟交易去
+    重放全历史回测。
+    """
+    n_codes = len(codes)
+    cur = np.asarray(current_weights, dtype=np.float64).reshape(n_codes)
+    factor_vals = factor_row.dropna()
+    if buy_row is not None and len(factor_vals) > 0:
+        # 选股全集 = 当日可买 ∪ 当前已持有：买不进的票不建新仓
+        # （避免把仓位浪费在买不进的票上），但**已持有的票不因掩码
+        # 被踢出组合**（那等于强制平仓）。
+        pos = codes.get_indexer(factor_vals.index)
+        keep = buy_row[pos] | (cur[pos] != 0)
+        if keep.any():
+            factor_vals = factor_vals[keep]
+
+    if len(factor_vals) > 0:
+        new_weights = strategy.get_weights_at(date, factor_vals)
+        new_arr = new_weights.reindex(codes).fillna(0.0).values.astype(np.float64)
+        if deleverage and short_costs is not None:
+            long_exp = max(0.0, float(new_arr[new_arr > 0].sum()))
+            short_exp = float(np.abs(new_arr[new_arr < 0]).sum())
+            mu = short_costs.margin_usage(long_exp, short_exp)
+            if mu > 1.0:
+                new_arr = new_arr / mu
+    else:
+        new_arr = np.zeros(n_codes, dtype=np.float64)
+
+    # 方向可交易约束：不可买→不许加仓、不可卖→不许减仓（不归一化）
+    new_arr = _apply_tradability_constraints(new_arr, cur, buy_row, sell_row)
+
+    # 整手约束（P1）：在掩码/降杠杆之后、算换手之前取整，
+    # 使换手与成本反映真正可下单的权重；取不到价的持仓保持原仓。
+    shares_arr: np.ndarray | None = None
+    if price_row is not None and lot_size is not None:
+        new_arr = _apply_lot_rounding(
+            new_arr, price_row, capital, int(lot_size), current=cur,
+        )
+        px = np.asarray(price_row, dtype=float).reshape(n_codes)
+        valid = np.isfinite(px) & (px > 0)
+        shares_arr = np.zeros(n_codes, dtype=np.int64)
+        if int(lot_size) > 0 and float(capital) > 0:
+            held = valid & (new_arr != 0)
+            if held.any():
+                raw_sh = new_arr[held] * float(capital) / px[held]
+                shares_arr[held] = (np.rint(raw_sh / int(lot_size)) * int(lot_size)).astype(np.int64)
+
+    turnover = float(np.abs(new_arr - cur).sum() / 2.0)
+
+    # 逐股冲击成本（P0-1）：滑点项改走 ImpactCostModel（须把 adv/vol 一并传进 calc）
+    impact = 0.0
+    if costs.impact is not None and adv_row is not None and vol_row is not None:
+        impact = float(costs.impact.calc(cur, new_arr, capital, adv_row, vol_row))
+        cost = float(costs.calc(cur, new_arr, turnover, capital,
+                                adv=adv_row, vol=vol_row, date=date))
+    else:
+        cost = float(costs.calc(cur, new_arr, turnover, capital, date=date))
+
+    return RebalanceStepResult(
+        weights=new_arr,
+        shares=shares_arr,
+        turnover=turnover,
+        cost=cost,
+        impact_cost=impact,
+    )
 
 
 @dataclass
@@ -466,60 +573,28 @@ class VectorBacktest:
 
             # 1b) 调仓（h=1 在结算之后；h>1 在区间结算之前，保证段收益用新权重）
             if dates[i] in rebalance_days and (i < n_days - 1 or allow_last_rebalance):
-                factor_vals = fp.iloc[i].dropna()
-                buy_row = buyable_values[i] if buyable_values is not None else None
-                sell_row = sellable_values[i] if sellable_values is not None else None
-                if buy_row is not None and len(factor_vals) > 0:
-                    # 选股全集 = 当日可买 ∪ 当前已持有：买不进的票不建新仓
-                    # （避免把仓位浪费在买不进的票上），但**已持有的票不因掩码
-                    # 被踢出组合**（那等于强制平仓）。
-                    pos = codes.get_indexer(factor_vals.index)
-                    keep = buy_row[pos] | (current_weights[pos] != 0)
-                    if keep.any():
-                        factor_vals = factor_vals[keep]
-                if len(factor_vals) > 0:
-                    new_weights = self.strategy.get_weights_at(dates[i], factor_vals)
-                    new_arr = new_weights.reindex(codes).fillna(0.0).values.astype(np.float64)
-                    if self.deleverage:
-                        long_exp = max(0.0, new_arr[new_arr > 0].sum())
-                        short_exp = np.abs(new_arr[new_arr < 0]).sum()
-                        mu = self.short_costs.margin_usage(long_exp, short_exp)
-                        if mu > 1.0:
-                            new_arr = new_arr / mu
-                else:
-                    new_arr = np.zeros(n_codes, dtype=np.float64)
-
-                # 方向可交易约束：不可买→不许加仓、不可卖→不许减仓（不归一化）
-                new_arr = _apply_tradability_constraints(
-                    new_arr, current_weights, buy_row, sell_row)
-
-                # 整手约束（P1）：在掩码/降杠杆之后、算换手之前取整，
-                # 使换手与成本反映真正可下单的权重；取不到价的持仓保持原仓。
-                if price_values is not None:
-                    new_arr = _apply_lot_rounding(
-                        new_arr, price_values[i], capital, int(lot_size),
-                        current=current_weights,
-                    )
-
-                turnover = np.abs(new_arr - current_weights).sum() / 2
-                turnover_arr[i] = turnover
-
-                # 逐股冲击成本（P0-1）：滑点项改走 ImpactCostModel（须把 adv/vol
-                # 一并传进 calc，否则退回固定 slippage_bp——2026-10-13 修）。
-                if adv_values is not None:
-                    impact_arr[i] = self.costs.impact.calc(
-                        current_weights, new_arr, capital, adv_values[i], vol_values[i]
-                    )
-                    cost = self.costs.calc(current_weights, new_arr, turnover, capital,
-                                           adv=adv_values[i], vol=vol_values[i],
-                                           date=dates[i])
-                else:
-                    cost = self.costs.calc(current_weights, new_arr, turnover, capital,
-                                           date=dates[i])
-                cost_arr[i] = cost
-                capital -= cost
-
-                current_weights = new_arr
+                step = rebalance_step(
+                    date=dates[i],
+                    codes=codes,
+                    factor_row=fp.iloc[i],
+                    current_weights=current_weights,
+                    capital=capital,
+                    strategy=self.strategy,
+                    costs=self.costs,
+                    buy_row=buyable_values[i] if buyable_values is not None else None,
+                    sell_row=sellable_values[i] if sellable_values is not None else None,
+                    price_row=price_values[i] if price_values is not None else None,
+                    lot_size=lot_size,
+                    adv_row=adv_values[i] if adv_values is not None else None,
+                    vol_row=vol_values[i] if vol_values is not None else None,
+                    deleverage=self.deleverage,
+                    short_costs=self.short_costs,
+                )
+                turnover_arr[i] = step.turnover
+                impact_arr[i] = step.impact_cost
+                cost_arr[i] = step.cost
+                capital -= step.cost
+                current_weights = step.weights
 
             # 1b+) 次日执行价模式：换仓后新权重结算执行日日内段 C/Fill - 1
             if id_values is not None and horizon == 1:

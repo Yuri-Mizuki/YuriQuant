@@ -205,13 +205,7 @@ def build_liquidity(amount: pd.DataFrame, mktcap: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # 财务类描述变量（PIT）
 # ---------------------------------------------------------------------------
-def _pit(report_df: pd.DataFrame, cal_idx: pd.DatetimeIndex, codes: pd.Index,
-         field: str) -> pd.DataFrame:
-    from data.financials import build_pit_panel
-    if field not in report_df.columns or report_df[field].isna().all():
-        return pd.DataFrame(np.nan, index=cal_idx, columns=codes)
-    return build_pit_panel(report_df, cal_idx, field).reindex(
-        index=cal_idx, columns=codes)
+from scripts.builders.common import pit_field_panel as _pit
 
 
 def build_fundamental_vars(cal_idx: pd.DatetimeIndex, codes: pd.Index,

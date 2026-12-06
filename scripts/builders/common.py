@@ -158,20 +158,48 @@ def ffill_pit_multi(series_long: pd.DataFrame, cal_idx: pd.DatetimeIndex,
     """长表 (code, eff, c1, c2, ...) → {c: date×code} 宽表（按生效日 PIT ffill）。
 
     同一长表一次性产出多个因子列，避免重复 groupby/ffill。
-    series_long 按 code 分组后 eff 无重复（调用方保证）。
+    使用预分配 numpy 矩阵 + ``searchsorted`` 向量化填充，消除逐列插表引发的
+    DataFrame 碎片化 ``PerformanceWarning`` 与 O(N²) 拷贝。
     """
-    frames = {c: pd.DataFrame(np.nan, index=cal_idx, columns=codes) for c in value_cols}
-    for code, g in series_long.groupby("code"):
-        g = g.dropna(subset=["eff"])
-        if g.empty:
+    n_dates, n_codes = len(cal_idx), len(codes)
+    if series_long is None or series_long.empty or n_dates == 0 or n_codes == 0:
+        return {c: pd.DataFrame(np.nan, index=cal_idx, columns=codes) for c in value_cols}
+
+    col_map = {str(c): i for i, c in enumerate(codes)}
+    sub = series_long[["code", "eff", *value_cols]].copy()
+    sub["code"] = sub["code"].astype(str)
+    sub = sub[sub["code"].isin(col_map)]
+    sub["eff"] = pd.to_datetime(sub["eff"], errors="coerce")
+    sub = sub.dropna(subset=["eff"])
+    if sub.empty:
+        return {c: pd.DataFrame(np.nan, index=cal_idx, columns=codes) for c in value_cols}
+
+    sub = sub.sort_values(["code", "eff"]).drop_duplicates(subset=["code", "eff"], keep="last")
+    codes_arr = sub["code"].to_numpy()
+    eff_ns = sub["eff"].to_numpy(dtype="datetime64[ns]").view("int64")
+    cal_ns = pd.DatetimeIndex(cal_idx).to_numpy(dtype="datetime64[ns]").view("int64")
+    val_mats = {c: sub[c].to_numpy(dtype=np.float64, copy=False) for c in value_cols}
+    out_mats = {c: np.full((n_dates, n_codes), np.nan, dtype=np.float64) for c in value_cols}
+
+    n_rows = len(codes_arr)
+    change = np.empty(n_rows, dtype=bool)
+    change[0] = True
+    if n_rows > 1:
+        change[1:] = codes_arr[1:] != codes_arr[:-1]
+    starts = np.flatnonzero(change)
+    ends = np.append(starts[1:], n_rows)
+
+    for lo, hi in zip(starts, ends):
+        j = col_map[codes_arr[lo]]
+        pos = np.searchsorted(eff_ns[lo:hi], cal_ns, side="right") - 1
+        valid = pos >= 0
+        if not valid.any():
             continue
-        g = (g.sort_values("eff").drop_duplicates(subset="eff", keep="last"))
-        if g.empty:
-            continue
-        idx = g.set_index("eff")
+        p_valid = pos[valid]
         for c in value_cols:
-            s = idx[c].reindex(cal_idx, method="ffill")
-            frames[c][code] = s.values
+            out_mats[c][valid, j] = val_mats[c][lo:hi][p_valid]
+
+    frames = {c: pd.DataFrame(out_mats[c], index=cal_idx, columns=codes) for c in value_cols}
     # 在市掩码：PIT ffill 会填到退市之后，非量价因子必须按上市区间截断
     from data.in_market import in_market_mask
 
@@ -680,3 +708,59 @@ def run_neutralization(ds: Path, out_subdir: str, *,
                 f"{label}失败率 {rate:.1%} 超过 10%，判定为系统性故障，"
                 f"中止以免产出半旧半新的面板库：{list_path}")
     return len(stats)
+
+
+# ---------------------------------------------------------------------------
+# 跨 builder 复用的轻量面板构造原语（2026-12-06 自 9 个 build_alla_* 收敛）
+# ---------------------------------------------------------------------------
+def to_numeric_cols(df: pd.DataFrame, cols) -> pd.DataFrame:
+    """原地将指定列转为数值类型（非法值置 NaN）。"""
+    for c in cols:
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+    return df
+
+
+def map_to_trade_day(
+    dates: pd.Series,
+    cal_idx: pd.DatetimeIndex,
+    lag_days: int = 0,
+) -> pd.Series:
+    """将公告/事件自然日映射到首个 ``>=`` 该日的交易日（可选保守滞后 ``lag_days`` 个交易日）。"""
+    cal_ns = pd.DatetimeIndex(cal_idx).as_unit("ns").asi8
+    dt = pd.to_datetime(dates, errors="coerce").dt.normalize()
+    dt_ns = pd.DatetimeIndex(dt).as_unit("ns").asi8
+    pos = np.searchsorted(cal_ns, dt_ns, side="left") + int(lag_days)
+    valid = dt.notna().to_numpy() & (pos < len(cal_idx))
+    out = pd.Series(pd.NaT, index=dates.index, dtype="datetime64[ns]")
+    out.iloc[valid] = cal_idx.take(pos[valid])
+    return out
+
+
+def pivot_sum(
+    df: pd.DataFrame,
+    val_col: str,
+    cal_idx: pd.DatetimeIndex,
+    codes: pd.Index,
+) -> pd.DataFrame:
+    """按 ``(eff, code)`` 分组求和并展开为 ``cal_idx × codes`` float32 宽表（空缺填 0）。"""
+    if df.empty:
+        return pd.DataFrame(0.0, index=cal_idx, columns=codes, dtype=np.float32)
+    g = df.groupby(["eff", "code"], sort=False)[val_col].sum().unstack("code")
+    return g.reindex(index=cal_idx, columns=codes).fillna(0.0).astype(np.float32)
+
+
+def pit_field_panel(
+    report_df: pd.DataFrame,
+    cal_idx: pd.DatetimeIndex,
+    codes: pd.Index,
+    field: str,
+) -> pd.DataFrame:
+    """单个财报字段 PIT 展开为 ``cal_idx × codes`` 宽表（缺列或全空返回全 NaN 宽表）。"""
+    from data.financials import build_pit_panel
+
+    if field not in report_df.columns or report_df[field].isna().all():
+        return pd.DataFrame(np.nan, index=cal_idx, columns=codes)
+    return build_pit_panel(report_df, cal_idx, field).reindex(
+        index=cal_idx, columns=codes,
+    )

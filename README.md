@@ -54,7 +54,7 @@
 - **因子层（`factor/` & `research/factor_lib/`）**：**1,114 个登记因子**（`float32 + snappy` 存储），覆盖 Alpha101/158/191/360、通达信指标、因子字典与论文复现；内置穷举挖掘（`factor.mining`），其余四套（遗传规划 / GFlowNet / AlphaPool RL / LLM-MCTS）在支线区；向量化去极值与行业/市值中性化；完整冗余去重与公式 AST 反解析。
 - **模型与评估层（`model/` & `evaluation/`）**：Ridge / LightGBM / TabICL / Causilo 滚动截面预测与 embargo 防泄漏标签；`evaluation/caliber.py` 为全仓唯一回测评估口径真源。
 - **策略、优化与回测（`strategy/`、`backtest/`、`stats/`）**：向量化回测引擎（T+1 开盘、时变成本、整手约束与冲击成本）；权重生产走 `strategy.constraints`（零协方差），QP / HRP / BL 已书面关闭，复现件归入支线区；CSCV PBO、DSR 与 Newey-West 稳健统计检验。
-- **生产调度与监控（`scripts/pipelines/daily_close.py` & `monitoring/`）**：Windows 计划任务收口为 **3 个任务**（06:00 月度守卫重建 `YuriQuant RebuildPanels`、17:40 状态表 `YuriQuant StatusTable`、18:00 统一盘后 11 步串行链 `YuriQuant DailyClose`，内置 14 天日志轮转）；精简 `monitoring/` 计算实盘 IC/风格漂移与因子库健康度并直接落 JSON 供前端展示。
+- **生产调度与监控（`scripts/pipelines/daily_close.py` & `monitoring/`）**：Windows 计划任务收口为 **2 个任务**（06:00 月度守卫重建 `YuriQuant RebuildPanels`、18:00 统一盘后 18 步串行链 `YuriQuant DailyClose`，含 `status_table` 串行拉取与 `timing_panel` 择时面板刷新，内置 14 天日志轮转）；精简 `monitoring/` 计算实盘 IC/风格漂移与因子库健康度并直接落 JSON 供前端展示。
 
 ---
 
@@ -74,10 +74,10 @@ evaluation/    评估口径层 —— 唯一评估真源 caliber、定版信号�
 research/      研究底座层 —— 因子库 facade + factor_lib/（schema/stats/dup/analytics/formula_extract）、
                全A底座 alla_common、ETF 规格与引擎、Barra 归因、过热降仓 topping_overlay
 monitoring/    监控层 —— 生产实盘 IC/风格暴露（production_ic）、因子库 IC 漂移体检（metrics/alerts/runner）
-scripts/       入口层 —— 86 个脚本模块（CLI + 共享件；ingest / builders / pipelines / factors / live /
+scripts/       入口层 —— 81 个脚本模块（CLI + 共享件；ingest / builders / pipelines / factors / live /
                portfolio / reporting / common / data_tools / textmining / timing）
 web/           前端控制台 —— React 19 + Vite 6 + ECharts 5 静态应用（只读 reports/site/data/*.json）
-tests/         测试层 —— 90 个单测文件（1,597 用例），按 9 个域分目录（guards/ 集中仓库纪律守卫）
+tests/         测试层 —— 91 个单测文件，按 9 个域分目录（guards/ 集中仓库纪律守卫）
 reports/       本地产物与证据库（不进 git，已分区整理；历史收口实验归档于 reports/archive/）
 logs/          定时任务运行日志（不进 git，超过 14 天自动轮转清理）
 ```
@@ -102,7 +102,7 @@ pytest -o addopts="" -q
 接入真实数据后的常用生产与控制台命令：
 
 ```bash
-# 1. 查看盘后统一流水线计划 / 手动执行全部 11 步
+# 1. 查看盘后统一流水线计划 / 手动执行全部 18 步
 python -m scripts.pipelines.daily_close --dry-run
 python -m scripts.pipelines.daily_close --log-file logs/daily_close_task_{date}.log
 
@@ -128,7 +128,7 @@ cd web && npm install && npm run build
 | --- | --- |
 | [AGENTS.md](AGENTS.md) | 仓库 AI 协作与工程纪律 |
 | [TODO.md](TODO.md) | 当前活跃待办与已否清单 |
-| [scripts/README.md](scripts/README.md) | 全部 84 个入口脚本索引 |
+| [scripts/README.md](scripts/README.md) | 全部 81 个入口脚本索引 |
 | [reports/README.md](reports/README.md) | 本地产物目录地图与实验结论速查 |
 
 ---

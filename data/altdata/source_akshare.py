@@ -39,8 +39,8 @@ cookie 即 302 到反爬页 ⇒ akshare 裸 ``requests.get`` 抛 ``JSONDecodeErr
 
 统一输出 schema（标准化后交给 :class:`~data.altdata.fetch.AltDataCache` 落盘）
 --------------------------------------------------------------------------------
-- ``code``      标准代码（``600519.SH``），复用 ``data.textmining.source_ths.to_code_std``
-                （与 ``source_cninfo.py`` 同一约定，不另造一份）
+- ``code``      标准代码（``600519.SH``），复用 ``data.codes.to_code_std``
+                （全仓唯一真源，不另造一份）
 - ``ann_date``  数据可得日（PIT 唯一合法对齐轴）
 - ``chg_date``  事件发生/统计日
 - 数值列         一律 ``pd.to_numeric(errors="coerce")``；**无事件记 NaN，不填 0**
@@ -74,7 +74,7 @@ from collections.abc import Iterable, Mapping
 
 import pandas as pd
 
-from data.textmining.source_ths import to_code6, to_code_std
+from data.codes import to_code6, to_code_std
 
 log = logging.getLogger(__name__)
 

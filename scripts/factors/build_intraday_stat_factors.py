@@ -40,7 +40,6 @@ from data.intraday import MinutePanelStore  # noqa: E402
 from data.offline import OfflineDataSource  # noqa: E402
 from data.universe import Universe  # noqa: E402
 from factor.intraday_features import FEATURE_DOCS, extract_all  # noqa: E402
-from scripts.factors.build_intraday_factors import ex_div_keys  # noqa: E402
 from scripts.common.cli_common import (  # noqa: E402
     record_experiment_safe,
     register_panels,
@@ -74,6 +73,19 @@ def load_context(period: int, pool: str):
     log.info("面板 %d 日（%d→%d）/ 日线 %d 行 / 状态 %d 行",
              len(days), begin, end, len(daily), len(status))
     return store, codes, daily, status
+
+
+def ex_div_keys(status) -> set:
+    """返回除权/除息日 (date, code) 集合。"""
+    if status is None or status.empty:
+        return set()
+    st = status.copy()
+    if isinstance(st.index, pd.MultiIndex):
+        st = st.reset_index()
+    flags = st[st["is_ex_dividend"] | st["is_ex_rights"]]
+    if flags.empty:
+        return set()
+    return set(zip(pd.to_datetime(flags["date"]).dt.normalize(), flags["code"]))
 
 
 def mask_ex_div(features: dict[str, pd.DataFrame],
