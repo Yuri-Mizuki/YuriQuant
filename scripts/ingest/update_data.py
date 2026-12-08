@@ -116,8 +116,11 @@ def summarize_steps() -> int:
         log.info("  [%s] %-12s %-20s %7.1fs  %-4s%s",
                  layer, r.key, r.label, r.elapsed_s, r.status, detail)
     soft = sum(1 for r in STEP_REPORTS if r.status == "FAIL" and not r.critical)
+    warns = sum(1 for r in STEP_REPORTS if r.status == "WARN")
     if soft:
         log.warning("%d 个非关键步骤失败：核心数据可用，但这几张表已落后（见上方汇总）", soft)
+    if warns:
+        log.warning("%d 个步骤触发分批熔断并回退本地旧缓存（见上方汇总，请检查数据源或 SDK 缓存）", warns)
     return soft
 
 
@@ -255,11 +258,33 @@ def _run(args) -> None:
         backward = cache.get_backward_factor(codes, upto=target_date)
         log.info("后复权因子行数: %d, 列数: %d", len(backward), backward.shape[1])
 
-    # ---- 关键层 4：股本结构（市值中性化用）--------------------------------
-    with step("equity", "股本结构"):
-        log.info("拉取股本结构 ...")
-        equity = cache.get_equity_structure(codes)
-        log.info("股本结构行数: %d", len(equity))
+    # ---- 关键层 4：股本结构（市值中性化用，按 fin_days 周频守卫）----------
+    def _is_fresh(filename: str) -> bool:
+        if fin_days <= 0:
+            return False
+        p = cache.root / filename
+        if not p.exists() or p.stat().st_size == 0:
+            return False
+        age_days = (time.time() - p.stat().st_mtime) / 86400.0
+        return age_days < float(fin_days)
+
+    def _mark_aborted(rep: StepReport, *filenames: str) -> None:
+        ab = cache.aborted_tables
+        hit = [fn for fn in filenames if fn in ab]
+        if hit:
+            rep.status = "WARN"
+            rep.error = f"熔断回退旧缓存: {', '.join(hit)}"
+            log.warning("步骤 [%s] 发生分批熔断并回退旧缓存：%s", rep.label, hit)
+
+    with step("equity", "股本结构") as rep:
+        if _is_fresh("equity_structure.parquet"):
+            rep.status = "SKIP"
+            log.info("股本结构缓存新鲜（< %d 天），跳过回源", fin_days)
+        else:
+            log.info("拉取股本结构 ...")
+            equity = cache.get_equity_structure(codes)
+            log.info("股本结构行数: %d", len(equity))
+            _mark_aborted(rep, "equity_structure.parquet")
 
     # ---- 关键层 5：行业分类（行业中性化用）--------------------------------
     with step("industry", "行业分类"):
@@ -269,7 +294,7 @@ def _run(args) -> None:
         log.info("行业分类行数: %d", len(industry))
 
     # ---- 关键层 6：财务三表（基本面因子 / 因子挖掘用）----------------------
-    with step("financials", "财务三表"):
+    with step("financials", "财务三表") as rep:
         log.info("拉取利润表 ...")
         income = cache.get_income(codes, max_age_days=fin_days)
         log.info("利润表行数: %d", len(income))
@@ -279,18 +304,24 @@ def _run(args) -> None:
         log.info("拉取现金流量表 ...")
         cashflow = cache.get_cash_flow(codes, max_age_days=fin_days)
         log.info("现金流量表行数: %d", len(cashflow))
+        _mark_aborted(rep, "income.parquet", "balance_sheet.parquet", "cash_flow.parquet")
 
-    # ---- 非关键层 1：分红 / 十大股东 / 股东户数（股息率与股东类因子）------
-    with step("holders", "分红/十大股东/户数", critical=False):
-        log.info("拉取分红数据 ...")
-        dividend = cache.get_dividend(codes)
-        log.info("分红行数: %d", len(dividend))
-        log.info("拉取十大股东 ...")
-        share_holder = cache.get_share_holder(codes)
-        log.info("十大股东行数: %d", len(share_holder))
-        log.info("拉取股东户数 ...")
-        holder_num = cache.get_holder_num(codes)
-        log.info("股东户数行数: %d", len(holder_num))
+    # ---- 非关键层 1：分红 / 十大股东 / 股东户数（按 fin_days 周频守卫）----
+    with step("holders", "分红/十大股东/户数", critical=False) as rep:
+        if all(_is_fresh(f) for f in ("dividend.parquet", "share_holder.parquet", "holder_num.parquet")):
+            rep.status = "SKIP"
+            log.info("分红/十大股东/户数缓存均新鲜（< %d 天），跳过回源", fin_days)
+        else:
+            log.info("拉取分红数据 ...")
+            dividend = cache.get_dividend(codes)
+            log.info("分红行数: %d", len(dividend))
+            log.info("拉取十大股东 ...")
+            share_holder = cache.get_share_holder(codes)
+            log.info("十大股东行数: %d", len(share_holder))
+            log.info("拉取股东户数 ...")
+            holder_num = cache.get_holder_num(codes)
+            log.info("股东户数行数: %d", len(holder_num))
+            _mark_aborted(rep, "dividend.parquet", "share_holder.parquet", "holder_num.parquet")
 
     # ---- 非关键层 2：分钟K线（显式 --minute 才拉）--------------------------
     minute_periods = _parse_minute_arg(args.minute) if args.minute else []

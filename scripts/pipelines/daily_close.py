@@ -3,23 +3,22 @@
 按真实数据依赖串行执行，避免 AmazingData SDK 单账号并发撞车与下游抢跑（共 18 步）：
 
 1.  ``etf_daily``     ETF 50 只池日线/复权/份额/IOPV（SDK）
-2.  ``sdk_events``    两融/龙虎榜/大宗/质押/预告/快报/解禁增量（SDK）
+2.  ``sdk_events``    策略实需 SDK 事件表增量（两融/龙虎榜/质押/预告/快报）
 3.  ``update_data``   全 A 日线/复权/财报/股本/分红/股东增量（SDK）
 4.  ``status_table``  涨跌停/停牌/ST 状态表增量（SDK，独立子进程独占连接）
 5.  ``data_contract`` 数据湖契约快速体检（财报 st=1 / IC 列齐 / 覆盖层洁净）
-6.  ``altdata``       akshare 另类数据 7 表（独立容错，不影响出榜）
+6.  ``altdata``       巨潮董监高增减持增量（``cninfo_holder``，供 ``inc_pure`` 使用）
 7.  ``base_prep``     基础面板（复权价/掩码/基准）续到最近交易日（``scripts.pipelines.base_prep``）
 8.  ``style_returns`` Barra 风格收益周/月频守卫刷新（供 ``topping-guard`` 降仓用）
 9.  ``predict_daily`` 日频增量模型推理 → 8 份 ``gbdt/ridge__h{1,5,10,20}`` 预测面板
-10. ``signal_daily``  当日复合信号截面 → ``p2_g80r20`` / ``p2_focus_a15`` 面板（拒绝静默拷贝旧预测）
+10. ``signal_daily``  当日复合信号截面 → ``p2_g80r20`` / ``p2_focus_a15`` / ``p2_defv`` 面板
 11. ``daily_rank``    全 A 每日出榜（只读信号面板出 ``_defv`` + ``_solo`` 两份，不写面板）
-12. ``yqcore_live``   K8 纸面账户不可变增量账本推进（读真实行情 + ``p2_focus_a15``）
+12. ``yqcore_live``   全 A 三档纸面账户不可变增量账本推进（k8 / k15 / breadth）
 13. ``etf_live``      ETF 信号刷新与纸面账户自动建仓/重估（幂等）
 14. ``inc_pure_live`` 增持事件 H=20/H=10 双轨纸面账户自动推进（幂等）
 15. ``prod_ic``       生产实盘 IC / 风格漂移监控
 16. ``factor_health`` 因子库 IC 漂移体检
-17. ``timing_panel``  估值定仓位面板守卫刷新（供前端 ``TimingPage`` 消费）
-18. ``site_data``     导出统一前端控制台 JSON（``reports/site/data/*.json``）
+17. ``site_data``     导出统一前端控制台 JSON（``reports/site/data/*.json``）
 
 每步独立子进程隔离运行。``critical`` 步骤（``update_data`` / ``base_prep`` /
 ``predict_daily`` / ``signal_daily`` / ``daily_rank``）失败即中止下游并记 skipped——
@@ -35,6 +34,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import os
 import subprocess
 import sys
@@ -64,8 +64,10 @@ class Step:
 
 STEPS: tuple[Step, ...] = (
     Step("etf_daily", "ETF 日更", "scripts.ingest.update_etf", (), 1800),
-    Step("sdk_events", "SDK 事件表日更", "scripts.ingest.update_sdk_events",
-         ("--tables", "all"), 5400),
+    # 仅保留策略实需的 5 张 SDK 事件表（p2_online y2026 用两融/龙虎榜/预告/快报，出榜用质押）；
+    # 无增量的大宗（block_trading）与解禁（equity_restricted）已移出日更链。
+    Step("sdk_events", "SDK 实需事件表日更", "scripts.ingest.update_sdk_events",
+         ("--tables", "margin_detail,long_hu_bang,equity_pledge_freeze,profit_notice,profit_express"), 1800),
     # 参数口径来自 update_data.ALL_A_ARGV（单一来源）：全A 必须显式 --pool all_a，
     # 默认池是 hs300；分钟线必须显式关掉，否则 4 年全A 量级会把预算吃满。
     Step("update_data", "全A基础数据日更", "scripts.ingest.update_data",
@@ -74,10 +76,14 @@ STEPS: tuple[Step, ...] = (
     # 且直接位于 base_prep 之前确保可交易掩码拿到当日状态（原 17:40 独立计划任务已收口至此）。
     Step("status_table", "涨跌停/停牌/ST状态表增量", "scripts.ingest.fetch_status_batched",
          (), 1800),
+    # 全A 5分钟K线盘后单日增量（仅拉当日 ~25 万行 ≈ 20s，同步更新 MinutePanelStore 供高频因子在线日更）
+    Step("min5_daily", "全A 5分钟K线增量", "scripts.ingest.fetch_minute_all",
+         ("--sync-daily",), 1800),
     Step("data_contract", "数据湖契约快速体检", "scripts.pipelines.data_contract",
          ("--mode", "quick"), 120),
-    Step("altdata", "另类数据日更", "scripts.pipelines.fetch_altdata_daily",
-         ("--tables", "all"), 5400),
+    # 仅保留 inc_pure 强依赖的巨潮董监高增减持表（其余 6 张另类表三条主力策略均未使用，已移出日更链）
+    Step("altdata", "巨潮增减持日更(inc_pure)", "scripts.pipelines.fetch_altdata_daily",
+         ("--tables", "cninfo_holder"), 1800),
     # 基础面板（复权价 / 掩码 / 基准）此前只在每月 06:00 的 rebuild_panels 里重建，
     # 目标是「上一个自然月最后交易日」⇒ 月中永远追不上当日行情。纸面账户是「回测
     # 重放」，价格与掩码缺一天就只能标到上月末（2026-12-06 事故：行情到 12-04，
@@ -89,9 +95,9 @@ STEPS: tuple[Step, ...] = (
     # 周/月频 Barra 风格收益守卫刷新（供 topping-guard 过热降仓；平时秒过，仅跨周重算）
     Step("style_returns", "Barra风格收益守卫刷新", "scripts.pipelines.refresh_style_returns",
          (), 1800),
-    # 日频增量模型推理：续算 p2_aligned 8 份预测面板（gbdt/ridge × h1/5/10/20），
+    # 日频增量模型推理：续算 p2_online 8 份预测面板（gbdt/ridge × h1/5/10/20），
     # 彻底打通「数据 → 模型预测 → 信号 → 出榜 → 模拟盘」闭环（critical：预测失败不出旧榜）。
-    Step("predict_daily", "日频增量模型预测(p2_aligned)", "scripts.pipelines.predict_daily",
+    Step("predict_daily", "日频增量模型预测(p2_online)", "scripts.pipelines.predict_daily",
          (), 2400, critical=True),
     # 2026-12-06 重构：信号**生产**从出榜里拆出来。本步按最新模型预测写 p2_g80r20 / p2_focus_a15，
     # 默认拒绝拿落后模型预测写假截面（critical：没写成就不该出榜），出榜只读。
@@ -100,9 +106,9 @@ STEPS: tuple[Step, ...] = (
     # 不带 --preset：缺省 = 生产出齐两份榜（breadth 吃 _defv、K8 吃 _solo）
     Step("daily_rank", "全A每日出榜(defv+solo)", "scripts.pipelines.alla_daily_rank",
          (), 5400, critical=True),
-    # 纸面账户 = 共享回测规则的不可变增量账本（按真实交易日历推进，不改历史）
-    Step("yqcore_live", "K8 纸面账户（增量账本）", "scripts.live.paper_run",
-         ("--capital", "100000"), 1800),
+    # 纸面账户 = 共享回测规则的不可变增量账本（全部三档 k8/k15/breadth 按真实交易日历推进）
+    Step("yqcore_live", "全A三档纸面账户（k8/k15/breadth）", "scripts.live.paper_run",
+         ("--tier", "all"), 1800),
     # ETF 轮动纸面账户：幂等刷新信号，新期次 T+1 就绪自动建仓
     Step("etf_live", "ETF 纸面账户同步", "scripts.live.etf_live",
          ("sync",), 600),
@@ -113,8 +119,6 @@ STEPS: tuple[Step, ...] = (
          ("--no-overlap-check",), 600),
     Step("factor_health", "因子库IC漂移体检", "scripts.reporting.monitor_factor_health",
          (), 600),
-    Step("timing_panel", "估值定仓位面板刷新", "scripts.timing.valuation_position_rule",
-         ("--sync",), 300),
     Step("site_data", "前端控制台数据导出", "scripts.reporting.export_site_data", (), 300),
 )
 
@@ -172,11 +176,17 @@ def _run_step(step: Step, *, dry_run: bool, log_path: Path | None) -> tuple[int,
     return rc, dt
 
 
+def _is_weekend(today: _dt.date | None = None) -> bool:
+    d = today or _dt.date.today()
+    return d.weekday() >= 5
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="YuriQuant 统一盘后日更流水线")
     ap.add_argument("--dry-run", action="store_true", help="只打印执行计划，不运行")
     ap.add_argument("--only", default="", help="仅跑指定步骤（逗号分隔）")
     ap.add_argument("--skip", default="", help="跳过指定步骤（逗号分隔）")
+    ap.add_argument("--force-run", action="store_true", help="周末/非交易日也强制执行")
     ap.add_argument("--log-file", default="", help="汇总日志路径（支持 {date}）")
     args = ap.parse_args(argv)
 
@@ -184,6 +194,10 @@ def main(argv: list[str] | None = None) -> int:
         attach_file_log("daily_close", args.log_file, root=ROOT, announce=False)
         if args.log_file else None
     )
+    if not args.dry_run and not args.force_run and not args.only and _is_weekend():
+        log.info("今日（%s）为周末非交易日，跳过盘后日更（传 --force-run 或 --only 可强制执行）",
+                 _dt.date.today())
+        return 0
     if not args.dry_run:
         pruned = _prune_old_logs(ROOT / "logs", keep_days=14)
         if pruned:

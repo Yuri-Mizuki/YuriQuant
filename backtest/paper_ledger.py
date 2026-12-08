@@ -454,6 +454,7 @@ class PaperLedger:
         signal_row: pd.Series | None = None,
         st_row: pd.Series | None = None,
         strategy=None,
+        target_weights_override: dict[str, float] | None = None,
         next_trading_day=None,
     ) -> dict[str, Any]:
         """推进**一个**真实交易日。
@@ -467,11 +468,11 @@ class PaperLedger:
         if self.last_date is not None and ts <= pd.Timestamp(self.last_date):
             return {"date": ds, "skipped": True, "trades": []}
 
-        # 预检：如果今日是选股调仓日，先确认信号与策略就绪，避免半途落账
+        # 预检：如果今日是选股调仓日，先确认信号与策略（或外部目标权重）就绪，避免半途落账
         clean_signal: pd.Series | None = None
-        if trigger_rebalance:
+        if trigger_rebalance and target_weights_override is None:
             if strategy is None:
-                raise ValueError("trigger_rebalance=True 时必须传入 strategy")
+                raise ValueError("trigger_rebalance=True 时必须传入 strategy 或 target_weights_override")
             if signal_row is None or signal_row.dropna().empty:
                 raise MissingSignalError(
                     f"调仓信号日 {ds} 缺失有效信号截面，账本未推进（请先补齐当日信号）"
@@ -530,14 +531,20 @@ class PaperLedger:
         ow = float(overlay_weight)
         generated_pending = False
         if trigger_rebalance:
-            assert clean_signal is not None
-            if hasattr(strategy, "seed_holdings"):
-                strategy.seed_holdings(set(self.positions.keys()))
-            inner = strategy.get_weights_at(ts, clean_signal)
-            self.last_inner_weights = {
-                str(k): float(v) for k, v in inner.items()
-                if pd.notna(v) and abs(float(v)) > 1e-12
-            }
+            if target_weights_override is not None:
+                self.last_inner_weights = {
+                    str(k): float(v) for k, v in target_weights_override.items()
+                    if pd.notna(v) and abs(float(v)) > 1e-12
+                }
+            else:
+                assert clean_signal is not None
+                if hasattr(strategy, "seed_holdings"):
+                    strategy.seed_holdings(set(self.positions.keys()))
+                inner = strategy.get_weights_at(ts, clean_signal)
+                self.last_inner_weights = {
+                    str(k): float(v) for k, v in inner.items()
+                    if pd.notna(v) and abs(float(v)) > 1e-12
+                }
 
         need_order = trigger_rebalance or (trigger_overlay and bool(self.last_inner_weights))
         if need_order:

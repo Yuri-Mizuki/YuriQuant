@@ -47,6 +47,7 @@ function useLazy<T>(url: string, active: boolean, onErr: (e: string) => void) {
 export function App() {
   const [tab, setTab] = useState<Tab>("list");
   const [selectedStrategy, setSelectedStrategy] = useState("yqcore-focus-k8");
+  const [focusFactor, setFocusFactor] = useState<string | null>(null);
   const [dark, setDark] = useState(() => localStorage.getItem("yq-theme") === "dark");
 
   const [overview, setOverview] = useState<OverviewData | null>(null);
@@ -85,6 +86,11 @@ export function App() {
 
   const switchMode = (m: StrategyMode) => {
     setTab(m === "sim" ? "sim" : "backtest");
+  };
+
+  const openFactor = (name: string) => {
+    setFocusFactor(name);
+    setTab("factors");
   };
 
   const account = live?.accounts.find((a) => a.key === selectedStrategy);
@@ -154,14 +160,19 @@ export function App() {
                 strategyKey={selectedStrategy}
                 account={account}
                 overview={overview}
+                dark={dark}
                 onMode={switchMode}
                 onBack={() => setTab("list")}
               />
             )}
             {tab === "picks" && picks && <PicksPage picks={picks} dark={dark} />}
-            {tab === "factors" && <FactorsPage data={factors} dark={dark} />}
+            {tab === "factors" && (
+              <FactorsPage data={factors} dark={dark} initialFactor={focusFactor} onConsumeInitial={() => setFocusFactor(null)} />
+            )}
             {tab === "position" && <TimingPage data={timing} dark={dark} />}
-            {tab === "ops" && overview && <OpsPage overview={overview} monitoring={monitoring} dark={dark} />}
+            {tab === "ops" && overview && (
+              <OpsPage overview={overview} monitoring={monitoring} dark={dark} onOpenFactor={openFactor} />
+            )}
           </>
         )}
       </main>

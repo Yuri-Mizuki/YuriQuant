@@ -61,10 +61,9 @@ def main() -> None:
         scope = args.only
     else:
         available = {p.stem for p in (ds / FUNDIND_BASE_SUBDIR).glob("*.parquet")}
-        current = {p.stem for p in (ds / FUNDIND_SUBDIR).glob("*.parquet")}
-        scope = sorted((FUNDAMENTAL_FAMILY_SETS & available) | current)
-        print(f"覆盖层范围：基本面/股东族 {len(FUNDAMENTAL_FAMILY_SETS & available)} "
-              f"+ 现有覆盖 {len(current)} → 去重 {len(scope)}", flush=True)
+        scope = sorted(FUNDAMENTAL_FAMILY_SETS & available)
+        print(f"覆盖层范围：基本面/股东族 {len(scope)} 个（仅维护 industry_only 覆盖，其余回落 {FUNDIND_BASE_SUBDIR}）",
+              flush=True)
     common.run_neutralization(
         ds, FUNDIND_SUBDIR, workers=args.workers, only=scope,
         force=args.force, set_name="fundind", label="E5 变体",

@@ -650,4 +650,69 @@ def test_ic_source_fp_and_ln_mktcap_removed_from_fundamental(tmp_path, monkeypat
     assert R._ic_cache_path(tmp_path, 1) == tmp_path / "ic_h1_fundind.parquet"
 
 
+def test_online_only_and_reserved_max_corr_dedup(tmp_path, monkeypatch):
+    """online_only 屏蔽无在线路径前缀；reserved_max_corr 阻止 100% 重复保留因子双占席位。"""
+    from scripts.pipelines import rolling_grid_alla as R
+
+    days = pd.bdate_range("2016-07-01", "2018-12-31")
+    codes = [f"c{i}" for i in range(24)]
+    rng = np.random.default_rng(11)
+
+    # suspend_count_60d 与 suspend_ratio_60d 完全线性等价（模拟真实库 corr=1.000），
+    # 仅 IC 因微小扰动差 1e-4（旧 1e-9 浮点判重会放行两者同时入选）
+    base_susp = pd.DataFrame(rng.normal(size=(len(days), len(codes))), index=days, columns=codes)
+    panels_map = {
+        "suspend_count_60d": base_susp,
+        "suspend_ratio_60d": base_susp * 2.0 + 0.01,
+        "st_days": pd.DataFrame(rng.normal(size=(len(days), len(codes))), index=days, columns=codes),
+        "fd_csad21": pd.DataFrame(rng.normal(size=(len(days), len(codes))), index=days, columns=codes),
+        "im_ret_max": pd.DataFrame(rng.normal(size=(len(days), len(codes))), index=days, columns=codes),
+        "llm_01": pd.DataFrame(rng.normal(size=(len(days), len(codes))), index=days, columns=codes),
+        "e4_offline_only": pd.DataFrame(rng.normal(size=(len(days), len(codes))), index=days, columns=codes),
+        "alpha158_VMA60": pd.DataFrame(rng.normal(size=(len(days), len(codes))), index=days, columns=codes),
+    }
+    ics = {
+        "fd_csad21": 0.12,
+        "im_ret_max": 0.11,
+        "llm_01": 0.10,
+        "e4_offline_only": 0.09,
+        "alpha158_VMA60": 0.05,
+        "suspend_count_60d": 0.0401,
+        "suspend_ratio_60d": 0.0400,
+        "st_days": 0.0200,
+    }
+    ic_cache = pd.DataFrame({n: np.full(len(days), v) for n, v in ics.items()}, index=days)
+    panels_dir = tmp_path / "panels"
+    panels_dir.mkdir()
+    for n, df in panels_map.items():
+        df.astype(np.float32).to_parquet(panels_dir / f"{n}.parquet")
+    registry = pd.DataFrame({"name": list(ics), "coverage": [1.0] * len(ics)})
+    store = R.FeatureStore(panels_dir)
+
+    # 开启 online_only + reserved_max_corr=0.85：纯离线因子（llm_/e4_）全剔，
+    # 已接入在线 builder 的 fd_/im_ 与量价放行，suspend 重复对只留其一
+    feats = R.select_features_for_year(
+        2018, 1, ic_cache, registry, store, days,
+        online_only=True, reserved_max_corr=0.85,
+    )
+    assert "llm_01" not in feats
+    assert "e4_offline_only" not in feats
+    assert "fd_csad21" in feats
+    assert "im_ret_max" in feats
+    assert "alpha158_VMA60" in feats
+    assert not ({"suspend_count_60d", "suspend_ratio_60d"} <= set(feats))
+    assert "suspend_count_60d" in feats
+    assert "st_days" in feats
+
+    # 指纹敏感性
+    monkeypatch.setattr(R, "ONLINE_ONLY", False)
+    monkeypatch.setattr(R, "RESERVED_MAX_CORR", 0.0)
+    fp0 = R._selection_fp()
+    monkeypatch.setattr(R, "ONLINE_ONLY", True)
+    assert R._selection_fp() != fp0
+    monkeypatch.setattr(R, "ONLINE_ONLY", False)
+    monkeypatch.setattr(R, "RESERVED_MAX_CORR", 0.85)
+    assert R._selection_fp() != fp0
+
+
 

@@ -5,7 +5,7 @@ import { PageHead, Panel } from "../components/ui";
 import type { LiveData, OverviewData, StrategiesData } from "../types";
 import { fmtNum, fmtPct, fmtSignedPct, kindLabel, signClass } from "../utils/format";
 import { cardMetrics } from "../utils/metrics";
-import { ACCENT, UP, WARN } from "../utils/colors";
+import { ACCENT, DOWN, UP, WARN } from "../utils/colors";
 import type { StrategyMode } from "../components/StrategyHeader";
 
 interface Props {
@@ -20,32 +20,57 @@ export const TIER_COLORS: Record<string, string> = {
   "yqcore-focus-k8": UP,
   "yqcore-focus-k15": ACCENT,
   "yqcore-breadth": WARN,
+  etf_monthly: DOWN,
+  inc_pure: "#8b5cf6",
 };
 
 const SHORT: Record<string, string> = {
   "yqcore-focus-k8": "K8",
   "yqcore-focus-k15": "K15",
   "yqcore-breadth": "Breadth",
-  etf_monthly: "ETF",
+  etf_monthly: "ETF 轮动",
   inc_pure: "增持事件",
 };
 
 export function StrategyListPage({ overview, strategies, live, dark, onOpen }: Props) {
   const navOption = useMemo<EChartsOption>(() => {
-    const series = Object.entries(strategies.nav.series || {}).map(([key, vals]) => ({
-      name: key.replace("yqcore-", ""),
-      type: "line" as const,
-      data: vals,
-      showSymbol: false,
-      lineStyle: { width: 1.8, color: TIER_COLORS[key] },
-      itemStyle: { color: TIER_COLORS[key] },
-    }));
+    const rawSeries: { key: string; dates: string[]; values: (number | null)[] }[] = [];
+    Object.entries(strategies.nav.series || {}).forEach(([key, vals]) => {
+      rawSeries.push({ key, dates: strategies.nav.dates || [], values: vals });
+    });
+    if (strategies.etf.nav?.dates.length) {
+      rawSeries.push({ key: "etf_monthly", dates: strategies.etf.nav.dates, values: strategies.etf.nav.values });
+    }
+    if (strategies.inc_pure.nav?.dates.length) {
+      rawSeries.push({ key: "inc_pure", dates: strategies.inc_pure.nav.dates, values: strategies.inc_pure.nav.values });
+    }
+    const dateSet = new Set<string>();
+    rawSeries.forEach((s) => s.dates.forEach((d) => dateSet.add(d)));
+    const allDates = Array.from(dateSet).sort();
+
+    const series = rawSeries.map(({ key, dates, values }) => {
+      const first = values.find((v): v is number => typeof v === "number" && v > 0);
+      const map = new Map<string, number>();
+      dates.forEach((d, i) => {
+        const v = values[i];
+        if (typeof v === "number" && v > 0 && first) map.set(d, Number(((v / first - 1) * 100).toFixed(2)));
+      });
+      return {
+        name: SHORT[key] || key.replace("yqcore-", ""),
+        type: "line" as const,
+        connectNulls: true,
+        data: allDates.map((d) => (map.has(d) ? map.get(d)! : null)),
+        showSymbol: false,
+        lineStyle: { width: 1.8, color: TIER_COLORS[key] },
+        itemStyle: { color: TIER_COLORS[key] },
+      };
+    });
     return {
-      tooltip: { trigger: "axis" },
+      tooltip: { trigger: "axis", valueFormatter: (v) => (v == null ? "—" : `${v}%`) },
       legend: { top: 0, right: 0, itemWidth: 12, itemHeight: 2 },
-      grid: { left: 44, right: 16, top: 30, bottom: 56 },
-      xAxis: { type: "category", data: strategies.nav.dates || [], boundaryGap: false },
-      yAxis: { type: "value", scale: true, name: "净值" },
+      grid: { left: 52, right: 16, top: 30, bottom: 56 },
+      xAxis: { type: "category", data: allDates, boundaryGap: false },
+      yAxis: { type: "value", scale: true, axisLabel: { formatter: "{value}%" } },
       dataZoom: [
         { type: "inside", start: 0, end: 100 },
         { type: "slider", height: 18, bottom: 8 },
@@ -54,11 +79,50 @@ export function StrategyListPage({ overview, strategies, live, dark, onOpen }: P
     };
   }, [strategies]);
 
+  const yearlyRows = useMemo(() => {
+    const rows: {
+      key: string;
+      label: string;
+      yearly?: Record<string, number>;
+      ann?: number | null;
+      sharpe?: number | null;
+      max_dd?: number | null;
+    }[] = Object.entries(strategies.tiers).map(([key, t]) => ({
+      key,
+      label: SHORT[key] || key.replace("yqcore-", ""),
+      yearly: t.yearly,
+      ann: t.ann,
+      sharpe: t.sharpe,
+      max_dd: t.max_dd,
+    }));
+    if (strategies.etf.yearly && Object.keys(strategies.etf.yearly).length > 0) {
+      rows.push({
+        key: "etf_monthly",
+        label: SHORT.etf_monthly,
+        yearly: strategies.etf.yearly,
+        ann: strategies.etf.metrics.ann,
+        sharpe: strategies.etf.metrics.sharpe,
+        max_dd: strategies.etf.metrics.max_dd,
+      });
+    }
+    if (strategies.inc_pure.yearly && Object.keys(strategies.inc_pure.yearly).length > 0) {
+      rows.push({
+        key: "inc_pure",
+        label: SHORT.inc_pure,
+        yearly: strategies.inc_pure.yearly,
+        ann: strategies.inc_pure.metrics.ann_ret ?? strategies.inc_pure.metrics.ann_excess_net,
+        sharpe: strategies.inc_pure.metrics.sharpe,
+        max_dd: strategies.inc_pure.metrics.max_dd,
+      });
+    }
+    return rows;
+  }, [strategies]);
+
   const years = useMemo(() => {
     const ys = new Set<string>();
-    Object.values(strategies.tiers).forEach((t) => Object.keys(t.yearly || {}).forEach((y) => ys.add(y)));
+    yearlyRows.forEach((r) => Object.keys(r.yearly || {}).forEach((y) => ys.add(y)));
     return Array.from(ys).sort();
-  }, [strategies]);
+  }, [yearlyRows]);
 
   const hasAccount = (key: string) => live.accounts.some((a) => a.key === key);
 
@@ -109,9 +173,9 @@ export function StrategyListPage({ overview, strategies, live, dark, onOpen }: P
         ))}
       </div>
 
-      <h2 className="section">全部策略净值</h2>
+      <h2 className="section">全部策略累计收益</h2>
       {strategies.nav.dates.length > 0 && (
-        <Panel>
+        <Panel extra="各自首日起归一为 0%">
           <EChart option={navOption} height={340} dark={dark} />
         </Panel>
       )}
@@ -132,18 +196,18 @@ export function StrategyListPage({ overview, strategies, live, dark, onOpen }: P
                 </tr>
               </thead>
               <tbody>
-                {Object.entries(strategies.tiers).map(([key, t]) => (
-                  <tr key={key} className="clickable" onClick={() => onOpen(key)}>
-                    <td style={{ fontWeight: 600 }}>{SHORT[key] || key.replace("yqcore-", "")}</td>
+                {yearlyRows.map((r) => (
+                  <tr key={r.key} className="clickable" onClick={() => onOpen(r.key)}>
+                    <td style={{ fontWeight: 600 }}>{r.label}</td>
                     {years.map((y) => {
-                      const val = t.yearly?.[y];
+                      const val = r.yearly?.[y];
                       return (
                         <td key={y} className={`right num ${signClass(val)}`}>{fmtSignedPct(val, 1)}</td>
                       );
                     })}
-                    <td className={`right num ${signClass(t.ann)}`} style={{ fontWeight: 600 }}>{fmtPct(t.ann, 1)}</td>
-                    <td className="right num">{fmtNum(t.sharpe, 2)}</td>
-                    <td className="right num">{fmtPct(t.max_dd == null ? null : Math.abs(t.max_dd), 1)}</td>
+                    <td className={`right num ${signClass(r.ann)}`} style={{ fontWeight: 600 }}>{fmtPct(r.ann, 1)}</td>
+                    <td className="right num">{fmtNum(r.sharpe, 2)}</td>
+                    <td className="right num">{fmtPct(r.max_dd == null ? null : Math.abs(r.max_dd), 1)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -640,3 +640,59 @@ for _k in range(1, 13):
     FEATURE_DOCS[f"mom_seg{_k:02d}_ret"] = f"第{_k}/12个20分钟窗累计bar收益"
     FEATURE_DOCS[f"vol_seg{_k:02d}_rvshare"] = f"第{_k}/12个20分钟窗RV占全天RV份额"
     FEATURE_DOCS[f"pv_seg{_k:02d}_volshare"] = f"第{_k}/12个20分钟窗成交量占全天份额"
+
+
+def compute_im_stat_panels(
+    names: Sequence[str],
+    cal_idx: pd.DatetimeIndex,
+    cols: pd.Index,
+    *,
+    status: pd.DataFrame | None = None,
+    period: int = 5,
+    pool: str = "all_a",
+    tail_days: int | None = None,
+) -> dict[str, pd.DataFrame]:
+    """从 ``MinutePanelStore`` 统一提取 ``im_*`` 单日统计特征（离线/在线单一真源）。
+
+    所有 94 个统计特征均为纯当日特征（0 预热日）；``tail_days`` 非空时仅载入末尾
+    ``tail_days`` 日分钟块，日频推理耗时 < 1 秒。除权除息日按 ``status`` 置 NaN。
+    """
+    if not names or len(cal_idx) == 0:
+        return {}
+    store = MinutePanelStore.open(period, pool)
+    sub_idx = cal_idx[-int(tail_days):] if tail_days is not None else cal_idx
+    begin_d = int(pd.Timestamp(sub_idx[0]).strftime("%Y%m%d"))
+    end_d = int(pd.Timestamp(sub_idx[-1]).strftime("%Y%m%d"))
+    raw = extract_all(store, begin_date=begin_d, end_date=end_d, block_days=32)
+
+    want_bare = {n[3:] if n.startswith("im_") else n for n in names}
+    picked = {k: v for k, v in raw.items() if k in want_bare}
+    if not picked:
+        return {}
+
+    # 除权除息日掩码（分钟线不复权，除权日 bar 收益被跳变污染）
+    if status is not None and not status.empty:
+        st = status.reset_index() if isinstance(status.index, pd.MultiIndex) else status
+        if "is_ex_dividend" in st.columns and "is_ex_rights" in st.columns:
+            sample = next(iter(picked.values()))
+            d_all = pd.to_datetime(st["date"]).dt.normalize()
+            in_win = (d_all >= sample.index.min()) & (d_all <= sample.index.max())
+            flags = st[in_win & (st["is_ex_dividend"].fillna(False) | st["is_ex_rights"].fillna(False))]
+            if not flags.empty:
+                mask = pd.DataFrame(False, index=sample.index, columns=sample.columns)
+                d_col = pd.to_datetime(flags["date"]).dt.normalize()
+                c_col = flags["code"].astype(str)
+                idx_set = set(mask.index)
+                col_set = set(mask.columns)
+                for d_val, c_val in zip(d_col, c_col):
+                    if d_val in idx_set and c_val in col_set:
+                        mask.loc[d_val, c_val] = True
+                if mask.any().any():
+                    picked = {k: p.where(~mask) for k, p in picked.items()}
+
+    out: dict[str, pd.DataFrame] = {}
+    for k, p in picked.items():
+        p.index = pd.DatetimeIndex(p.index).normalize()
+        p.columns = p.columns.astype(str)
+        out[f"im_{k}"] = p.reindex(index=cal_idx, columns=cols).astype(np.float32)
+    return out

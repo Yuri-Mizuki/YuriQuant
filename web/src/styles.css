@@ -52,6 +52,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 .num { font-variant-numeric: tabular-nums; }
 .up { color: var(--up); }
 .down { color: var(--down); }
+.warn { color: var(--warn); }
 .muted { color: var(--text-muted); }
 
 /* Shell */
@@ -157,7 +158,54 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 @media (max-width: 1180px) { .metric-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 720px) { .metric-strip, .metric-strip.auto { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .metric-strip.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-@media (max-width: 1180px) { .metric-strip.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.metric-strip.cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 1180px) {
+  .metric-strip.cols-4, .metric-strip.cols-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.metric-strip.compact { margin-bottom: 0; gap: 10px; }
+.metric-strip.compact .metric-cell { background: var(--surface-alt); border-color: transparent; padding: 12px 14px; }
+.metric-strip.compact .metric-value { font-size: 19px; }
+
+/* 聚宽风格紧凑扁平指标栏：单张白底卡片内排布 2 行核心指标，信息密度高 */
+.metric-strip.flat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 16px 20px;
+  gap: 16px 20px;
+  margin-bottom: 16px;
+}
+.metric-strip.flat .metric-cell {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+.metric-strip.flat .metric-label { font-size: 11.5px; margin-bottom: 4px; }
+.metric-strip.flat .metric-value { font-size: 18px; font-weight: 650; }
+.metric-strip.flat .metric-sub { font-size: 11px; margin-top: 2px; }
+
+/* 图表一体化工具栏 */
+.chart-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+  padding-bottom: 12px; margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.chart-toolbar-left, .chart-toolbar-right {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+}
+
+/* 因子看板结构化筛选区 */
+.filter-form { display: flex; flex-direction: column; gap: 12px; }
+.filter-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 12px; align-items: start; }
+.filter-label { font-size: 12.5px; color: var(--text-muted); padding-top: 5px; font-weight: 500; }
+.filter-body { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 720px) {
+  .filter-row { grid-template-columns: 1fr; gap: 6px; }
+  .filter-label { padding-top: 0; }
+}
 
 /* Strategy cards */
 .strat-card {
@@ -290,8 +338,8 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 }
 .badge.alpha, .badge.planned { background: var(--accent-soft); color: var(--accent); }
 .badge.etf, .badge.warning { background: var(--warn-soft); color: var(--warn); }
-.badge.event, .badge.critical { background: var(--up-soft); color: var(--up); }
-.badge.active, .badge.normal { background: var(--down-soft); color: var(--down); }
+.badge.event, .badge.critical, .badge.buy { background: var(--up-soft); color: var(--up); }
+.badge.active, .badge.normal, .badge.sell { background: var(--down-soft); color: var(--down); }
 .badge.retired { background: var(--surface-alt); color: var(--text-faint); }
 
 .alert-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
@@ -317,6 +365,7 @@ table.dt td { padding: 9px 10px; border-bottom: 1px solid var(--border); white-s
 table.dt tbody tr:last-child td { border-bottom: 0; }
 table.dt tbody tr.clickable { cursor: pointer; }
 table.dt tbody tr:hover { background: var(--surface-alt); }
+table.dt tbody tr.selected { background: var(--accent-soft); }
 table.dt tr.hl td { font-weight: 600; }
 table.dt.compact td, table.dt.compact th { padding: 7px 8px; }
 

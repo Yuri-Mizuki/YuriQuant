@@ -349,11 +349,12 @@ def _steps(workers: int) -> list[tuple[str, list[str]]]:
         ("panels_moneyflow", [py, "-m", b + "build_alla_moneyflow_factors"]),
         ("panels_disc_holder_dyn", [py, "-m", b + "build_alla_disc_holder_dyn"]),
         ("panels_status", [py, "-m", b + "build_alla_status_factors"]),
+        ("panels_fd_daily", [py, "-m", b + "build_alla_fd_daily_factors", "--incremental"]),
         ("panels_altfactors", [py, "-m", b + "build_alla_altfactors",
                               "--families", "insider,macro,news"]),
         ("panels_analyst", [py, "-m", b + "build_alla_analyst_factors"]),
         ("panels_lhb_seat", [py, "-m", b + "build_alla_lhb_seat_factors"]),
-        ("panels_intraday", [py, "-m", b + "build_alla_intraday_factors"]),
+        ("panels_minute", [py, "-m", b + "build_alla_minute_factors", "--incremental"]),
         ("panels_inst_hold", [py, "-m", b + "build_alla_inst_hold_factors"]),
         # ④⑤ 中性化（读 ②③ 的产物）
         # ⚠️ 必须 --force：两个 builder 的跳过判据是「输出文件已存在」，**不看数据是否
@@ -376,6 +377,9 @@ def _steps(workers: int) -> list[tuple[str, list[str]]]:
         # ⑧ 数据湖契约收尾门禁（财报 st=1 / ic_h* 列数 / fundind 覆盖层 / 末日对齐）
         ("data_contract", [py, "-m", "scripts.pipelines.data_contract",
                            "--mode", "full"]),
+        # ⑧·补 因子看板缓存同步（与最新因子库对齐，避免前端看板滞后）
+        ("factor_board", [py, "-m", "scripts.factors.factor_board_data",
+                          "--workers", str(max(4, workers))]),
         # ⑨ 冗余索引重建 —— 必须是最后一步（见 test_rebuild_guard.py::test_dup_index_is_last_step）
         ("dup_index", [py, "-m", "scripts.factors.dup_audit",
                        "--dataset", "all_a_2018_2026"]),

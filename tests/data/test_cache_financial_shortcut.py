@@ -59,3 +59,29 @@ def test_missing_codes_beyond_tolerance_refetch(tmp_path):
     # 请求 10 只、本地只有 1 只 → 缺 9 只远超 5% 容差，必须回源
     cache.get_income([f"00000{i}.SZ" for i in range(1, 11)], max_age_days=7)
     assert ds.calls == 2
+
+
+def test_corrupt_sdk_h5_auto_removed_and_abort_recorded(tmp_path, monkeypatch):
+    """检测到 HDF5 损坏自动删坏文件；连续熔断后写入 aborted_tables 而非静默吞掉。"""
+    import time
+    from config import Config
+
+    sdk_root = tmp_path / "sdk_cache"
+    h5_file = sdk_root / "infodata" / "share_holder" / "share_holder.h5"
+    h5_file.parent.mkdir(parents=True)
+    h5_file.write_bytes(b"corrupt-h5")
+
+    monkeypatch.setattr(Config, "paths", classmethod(lambda cls: {"sdk_local_path": str(sdk_root)}))
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+    class _AlwaysCorruptDS:
+        def get_share_holder(self, codes):
+            raise RuntimeError("HDF5 error: bad object header version number")
+
+    cache = DataCache(_AlwaysCorruptDS(), cache_root=tmp_path / "pq")
+    # 200 只代码 = 2 批（触发 _FINANCIAL_CIRCUIT_BREAK=2）
+    codes = [f"{i:06d}.SZ" for i in range(200)]
+    res = cache.get_share_holder(codes, max_age_days=0)
+    assert res.empty
+    assert not h5_file.exists(), "坏掉的 SDK .h5 缓存必须被自动删除以便重试自愈"
+    assert "share_holder.parquet" in cache.aborted_tables

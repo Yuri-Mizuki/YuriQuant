@@ -19,60 +19,30 @@ import pandas as pd
 
 log = logging.getLogger("builders.registry")
 
-ALPHA_PREFIXES: tuple[str, ...] = ("alpha101_", "alpha158_", "alpha191_", "alpha360_")
+from research.factor_pool import (
+    ALPHA_PREFIXES,
+    CONSTRUCTED_KEYS,
+    DISC_HOLDER_DYN_KEYS,
+    EVENT_KEYS,
+    FD_DAILY_KEYS,
+    FD_MINUTE_KEYS,
+    FUNDAMENTAL_KEYS,
+    HOLDER_NUM_KEYS,
+    HOLDER_TOP_KEYS,
+    IM_MICRO_KEYS,
+    IM_STAT_KEYS,
+    MARGIN_KEYS,
+    MONEYFLOW_KEYS,
+    P5_KEYS,
+    PLEDGE_KEYS,
+    STATUS_KEYS,
+    STYLE_KEYS,
+    SUE_PLEDGE_KEYS,
+)
 
-HOLDER_NUM_KEYS: frozenset[str] = frozenset({"holder_num_chg", "holder_num_yoy"})
-HOLDER_TOP_KEYS: frozenset[str] = frozenset({
-    "top1_holding", "top5_holding", "top10_holding", "top10_hhi", "inst_holding",
-})
-PLEDGE_KEYS: frozenset[str] = frozenset({
-    "goodwill_ratio", "pledge_ratio", "pledge_holder_ratio",
-    "frozen_ratio", "profit_notice_chg", "profit_express_np_yoy",
-    "profit_express_rev_yoy",
-})
-CONSTRUCTED_KEYS: frozenset[str] = frozenset({
-    "np_ded_ratio", "main_profit_ratio", "ebit_margin",
-    "altman_zscore", "debt_to_ebitda", "interest_coverage",
-    "np_rev_gap", "rev_recv_gap", "cfo_to_np",
-    "margin_delta_ttm", "np_accel_sq", "roe_vol_pit",
-    "risky_asset_ratio", "div_growth_yoy", "div_consecutive_years",
-})
-P5_KEYS: frozenset[str] = frozenset({
-    "sue_q", "asset_growth_yoy", "capex_intensity", "spsr",
-    "bonus_freq_3y", "ccc", "report_delay", "piotroski_f", "inv_rev_gap",
-})
-STYLE_KEYS: frozenset[str] = frozenset({
-    "rd_exp_ratio_ttm", "current_ratio", "cfo_to_rev_ttm",
-    "rd_to_assets_ttm", "selling_exp_ratio_ttm", "admin_exp_ratio_ttm",
-    "debt_to_assets", "noncur_liab_ratio", "quick_ratio", "cash_ratio",
-    "ebitda_margin_ttm", "op_income_margin_ttm", "goodwill_to_equity",
-    "tangible_asset_ratio", "intangible_ratio",
-    "cfo_to_assets_ttm", "cfo_to_debt_ttm",
-})
-EVENT_KEYS: frozenset[str] = frozenset({
-    "notice_sue", "notice_profit_ttm", "notice_forecast_hit",
-    "express_profit_yoy", "express_rev_yoy", "express_reporting",
-    "unlock_ratio_20d",
-})
-SUE_PLEDGE_KEYS: frozenset[str] = frozenset({
-    "sue_notice_cs", "sue_notice_20d", "sue_express_cs", "sue_express_20d",
-    "pledge_chg_20d", "pledge_frn_density", "pledge_holder_density",
-})
-MARGIN_KEYS: frozenset[str] = frozenset({
-    "margin_bal_chg_5d", "margin_bal_chg_20d",
-    "financing_chg_1d", "securities_chg_1d",
-})
-MONEYFLOW_KEYS: frozenset[str] = frozenset({
-    "lhb_net_buy", "lhb_count_20d", "lhb_net_20d",
-    "block_amt_20d", "block_vol_20d",
-})
-DISC_HOLDER_DYN_KEYS: frozenset[str] = frozenset({
-    "block_disc_1d", "block_disc_20d", "block_prem_20d",
-    "top10_hold_chg", "holder_stability",
-})
-STATUS_KEYS: frozenset[str] = frozenset({
-    "suspend_ratio_60d", "suspend_count_60d", "is_st", "st_days", "limit_pos",
-})
+#: 财务三表须与离线 data.fundamental.load_panels(consolidated_only=True) 同口径过滤合并累计主序列，
+#: 防止在线推理混入母公司(st=6)、单季(st=2/7)或次年重述(st=4)行导致 Train/Serve 漂移。
+_CONSOLIDATED_FINANCIAL_KEYS: frozenset[str] = frozenset({"income", "balance", "cashflow"})
 
 LONG_TABLE_FILES: dict[str, str] = {
     "income": "income.parquet",
@@ -92,15 +62,19 @@ LONG_TABLE_FILES: dict[str, str] = {
 }
 
 
-def load_long_tables(need: list[str]) -> dict[str, pd.DataFrame]:
-    """按需加载财务/股东/质押/另类长表（多个构建路径共用一次 IO）。"""
+def load_long_tables(need: list[str], *, consolidated_only: bool = True) -> dict[str, pd.DataFrame]:
+    """按需加载财务/股东/质押/另类长表（多个构建路径共用一次 IO，财报默认与离线同口径过滤合并累计）。"""
     from config import Config
+    from data.fundamental import select_consolidated_cumulative
 
     cache_root = Path(str(Config.cache()["root"]))
     out: dict[str, pd.DataFrame] = {}
     for key in need:
         p = cache_root / LONG_TABLE_FILES[key]
-        out[key] = pd.read_parquet(p) if p.exists() else pd.DataFrame()
+        df = pd.read_parquet(p) if p.exists() else pd.DataFrame()
+        if consolidated_only and key in _CONSOLIDATED_FINANCIAL_KEYS and not df.empty:
+            df = select_consolidated_cumulative(df)
+        out[key] = df
     return out
 
 
@@ -255,6 +229,43 @@ def _compute_status(names: list[str], tail: dict, tables: dict) -> dict[str, pd.
     )
 
 
+def _compute_fd_daily(names: list[str], tail: dict, tables: dict) -> dict[str, pd.DataFrame]:
+    from factor.factor_dict_factors import compute_daily_fd_panels
+
+    return compute_daily_fd_panels(
+        names, tail["px"], tail["close_raw"], tables.get("balance"),
+        tail.get("industry"), tail_days=tail.get("tail_new_days"),
+    )
+
+
+def _compute_fd_minute(names: list[str], tail: dict, tables: dict) -> dict[str, pd.DataFrame]:
+    from factor.factor_dict_factors import compute_minute_fd_panels
+
+    return compute_minute_fd_panels(
+        names, tail["px"], tail["close_raw"], tables.get("balance"),
+        tail.get("industry"), tail_days=tail.get("tail_new_days"),
+    )
+
+
+def _compute_im_stat(names: list[str], tail: dict, tables: dict) -> dict[str, pd.DataFrame]:
+    from factor.intraday_features import compute_im_stat_panels
+
+    return compute_im_stat_panels(
+        names, tail["close_adj"].index, tail["close_adj"].columns,
+        status=tables.get("stock_status"), tail_days=tail.get("tail_new_days"),
+    )
+
+
+def _compute_im_micro(names: list[str], tail: dict, tables: dict) -> dict[str, pd.DataFrame]:
+    from scripts.builders.build_alla_intraday_factors import build_panels_from_store
+
+    return build_panels_from_store(
+        tail["close_adj"].index, tail["close_adj"].columns,
+        tail["px"]["open"], tail["close_adj"],
+        tail_days=tail.get("tail_new_days"),
+    )
+
+
 @dataclass(frozen=True)
 class FamilySpec:
     """单个全A因子族的声明式规格。"""
@@ -279,6 +290,10 @@ EXPLICIT_FAMILIES: tuple[FamilySpec, ...] = (
     FamilySpec("moneyflow", "资金流", MONEYFLOW_KEYS, ("long_hu_bang", "block_trading"), _compute_moneyflow),
     FamilySpec("disc_dyn", "折价动态", DISC_HOLDER_DYN_KEYS, ("block_trading", "share_holder"), _compute_disc_dyn),
     FamilySpec("status", "状态", STATUS_KEYS, ("stock_status",), _compute_status),
+    FamilySpec("fd_daily", "日线FD", FD_DAILY_KEYS, ("balance",), _compute_fd_daily),
+    FamilySpec("fd_minute", "分钟FD", FD_MINUTE_KEYS, ("balance",), _compute_fd_minute),
+    FamilySpec("im_stat", "分钟统计", IM_STAT_KEYS, ("stock_status",), _compute_im_stat),
+    FamilySpec("im_micro", "分钟微结构", IM_MICRO_KEYS, (), _compute_im_micro),
 )
 
 ALPHA_FAMILY = FamilySpec("alpha", "量价", frozenset(), (), _compute_alpha)
@@ -290,19 +305,18 @@ FUNDAMENTAL_FAMILY = FamilySpec(
 
 #: 纯离线因子族登记表（仅由 ``rebuild_panel_library`` 月度/批处理重建，无在线日频尾部计算路径）。
 #: 键 = 族标识，值 = (构建脚本模块, 仅离线原因)。用于在 ``predict_daily`` 与审计中显式
-#: 划清「在线 13 族 vs 离线 6 族」边界，防止静默脱节。
+#: 划清「在线 17 族 vs 离线 5 族」边界，防止静默脱节。
 OFFLINE_ONLY_FAMILIES: dict[str, tuple[str, str]] = {
     "altfactors": ("scripts.builders.build_alla_altfactors", "外部另类数据（巨潮/财联社/宏观）离线批处理"),
     "holder_dyn": ("scripts.builders.build_alla_holder_dyn_factors", "股东/内部人动态持股离线长表聚合"),
     "analyst": ("scripts.builders.build_alla_analyst_factors", "卖方研报与评级离线汇总"),
     "lhb_seat": ("scripts.builders.build_alla_lhb_seat_factors", "龙虎榜席位拆解离线批处理"),
-    "intraday": ("scripts.builders.build_alla_intraday_factors", "全A 5分钟高频微结构离线流式聚合"),
     "inst_hold": ("scripts.builders.build_alla_inst_hold_factors", "东财六类机构季度持仓与回购离线批处理"),
 }
 
 
 def dispatch_feature_names(names: list[str]) -> dict[str, list[str]]:
-    """把特征清单按声明式注册表分派到 13 个构建族。"""
+    """把特征清单按声明式注册表分派到 17 个构建族（未知/纯离线名显式报错，不再兜底塞进基本面）。"""
     groups: dict[str, list[str]] = {
         "alpha": [n for n in names if n.startswith(ALPHA_PREFIXES)],
     }
@@ -311,7 +325,13 @@ def dispatch_feature_names(names: list[str]) -> dict[str, list[str]]:
         matched = [n for n in names if n in spec.keys]
         groups[spec.key] = matched
         claimed.update(matched)
-    groups["fundamental"] = [n for n in names if n not in claimed]
+    groups["fundamental"] = [n for n in names if n not in claimed and n in FUNDAMENTAL_KEYS]
+    claimed.update(groups["fundamental"])
+    unknown = [n for n in names if n not in claimed]
+    if unknown:
+        raise KeyError(
+            f"以下 {len(unknown)} 个因子无在线计算路径（属纯离线族或未登记）：{unknown[:10]}"
+        )
     return groups
 
 

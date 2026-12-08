@@ -3,7 +3,7 @@
 ========================
 
 统一入口：
-    from data.textmining import fetch_docs
+    from sideline.textmining import fetch_docs
     docs = fetch_docs(["600519.SH"], begin_date=20190101, end_date=20261231)
 
 主源：同花顺研报（标题+摘要全文+评级+机构+研究员，2011 年至今全历史，免费）
@@ -11,7 +11,7 @@
 
 详见 reports/文本选股研报解读与数据源调研.md §八（数据源可行性实测）。
 """
-from data.textmining.fetch import (
+from sideline.textmining.fetch import (
     TextMiningCache,
     fetch_docs,
     to_code_std,

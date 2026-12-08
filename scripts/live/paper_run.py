@@ -56,24 +56,67 @@ from config import Config  # noqa: E402
 from data.tradability import build_st_mask, build_tradable_masks  # noqa: E402
 from evaluation import caliber as cal  # noqa: E402
 from research.alla_common import BASE_DIR, load_same_day_masks  # noqa: E402
-from strategy.registry import get_tier  # noqa: E402
+from strategy.registry import YQCORE_NATIVE_CAPITAL, get_tier  # noqa: E402
 
 DEFAULT_OUT = ROOT / "reports" / "yqcore" / "live" / "paper"
+ALL_YQCORE_TIERS: tuple[str, ...] = (
+    "yqcore-focus-k8",
+    "yqcore-focus-k15",
+    "yqcore-breadth",
+)
+#: 模拟盘默认本金（广度档 600+ 票需 1,000 万避免整手现金空置；不改 registry 里的回测 native 口径）
+PAPER_DEFAULT_CAPITAL: dict[str, float] = {
+    **YQCORE_NATIVE_CAPITAL,
+    "yqcore-breadth": 1.0e7,
+}
 PROFILE = "production"
 LOT = 100
 
 
+def tier_out_dir(base_out: Path, tier: str) -> Path:
+    """按档位隔离纸面账本目录（k8 沿用根目录保持历史兼容，其余档位落独立子目录）。"""
+    if tier == "yqcore-focus-k8":
+        return base_out
+    return base_out / tier
+
+
 def _name_map(asof: pd.Timestamp) -> tuple[dict[str, str], dict[str, str]]:
-    """最新一份出榜 CSV → (代码→名称, 代码→申万一级)。拿不到就返回空映射。"""
-    best = None
-    for d in sorted((ROOT / "reports").glob("alla_daily_*/ranking_*.csv")):
-        if d.stem.split("_")[-1] <= asof.strftime("%Y%m%d"):
-            best = d
-    if best is None:
-        return {}, {}
-    df = pd.read_csv(best, dtype={"code": str})
-    names = dict(zip(df["code"].astype(str), df.get("name", pd.Series(dtype=str))))
-    ind = dict(zip(df["code"].astype(str), df.get("industry_l1", pd.Series(dtype=str))))
+    """全市场 (代码→名称, 代码→申万一级)：缓存 code_info 打底，再叠最新全A榜单（defv 优先于过滤版 solo）。"""
+    names: dict[str, str] = {}
+    ind: dict[str, str] = {}
+
+    ci = Path(str(Config.cache()["root"])) / "code_info.parquet"
+    if ci.exists():
+        try:
+            cdf = pd.read_parquet(ci, columns=["symbol"])
+            for code, sym in zip(cdf.index.astype(str), cdf["symbol"]):
+                if pd.notna(sym) and str(sym).strip():
+                    names[code] = str(sym).strip()
+        except Exception:  # noqa: BLE001
+            pass
+
+    cutoff = asof.strftime("%Y%m%d")
+    cands = [
+        p for p in (ROOT / "reports").glob("alla_daily_*/ranking_*.csv")
+        if p.stem.split("_")[-1] <= cutoff
+    ]
+    # 按 (日期, 是否全A defv) 升序叠加：最新日期的 defv（5195 股全A）最后写入，
+    # 避免按目录字母序被过滤后的 solo（~3680 股）覆盖导致部分持仓名称/行业空白。
+    cands.sort(key=lambda p: (p.stem.split("_")[-1], 1 if "defv" in p.parent.name else 0))
+    for fp in cands[-4:]:
+        try:
+            df = pd.read_csv(fp, dtype={"code": str})
+        except Exception:  # noqa: BLE001
+            continue
+        for code, nm, il1 in zip(
+            df["code"].astype(str),
+            df.get("name", pd.Series(dtype=str)),
+            df.get("industry_l1", pd.Series(dtype=str)),
+        ):
+            if pd.notna(nm) and str(nm).strip():
+                names[code] = str(nm).strip()
+            if pd.notna(il1) and str(il1).strip():
+                ind[code] = str(il1).strip()
     return names, ind
 
 
@@ -202,41 +245,32 @@ def _summary_metrics(eq_df: pd.DataFrame) -> dict[str, float | None]:
     return {"ret": ret, "ann": ann, "vol": vol, "sharpe": sharpe, "max_dd": max_dd}
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--tier", default="yqcore-focus-k8")
-    ap.add_argument("--capital", type=float, default=100000.0)
-    ap.add_argument("--overlay", default="topping-guard", help="传空串关闭")
-    ap.add_argument("--asof", default=None,
-                    help="YYYYMMDD，缺省 = 行情缓存最新交易日")
-    ap.add_argument("--from", dest="start", default=None,
-                    help="冷启动开仓日 YYYYMMDD（已有账本时忽略，除非加 --reset）")
-    ap.add_argument("--reset", action="store_true",
-                    help="显式清空并从开仓日重建账本（谨慎使用）")
-    ap.add_argument("--out-dir", default=str(DEFAULT_OUT))
-    a = ap.parse_args(argv)
-
-    out = Path(a.out_dir)
+def _run_one_tier(
+    tier: str,
+    *,
+    capital: float,
+    overlay: str,
+    start: str | None,
+    reset: bool,
+    base_out: Path,
+    raw: dict[str, pd.DataFrame],
+    all_tdays: pd.DatetimeIndex,
+    tdays: pd.DatetimeIndex,
+    asof: pd.Timestamp,
+    cost,
+    buy_m: pd.DataFrame,
+    sell_m: pd.DataFrame,
+    st_m: pd.DataFrame,
+    div_map: dict[str, list[tuple[str, float, float]]],
+    ov_fn,
+    period_ends: set,
+) -> int:
+    out = tier_out_dir(base_out, tier)
     out.mkdir(parents=True, exist_ok=True)
-    ledger_path = out / f"ledger_{a.tier}.json"
+    ledger_path = out / f"ledger_{tier}.json"
 
-    # 1) 真实市场行情与交易日历（唯一时间主轴）
-    raw = _raw_px(("open", "close"))
-    all_tdays = raw["close"].index
-    if len(all_tdays) == 0:
-        raise SystemExit("daily_all_a.parquet 为空，无法推进模拟账户")
-    if a.asof:
-        asof_cap = pd.Timestamp(a.asof)
-        tdays = all_tdays[all_tdays <= asof_cap]
-    else:
-        tdays = all_tdays
-    if len(tdays) == 0:
-        raise SystemExit(f"行情缓存无 <= {a.asof} 的交易日")
-    asof = pd.Timestamp(tdays[-1])
-
-    # 2) 加载策略规格、成本与输入面板
-    spec = get_tier(a.tier)
-    cost = cal.cost_profile(PROFILE)
+    # 加载策略规格与信号面板
+    spec = get_tier(tier)
     sig_panel = _load_signal_panel(spec.runnable_signal)
     overrides = {}
     if spec.panel is not None:
@@ -245,12 +279,9 @@ def main(argv: list[str] | None = None) -> int:
         ind.columns = ind.columns.astype(str)
         overrides[spec.panel] = ind
     strat = spec.build(**overrides)
-    buy_m, sell_m, st_m = _load_masks(raw["close"])
-    div_map = _load_dividends_by_date()
-    ov_fn, period_ends, _is_weekly = _overlay_helper(a.overlay, tdays)
 
-    # 3) 加载已有不可变账本，或冷启动新建账本
-    if ledger_path.exists() and not a.reset:
+    # 加载已有不可变账本，或冷启动新建账本
+    if ledger_path.exists() and not reset:
         ledger = PaperLedger.load(ledger_path)
         start_anchor = pd.Timestamp(ledger.account_start) if ledger.account_start else tdays[0]
         if ledger.last_date is not None:
@@ -258,11 +289,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             days_to_run = tdays[tdays >= start_anchor]
     else:
-        ledger = PaperLedger(tier=a.tier, initial_capital=float(a.capital), lot_size=LOT)
-        if a.start:
-            start_anchor = pd.Timestamp(a.start)
+        ledger = PaperLedger(tier=tier, initial_capital=float(capital), lot_size=LOT)
+        if start:
+            start_anchor = pd.Timestamp(start)
         else:
-            legacy_start = _legacy_account_start(out, a.tier)
+            legacy_start = _legacy_account_start(out, tier)
             start_anchor = (
                 legacy_start if legacy_start is not None
                 else period_anchor(tdays, asof, freq=spec.rebalance_freq)
@@ -272,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
     # 调仓信号日严格锚定真实交易日历（与信号面板是否缺日无关）
     rb_signal_days = set(rebalance_days(tdays, freq=spec.rebalance_freq))
 
-    # 4) 按真实交易日历逐日增量推进（永不回改历史）
+    # 按真实交易日历逐日增量推进（永不回改历史）
     for d in days_to_run:
         ts = pd.Timestamp(d)
         ds = ts.strftime("%Y-%m-%d")
@@ -314,10 +345,10 @@ def main(argv: list[str] | None = None) -> int:
             # 原子保存已推进的完整日期，随后非零退出提醒补信号（绝不静默顺延！）
             if ledger.last_date is not None:
                 ledger.save(ledger_path)
-            print(f"❌ {exc}", file=sys.stderr)
+            print(f"❌ [{tier}] {exc}", file=sys.stderr)
             return 2
 
-    # 5) 持久化账本 + 导出兼容前端的快照产物
+    # 持久化账本 + 导出兼容前端的快照产物
     ledger.save(ledger_path)
     mark_ts = pd.Timestamp(ledger.last_date) if ledger.last_date else asof
     ds_compact = mark_ts.strftime("%Y%m%d")
@@ -333,12 +364,12 @@ def main(argv: list[str] | None = None) -> int:
     holdings_df.to_csv(out / f"orders_{ds_compact}.csv", encoding="utf-8-sig")
 
     eq_df = ledger.equity_frame()
-    eq_df.to_csv(out / f"equity_{a.tier}.csv", index=False, encoding="utf-8-sig")
+    eq_df.to_csv(out / f"equity_{tier}.csv", index=False, encoding="utf-8-sig")
 
     trades_df = ledger.trades_frame()
     if not trades_df.empty and names:
         trades_df.insert(3, "name", trades_df["code"].astype(str).map(lambda c: names.get(c, "")))
-    trades_df.to_csv(out / f"trades_{a.tier}.csv", index=False, encoding="utf-8-sig")
+    trades_df.to_csv(out / f"trades_{tier}.csv", index=False, encoding="utf-8-sig")
 
     # 信号面板新鲜度体检（仅供状态提示；账本推进本身不再受非调仓日缺口影响）
     px_last = pd.Timestamp(all_tdays.max())
@@ -348,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     if missing_sig:
         head = ", ".join(str(pd.Timestamp(d).date()) for d in missing_sig[:6])
         more = f" 等 {len(missing_sig)} 天" if len(missing_sig) > 6 else ""
-        print(f"⚠️ 信号面板落后行情 {len(missing_sig)} 个交易日：{head}{more}"
+        print(f"⚠️ [{tier}] 信号面板落后行情 {len(missing_sig)} 个交易日：{head}{more}"
               f"（非调仓日估值不受影响；调仓日前需补齐信号）", file=sys.stderr)
 
     m = _summary_metrics(eq_df)
@@ -358,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
     ov_now = ov_fn(mark_ts) if ov_fn is not None else None
 
     meta = {
-        "tier": a.tier,
+        "tier": tier,
         "signal_date": (ledger.last_signal_date or "").replace("-", "") or None,
         "exec_date": ledger.last_exec_date,
         "mark_date": mark_ts.strftime("%Y-%m-%d"),
@@ -366,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
         "capital": float(ledger.initial_capital),
         "equity": round(float(cur_eq), 2),
         "cash": round(float(ledger.cash), 2),
-        "overlay": a.overlay or None,
+        "overlay": overlay or None,
         "overlay_weight": ov_now,
         "lot": ledger.lot_size,
         "cost_profile": PROFILE,
@@ -390,13 +421,13 @@ def main(argv: list[str] | None = None) -> int:
         "signal_missing_dates": [str(pd.Timestamp(d).date()) for d in missing_sig],
         "source": "backtest.paper_ledger.PaperLedger（共享回测规则的不可变增量账本）",
     }
-    (out / f"paper_{a.tier}_{ds_compact}.json").write_text(
+    (out / f"paper_{tier}_{ds_compact}.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8",
     )
 
     print(
-        f"账本推进至 {meta['asof']}（本次新增 {len(days_to_run)} 日）| {a.tier} "
-        f"| 初始 {ledger.initial_capital:,.0f} → 当前权益 {cur_eq:,.0f} | overlay {a.overlay or '关'}"
+        f"账本推进至 {meta['asof']}（本次新增 {len(days_to_run)} 日）| {tier} "
+        f"| 初始 {ledger.initial_capital:,.0f} → 当前权益 {cur_eq:,.0f} | overlay {overlay or '关'}"
     )
     print(
         f"持仓 {meta['n_holdings']} 只 | 实投 {invested*100:.1f}% | 现金 {cash_ratio*100:.1f}%"
@@ -415,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
             f"建仓以来（{meta['since']} 起）：收益 {m['ret']*100:+.2f}% | 年化 {ann_s}"
             f" | 波动 {vol_s} | 回撤 {dd_s}"
         )
-    if len(holdings_df):
+    if len(holdings_df) and len(holdings_df) <= 30:
         show = holdings_df.drop(columns=["rank"]).copy()
         for c in ("weight_target", "weight_actual", "ret_since_exec"):
             show[c] = (show[c] * 100).round(2)
@@ -424,6 +455,73 @@ def main(argv: list[str] | None = None) -> int:
         print(show.to_string())
     print(f"产物: {out}")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--tier", default="yqcore-focus-k8",
+                    help="档位名，或 'all' 一次推进全部三档（k8/k15/breadth）")
+    ap.add_argument("--capital", type=float, default=None,
+                    help="初始本金（缺省按模拟盘默认：k8=10万 / k15=50万 / breadth=1000万）")
+    ap.add_argument("--overlay", default="topping-guard", help="传空串关闭")
+    ap.add_argument("--asof", default=None,
+                    help="YYYYMMDD，缺省 = 行情缓存最新交易日")
+    ap.add_argument("--from", dest="start", default=None,
+                    help="冷启动开仓日 YYYYMMDD（已有账本时忽略，除非加 --reset）")
+    ap.add_argument("--reset", action="store_true",
+                    help="显式清空并从开仓日重建账本（谨慎使用）")
+    ap.add_argument("--out-dir", default=str(DEFAULT_OUT))
+    a = ap.parse_args(argv)
+
+    tiers = list(ALL_YQCORE_TIERS) if a.tier == "all" else [t.strip() for t in a.tier.split(",") if t.strip()]
+    base_out = Path(a.out_dir)
+
+    # 1) 真实市场行情与交易日历（唯一时间主轴，多档共享加载一次）
+    raw = _raw_px(("open", "close"))
+    all_tdays = raw["close"].index
+    if len(all_tdays) == 0:
+        raise SystemExit("daily_all_a.parquet 为空，无法推进模拟账户")
+    if a.asof:
+        asof_cap = pd.Timestamp(a.asof)
+        tdays = all_tdays[all_tdays <= asof_cap]
+    else:
+        tdays = all_tdays
+    if len(tdays) == 0:
+        raise SystemExit(f"行情缓存无 <= {a.asof} 的交易日")
+    asof = pd.Timestamp(tdays[-1])
+
+    cost = cal.cost_profile(PROFILE)
+    buy_m, sell_m, st_m = _load_masks(raw["close"])
+    div_map = _load_dividends_by_date()
+    ov_fn, period_ends, _is_weekly = _overlay_helper(a.overlay, tdays)
+
+    worst_rc = 0
+    for tier in tiers:
+        cap = float(a.capital) if (a.capital is not None and len(tiers) == 1) else float(
+            PAPER_DEFAULT_CAPITAL.get(tier, 100000.0)
+        )
+        rc = _run_one_tier(
+            tier,
+            capital=cap,
+            overlay=a.overlay,
+            start=a.start,
+            reset=a.reset,
+            base_out=base_out,
+            raw=raw,
+            all_tdays=all_tdays,
+            tdays=tdays,
+            asof=asof,
+            cost=cost,
+            buy_m=buy_m,
+            sell_m=sell_m,
+            st_m=st_m,
+            div_map=div_map,
+            ov_fn=ov_fn,
+            period_ends=period_ends,
+        )
+        if rc != 0:
+            worst_rc = rc
+    return worst_rc
 
 
 if __name__ == "__main__":

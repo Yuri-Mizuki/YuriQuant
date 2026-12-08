@@ -29,8 +29,8 @@ import pandas as pd
 from config import Config
 
 from data.codes import to_code6, to_code_std
-from data.textmining.source_ths import fetch_ths_reports
-from data.textmining.source_cninfo import fetch_cninfo_announcements
+from sideline.textmining.source_ths import fetch_ths_reports
+from sideline.textmining.source_cninfo import fetch_cninfo_announcements
 from data.atomic_io import write_parquet_atomic
 
 log = logging.getLogger(__name__)

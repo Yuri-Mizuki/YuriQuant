@@ -738,6 +738,51 @@ def _check_etf_tables(latest_day: int | None) -> tuple[list[str], list[str], str
     return problems, notes, f"etf {ok}/3 表 @{target}"
 
 
+@_product_check("cninfo_holder")
+def _check_cninfo_holder(latest_day: int | None) -> tuple[list[str], list[str], str]:
+    """``daily_close`` 实需的巨潮增减持表（``cninfo_holder``）水位判据。
+
+    2026-12-07 起 ``daily_close`` 移除了 3 条主策略均未消费的其余 6 张另类表，仅日更
+    ``cninfo_holder``（供 ``inc_pure`` 使用）。巨潮晚间公告常在 18:13 后或次晨入库，
+    因此以「文件 mtime 覆盖最近交易日」判本轮拉取成功，并附加 ``ann_date`` 滞后 ≤7
+    自然日守卫（捕获上游接口真断流，不因 T 日晚间尚未出公告误报）。
+    """
+    import pandas as pd
+
+    from config import Config
+
+    problems: list[str] = []
+    notes: list[str] = []
+    if latest_day is None:
+        return problems, ["cninfo_holder: 取不到最近交易日，跳过水位核对"], "未核对"
+    root = Path(str(Config.cache()["root"]).replace("//", "/"))
+    target = str(latest_day)
+    p = root / "alt_cninfo_holder.parquet"
+    if not p.exists():
+        problems.append("altdata 表 cninfo_holder 缺文件 alt_cninfo_holder.parquet")
+        notes.append("补拉：`python -m scripts.pipelines.fetch_altdata_daily --tables cninfo_holder`")
+        return problems, notes, "cninfo 缺失"
+
+    mday = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y%m%d")
+    if mday < target:
+        problems.append(f"altdata 表 cninfo_holder 本轮未重拉（mtime {mday} < {target}）")
+
+    s = pd.read_parquet(p, columns=["ann_date"])["ann_date"]
+    if pd.api.types.is_datetime64_any_dtype(s):
+        day = s.max().strftime("%Y%m%d")
+    else:
+        day = str(int(pd.to_numeric(s, errors="coerce").max()))
+    lag_days = (datetime.strptime(target, "%Y%m%d") - datetime.strptime(day, "%Y%m%d")).days
+    if lag_days > 7:
+        problems.append(
+            f"altdata 表 cninfo_holder 数据止于 {day}（落后最近交易日 {target} 达 {lag_days} 天）"
+        )
+
+    if problems:
+        notes.append("补拉：`python -m scripts.pipelines.fetch_altdata_daily --tables cninfo_holder`")
+    return problems, notes, f"cninfo @{day}"
+
+
 @_product_check("daily_close_bundle")
 def _check_daily_close_bundle(latest_day: int | None) -> tuple[list[str], list[str], str]:
     """统一盘后流水线（``daily_close``）的组合产物水位体检。"""
@@ -746,7 +791,7 @@ def _check_daily_close_bundle(latest_day: int | None) -> tuple[list[str], list[s
     parts: list[str] = []
 
     p1, n1, s1 = _check_etf_tables(latest_day)
-    p2, n2, s2 = _check_altdata_tables(latest_day)
+    p2, n2, s2 = _check_cninfo_holder(latest_day)
     p3, n3, s3 = _check_yqcore_live(latest_day)
     problems.extend(p1 + p2 + p3)
     notes.extend(n1 + n2 + n3)

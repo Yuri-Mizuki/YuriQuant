@@ -4,13 +4,13 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from scripts.textmining.build_senti_factors import (
+from sideline.textmining.build_senti_factors import (
     RATING_MAP,
     aggregate_window,
     residual_factor,
     winsor_zscore,
 )
-from scripts.textmining.build_senti_scores import clean_text
+from sideline.textmining.build_senti_scores import clean_text
 
 
 def test_clean_text_strips_risk_and_escapes():

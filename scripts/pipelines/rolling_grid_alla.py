@@ -268,6 +268,10 @@ QUALITY_METRIC: str = "ic"
 #: select 阶段 IC 缓存源："raw"=ic_h{h}.parquet（历史默认，零回归）；
 #: "fundind"=ic_h{h}_fundind.parquet（与 --preproc ortho_fundind 同源，消除筛训错位）。
 IC_SOURCE: str = "raw"
+#: 生产可更新准入：True 时按精确在线白名单（13 族）剔除纯离线因子（防停更/链外实验因子混入生产席位）
+ONLINE_ONLY: bool = False
+#: 保留席位（基本面/另类）截面相关去重上限；0.0=关闭（历史口径），>0 如 0.85
+RESERVED_MAX_CORR: float = 0.0
 FREQ_BY_HORIZON = {1: ["D", "W", "M"], 5: ["M"], 10: ["M"], 20: ["2M"]}
 NEUT_VARIANTS = [True, False]
 FRACS = [0.20, 0.10]
@@ -364,6 +368,8 @@ def current_config() -> RollingConfig:
         quality_metric=QUALITY_METRIC,
         include_fundamental=INCLUDE_FUNDAMENTAL,
         include_alt=INCLUDE_ALT,
+        online_only=ONLINE_ONLY,
+        reserved_max_corr=RESERVED_MAX_CORR,
     )
     return RollingConfig(
         out_dir=OUT,
@@ -399,7 +405,9 @@ def select_features_for_year(year: int, horizon: int, ic_cache: pd.DataFrame,
                              include_rre: bool | None = None,
                              exclude: set[str] | None = None,
                              alpha360_cap: int | None = None,
-                             quality_metric: str | None = None) -> list[str]:
+                             quality_metric: str | None = None,
+                             online_only: bool | None = None,
+                             reserved_max_corr: float | None = None) -> list[str]:
     """委托 ``research.feature_select.select_features_for_year``（纯函数无全局状态）。"""
     from dataclasses import replace as _dc_replace
 
@@ -413,6 +421,10 @@ def select_features_for_year(year: int, horizon: int, ic_cache: pd.DataFrame,
         updates["alpha360_cap"] = int(alpha360_cap)
     if quality_metric is not None:
         updates["quality_metric"] = quality_metric
+    if online_only is not None:
+        updates["online_only"] = bool(online_only)
+    if reserved_max_corr is not None:
+        updates["reserved_max_corr"] = float(reserved_max_corr)
     if updates:
         sel = _dc_replace(sel, **updates)
     return _select_features_impl(
@@ -483,7 +495,6 @@ def stage_select(quick: bool = False,
     t0 = time.time()
     root = ds_root()
     registry = pd.read_csv(root / "registry.csv")
-    store = FeatureStore(PANELS_DIR or root / "panels", cap=220, name_dir=NAME_DIR)
     base = load_base()
     all_days = base["close"].index
     sel_dir = OUT / "selection"
@@ -491,6 +502,18 @@ def stage_select(quick: bool = False,
 
     horizons = [1] if quick else (only_horizons or HORIZONS)
     years = [2019] if quick else YEARS
+    # 仅缓存各年实际会用到的采样日并集（行裁剪 ~4×，单面板内存 58MB→14MB，彻底消除 cap=220 LRU 抖动）
+    sample_union = sorted({
+        d
+        for y in years
+        for d in all_days[all_days <= pd.Timestamp(f"{y - 1}-12-31")][-QUALITY_WINDOW:][::RRE_STRIDE]
+    })
+    store = FeatureStore(
+        PANELS_DIR or root / "panels",
+        cap=600,
+        name_dir=NAME_DIR,
+        keep_index=pd.DatetimeIndex(sample_union),
+    )
     sfp = _selection_fp()
     for h in horizons:
         ic_cache = pd.read_parquet(_ic_cache_path(root, h))
@@ -652,18 +675,19 @@ def stage_predict(quick: bool = False, only_horizons: list[int] | None = None):
         bench_close = (1.0 + base["bench_index"]).cumprod()
     label_neu_styles: dict[str, pd.DataFrame] | None = None
     label_neu_ind: pd.DataFrame | None = None
-    if LABEL_NEUTRALIZE == "barra6":
+    if LABEL_NEUTRALIZE in ("barra6", "ind_mcap"):
         from research.alla_common import BASE_DIR as _BASE_DIR
         barra_dir = root / "panels_barra"
+        use_styles = LABEL_NEUTRALIZE_STYLES if LABEL_NEUTRALIZE == "barra6" else ("lncap",)
         label_neu_styles = {
             nm: pd.read_parquet(barra_dir / f"{nm}.parquet").reindex(
                 index=all_days, columns=close.columns)
-            for nm in LABEL_NEUTRALIZE_STYLES
+            for nm in use_styles
         }
         label_neu_ind = pd.read_parquet(_BASE_DIR / "industry.parquet").reindex(
             index=all_days, columns=close.columns)
-        log.info("+++ 标签截面中性化（barra6）：剥离 %d 风格 + 申万一级行业",
-                 len(label_neu_styles))
+        log.info("+++ 标签截面中性化（%s）：剥离 %d 风格 + 申万一级行业",
+                 LABEL_NEUTRALIZE, len(label_neu_styles))
     for h in horizons:
         labels, _embargo = build_labels(close, horizon=h, mode=LABEL_MODE,
                                         tradable_mask=lab_mask,
@@ -1376,6 +1400,12 @@ def main():
                     help="select 阶段 IC 缓存源：raw=原始面板 ic_h*；"
                          "fundind=训练同源 panels_neu_fundind 的 ic_h*_fundind；"
                          "非默认须配 --out-tag")
+    ap.add_argument("--online-only", action="store_true",
+                    help="生产可更新准入：select 阶段按 factor_pool.is_online_computable 白名单"
+                         "剔除无在线日更路径的纯离线因子（如 llm_/e4_/senti_）；开启须配 --out-tag")
+    ap.add_argument("--reserved-max-corr", type=float, default=0.0,
+                    help="保留席位（基本面/另类）内部截面相关去重上限（0=关闭；建议 0.85）；"
+                         "非零须配 --out-tag")
     ap.add_argument("--tradable-labels", action="store_true",
                     help="训练标签掩掉买不进的样本（T+1 成交口径可交易掩码）；"
                          "默认关闭 = 主实验现行口径。须配 --out-tag 防覆盖")
@@ -1397,9 +1427,9 @@ def main():
                     help="标签工程臂③（AI29）：另类标签。ir/calmar 走超额口径"
                          "（基准 = bench_index 累计复原）。须配 --out-tag 防覆盖")
     ap.add_argument("--label-neutralize", default="none",
-                    choices=["none", "barra6"],
-                    help="训练标签截面残差化：barra6=逐日剥离 Barra 核心 6 风格"
-                         "(lncap/nl_size/liquidity/resid_vol/btop/momentum)+行业；"
+                    choices=["none", "barra6", "ind_mcap"],
+                    help="训练标签截面残差化：barra6=逐日剥离 Barra 核心 6 风格+行业；"
+                         "ind_mcap=仅剥离市值(lncap)+申万一级行业；"
                          "非 none 须配 --out-tag 防覆盖")
     ap.add_argument("--market-features", action="store_true",
                     help="市场状态特征臂（国金19 转译）：指数点位派生日级广播"
@@ -1434,7 +1464,17 @@ def main():
     global NEWS_FEATURES_ON
     global MODEL_FILTER
     global PREDICT_YEARS, FORCE_PREDICT
-    global ALPHA360_CAP, QUALITY_METRIC, IC_SOURCE
+    global ALPHA360_CAP, QUALITY_METRIC, IC_SOURCE, ONLINE_ONLY, RESERVED_MAX_CORR
+    if args.online_only:
+        if not args.out_tag:
+            ap.error("--online-only 须配 --out-tag：防覆盖主实验 selection/pred")
+        ONLINE_ONLY = True
+        log.info("+++ 生产可更新准入：仅保留精确在线白名单（13 族）")
+    if args.reserved_max_corr > 0.0:
+        if not args.out_tag:
+            ap.error("--reserved-max-corr > 0 须配 --out-tag：防覆盖主实验 selection/pred")
+        RESERVED_MAX_CORR = float(args.reserved_max_corr)
+        log.info("+++ 保留席位相关去重上限：%.2f", RESERVED_MAX_CORR)
     if args.alpha360_cap >= 0:
         if not args.out_tag:
             ap.error("--alpha360-cap >= 0 须配 --out-tag：防覆盖主实验 selection/pred")

@@ -281,6 +281,115 @@ def _process_year_file(
     return n_done
 
 
+def _synthesize_micro_panels(
+    daily_bufs: dict[str, np.ndarray],
+    cal_idx: pd.DatetimeIndex,
+    codes: pd.Index,
+    open_adj: pd.DataFrame | None,
+    close_adj: pd.DataFrame,
+) -> dict[str, pd.DataFrame]:
+    """把 17 项日度微结构缓冲合成为 22 个滚动因子面板（离线/在线共用单一真源）。"""
+    def _df(key: str) -> pd.DataFrame:
+        return pd.DataFrame(daily_bufs[key], index=cal_idx, columns=codes, dtype=np.float32)
+
+    if open_adj is not None:
+        oa = open_adj.reindex(index=cal_idx, columns=codes).astype(np.float32)
+        ca = close_adj.reindex(index=cal_idx, columns=codes).astype(np.float32)
+        overnight_d = (oa / ca.shift(1) - 1.0).clip(-0.35, 0.35)
+    else:
+        overnight_d = pd.DataFrame(np.nan, index=cal_idx, columns=codes, dtype=np.float32)
+
+    rv_d = _df("rv")
+    pv_d = _df("pv_corr")
+    intra_d = _df("ret_intra")
+    sm_d = _df("smart_money")
+    rv_mean20 = rv_d.rolling(20, min_periods=10).mean()
+    rv_std20 = rv_d.rolling(20, min_periods=10).std()
+
+    return {
+        "im_rv_20d": rv_mean20,
+        "im_vol_of_vol_20d": (rv_std20 / rv_mean20.replace(0.0, np.nan)),
+        "im_rsj_20d": _df("rsj").rolling(20, min_periods=10).mean(),
+        "im_rskew_20d": _df("rskew").rolling(20, min_periods=10).mean(),
+        "im_rkurt_20d": _df("rkurt").rolling(20, min_periods=10).mean(),
+        "im_ret_intra_20d": intra_d.rolling(20, min_periods=10).sum(),
+        "im_ret_intra_5d": intra_d.rolling(5, min_periods=3).sum(),
+        "im_ret_overnight_20d": overnight_d.rolling(20, min_periods=10).sum(),
+        "im_ret_open30_20d": _df("ret_open30").rolling(20, min_periods=10).sum(),
+        "im_ret_close30_20d": _df("ret_close30").rolling(20, min_periods=10).sum(),
+        "im_am_pm_diff_20d": _df("am_pm_diff").rolling(20, min_periods=10).sum(),
+        "im_vwap_dev_20d": _df("vwap_dev").rolling(20, min_periods=10).mean(),
+        "im_pv_corr_20d": pv_d.rolling(20, min_periods=10).mean(),
+        "im_pv_corr_std_20d": pv_d.rolling(20, min_periods=10).std(),
+        "im_ret_vol_corr_20d": _df("ret_vol_corr").rolling(20, min_periods=10).mean(),
+        "im_up_vol_ratio_20d": _df("up_vol_ratio").rolling(20, min_periods=10).mean(),
+        "im_vol_open30_ratio_20d": _df("vol_open30_ratio").rolling(20, min_periods=10).mean(),
+        "im_vol_close30_ratio_20d": _df("vol_close30_ratio").rolling(20, min_periods=10).mean(),
+        "im_vol_entropy_20d": _df("vol_entropy").rolling(20, min_periods=10).mean(),
+        "im_amihud_20d": _df("amihud").rolling(20, min_periods=10).mean(),
+        "im_smart_money_20d": sm_d.rolling(20, min_periods=10).mean(),
+        "im_smart_money_5d": sm_d.rolling(5, min_periods=3).mean(),
+    }
+
+
+def build_panels_from_store(
+    cal_idx: pd.DatetimeIndex,
+    codes: pd.Index,
+    open_adj: pd.DataFrame | None,
+    close_adj: pd.DataFrame,
+    *,
+    period: int = 5,
+    pool: str = "all_a",
+    tail_days: int | None = None,
+) -> dict[str, pd.DataFrame]:
+    """从 ``MinutePanelStore`` 增量/在线计算 22 个 5 分钟微结构因子（与全量同口径）。"""
+    from data.intraday import MinutePanelStore
+
+    store = MinutePanelStore.open(period, pool)
+    # 20日滚动窗口 + 安全缓冲 = 25 日预热
+    if tail_days is not None:
+        n_win = min(len(cal_idx), int(tail_days) + 25)
+        sub_idx = cal_idx[-n_win:]
+    else:
+        sub_idx = cal_idx
+    begin_d = int(pd.Timestamp(sub_idx[0]).strftime("%Y%m%d"))
+    end_d = int(pd.Timestamp(sub_idx[-1]).strftime("%Y%m%d"))
+
+    T, N = len(sub_idx), len(codes)
+    cal_pos = {int(pd.Timestamp(d).strftime("%Y%m%d")): i for i, d in enumerate(sub_idx)}
+    store_codes = [str(c) for c in store.codes]
+    code_pos = {str(c): i for i, c in enumerate(codes)}
+    col_pairs = [(si, code_pos[c]) for si, c in enumerate(store_codes) if c in code_pos]
+    src_idx = np.array([p[0] for p in col_pairs], dtype=np.int64)
+    dst_idx = np.array([p[1] for p in col_pairs], dtype=np.int64)
+
+    daily_bufs = {k: np.full((T, N), np.nan, dtype=np.float32) for k in _DAILY_KEYS}
+    for chunk_days, block in store.iter_blocks(
+        ("open", "close", "volume", "amount"),
+        block_days=20, begin_date=begin_d, end_date=end_d,
+    ):
+        # block 字段为 [D, B, C_store] → 转置为 [D, C_store, B] 以复用 compute_block_features
+        O = np.transpose(block["open"], (0, 2, 1)).astype(np.float32, copy=False)
+        C = np.transpose(block["close"], (0, 2, 1)).astype(np.float32, copy=False)
+        V = np.transpose(block["volume"], (0, 2, 1)).astype(np.float32, copy=False)
+        A = np.transpose(block["amount"], (0, 2, 1)).astype(np.float32, copy=False)
+        feats = compute_block_features(O, C, V, A)
+        row_pairs = [(ki, cal_pos[int(d)]) for ki, d in enumerate(chunk_days) if int(d) in cal_pos]
+        if not row_pairs:
+            continue
+        r_src = np.array([p[0] for p in row_pairs], dtype=np.int64)
+        r_dst = np.array([p[1] for p in row_pairs], dtype=np.int64)
+        for k, arr in feats.items():
+            daily_bufs[k][np.ix_(r_dst, dst_idx)] = arr[np.ix_(r_src, src_idx)]
+
+    panels = _synthesize_micro_panels(daily_bufs, sub_idx, codes, open_adj, close_adj)
+    lo_c, hi_c = common.CLIP["RATIO"]
+    return {
+        k: v.clip(lo_c, hi_c).reindex(index=cal_idx, columns=codes).astype(np.float32)
+        for k, v in panels.items()
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="构建全A 5分钟高频微结构因子（22个）")
     ap.add_argument("--resume", action="store_true")
@@ -311,49 +420,9 @@ def main() -> None:
     for p in parts:
         _process_year_file(p, cal_pos, code_pos, daily_bufs, block_days=args.block_days)
 
-    def _df(key: str) -> pd.DataFrame:
-        return pd.DataFrame(daily_bufs[key], index=cal_idx, columns=codes, dtype=np.float32)
-
-    # 后复权隔夜收益（100% 免疫除权）
     open_adj_p = AC.BASE_DIR / "open_adj.parquet"
-    if open_adj_p.exists():
-        open_adj = pd.read_parquet(open_adj_p).reindex(index=cal_idx, columns=codes).astype(np.float32)
-        overnight_d = (open_adj / close_adj.shift(1) - 1.0).clip(-0.35, 0.35)
-    else:
-        overnight_d = pd.DataFrame(np.nan, index=cal_idx, columns=codes, dtype=np.float32)
-
-    rv_d = _df("rv")
-    pv_d = _df("pv_corr")
-    intra_d = _df("ret_intra")
-    sm_d = _df("smart_money")
-
-    rv_mean20 = rv_d.rolling(20, min_periods=10).mean()
-    rv_std20 = rv_d.rolling(20, min_periods=10).std()
-
-    panels: dict[str, pd.DataFrame] = {
-        "im_rv_20d": rv_mean20,
-        "im_vol_of_vol_20d": (rv_std20 / rv_mean20.replace(0.0, np.nan)),
-        "im_rsj_20d": _df("rsj").rolling(20, min_periods=10).mean(),
-        "im_rskew_20d": _df("rskew").rolling(20, min_periods=10).mean(),
-        "im_rkurt_20d": _df("rkurt").rolling(20, min_periods=10).mean(),
-        "im_ret_intra_20d": intra_d.rolling(20, min_periods=10).sum(),
-        "im_ret_intra_5d": intra_d.rolling(5, min_periods=3).sum(),
-        "im_ret_overnight_20d": overnight_d.rolling(20, min_periods=10).sum(),
-        "im_ret_open30_20d": _df("ret_open30").rolling(20, min_periods=10).sum(),
-        "im_ret_close30_20d": _df("ret_close30").rolling(20, min_periods=10).sum(),
-        "im_am_pm_diff_20d": _df("am_pm_diff").rolling(20, min_periods=10).sum(),
-        "im_vwap_dev_20d": _df("vwap_dev").rolling(20, min_periods=10).mean(),
-        "im_pv_corr_20d": pv_d.rolling(20, min_periods=10).mean(),
-        "im_pv_corr_std_20d": pv_d.rolling(20, min_periods=10).std(),
-        "im_ret_vol_corr_20d": _df("ret_vol_corr").rolling(20, min_periods=10).mean(),
-        "im_up_vol_ratio_20d": _df("up_vol_ratio").rolling(20, min_periods=10).mean(),
-        "im_vol_open30_ratio_20d": _df("vol_open30_ratio").rolling(20, min_periods=10).mean(),
-        "im_vol_close30_ratio_20d": _df("vol_close30_ratio").rolling(20, min_periods=10).mean(),
-        "im_vol_entropy_20d": _df("vol_entropy").rolling(20, min_periods=10).mean(),
-        "im_amihud_20d": _df("amihud").rolling(20, min_periods=10).mean(),
-        "im_smart_money_20d": sm_d.rolling(20, min_periods=10).mean(),
-        "im_smart_money_5d": sm_d.rolling(5, min_periods=3).mean(),
-    }
+    open_adj = pd.read_parquet(open_adj_p) if open_adj_p.exists() else None
+    panels = _synthesize_micro_panels(daily_bufs, cal_idx, codes, open_adj, close_adj)
 
     log.info("22 个日内高频微结构因子合成完毕（总提取 %.1fs），开始写入因子库...", time.time() - t_all)
     common.write_family_panels(

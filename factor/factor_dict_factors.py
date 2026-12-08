@@ -247,7 +247,8 @@ def entropy_amount_share(fields: dict[str, np.ndarray],
 
 
 def csad_std21_panel(ret: pd.DataFrame, window: int = 120, n_top: int = 10,
-                     recent: int = 21, min_nonzero: int = 20) -> pd.DataFrame:
+                     recent: int = 21, min_nonzero: int = 20,
+                     start_idx: int = 0) -> pd.DataFrame:
     """CSAD 模型 ``std_21``（《基于市场羊群效应的股票alpha研究》）。
 
     逐日、逐票：过去 ``window`` 日收益相关矩阵 → 取相关性最高的 ``n_top`` 只
@@ -261,7 +262,8 @@ def csad_std21_panel(ret: pd.DataFrame, window: int = 120, n_top: int = 10,
     vals = ret.to_numpy(dtype=np.float64)
     T, _N = vals.shape
     out = np.full(vals.shape, np.nan)
-    for i in range(window - 1, T):
+    i0 = max(window - 1, int(start_idx))
+    for i in range(i0, T):
         blk = vals[i - window + 1: i + 1]
         ok = np.isfinite(blk).all(axis=0)
         if int(ok.sum()) < n_top + 1:
@@ -288,7 +290,8 @@ def csad_std21_panel(ret: pd.DataFrame, window: int = 120, n_top: int = 10,
 
 
 def mmd_asym_panel(ret: pd.DataFrame, window: int = 60, smooth: int = 21,
-                   gamma: float = 1.0, chunk: int = 512) -> pd.DataFrame:
+                   gamma: float = 1.0, chunk: int = 512,
+                   start_idx: int = 0) -> pd.DataFrame:
     """收益率不对称性 MMD（《收益率的非对称分布与尾部蕴含的Alpha》）。
 
     ``MMD²(x, −x+2μ) = E k(x,x) + E k(y,y) − 2 E k(x,y)``，``k`` 为 RBF 核，
@@ -309,7 +312,8 @@ def mmd_asym_panel(ret: pd.DataFrame, window: int = 60, smooth: int = 21,
     daily = np.full(vals.shape, np.nan)
     # 标准化后两独立样本的平均平方距离为 2，故默认带宽取 1/2
     g = 0.5 * float(gamma)
-    for i in range(window - 1, T):
+    i0 = max(window - 1, int(start_idx) - smooth + 1)
+    for i in range(i0, T):
         blk = vals[i - window + 1: i + 1]
         ok = np.isfinite(blk).all(axis=0)
         if int(ok.sum()) < 10:
@@ -1064,7 +1068,8 @@ def abnormal_ret_max_panel(ret: pd.DataFrame, window: int = 21) -> pd.DataFrame:
 
 
 def network_centrality_panel(ret: pd.DataFrame, window: int = 21,
-                             min_stocks: int = 30) -> pd.DataFrame:
+                             min_stocks: int = 30,
+                             start_idx: int = 0) -> pd.DataFrame:
     """空间网络相对中心度（曹春晓 2021）。
 
     过去 ``window`` 日**不含当日**的收益两两相关，去掉自身后取均值
@@ -1077,7 +1082,8 @@ def network_centrality_panel(ret: pd.DataFrame, window: int = 21,
     arr = ret.to_numpy(dtype=np.float32)
     t_len, n_col = arr.shape
     out = np.full((t_len, n_col), np.nan, dtype=np.float32)
-    for i in range(window, t_len):
+    i0 = max(window, int(start_idx))
+    for i in range(i0, t_len):
         w = arr[i - window:i]        # 不含当日
         ok = np.isfinite(w).all(axis=0)
         if ok.sum() < min_stocks:
@@ -1461,8 +1467,477 @@ def foc_autocorr(flag: np.ndarray) -> np.ndarray:
         return np.where(den > 0, num / den, 1.0)
 
 
+def compute_daily_fd_panels(
+    names: Sequence[str],
+    px: dict[str, pd.DataFrame],
+    close_raw: pd.DataFrame,
+    balance: pd.DataFrame | None,
+    industry: pd.DataFrame | None,
+    *,
+    tail_days: int | None = None,
+) -> dict[str, pd.DataFrame]:
+    """纯日线 ``fd_*`` 18 因子统一计算入口（离线 builder 与在线 ``registry.py`` 共用唯一真源）。
+
+    Args:
+        names: 需要计算的因子名列表（按需计算，避免无谓消耗 O(N²) 算力）。
+        px: 后复权行情面板字典（含 ``open/high/low/close/volume/amount``）。
+        close_raw: 未复权收盘价面板（用于与 PIT 总股本相乘得市值）。
+        balance: 资产负债表长表（内含 ``TOT_SHARE`` / ``TOT_SHARE_EQUITY_INCL_MIN_INT``）。
+        industry: 申万一级行业面板（可为 None，分组因子将返回空）。
+        tail_days: 可选增量尾部天数；非 None 时 ``fd_csad21`` / ``fd_mmd21`` / ``fd_net_cent``
+            仅对最后 ``tail_days`` 行计算 O(N²) 矩阵（与全量计算后切片逐位一致）。
+    """
+    from data.financials import build_pit_panel
+    from data.fundamental import select_consolidated_cumulative
+
+    want = set(names)
+    close_adj = px["close"].astype(np.float64)
+    cal_idx, cols = close_adj.index, close_adj.columns
+    ret = close_adj.pct_change(fill_method=None)
+    start_idx = max(0, len(cal_idx) - int(tail_days)) if tail_days is not None else 0
+
+    need_cap = bool(want & {
+        "fd_tcc", "fd_tcc_g", "fd_grp_abn", "fd_tr_resid", "fd_utr",
+        "fd_ind_mom", "fd_umr_tr", "fd_umr_trv", "fd_attn_spill",
+    })
+    need_to = bool(want & {"fd_tr_resid", "fd_utr", "fd_emo_spill", "fd_umr_tr"})
+    need_pb = "fd_tr_resid" in want
+
+    bal = (
+        select_consolidated_cumulative(balance)
+        if balance is not None and not balance.empty
+        else pd.DataFrame()
+    )
+    tot_share = cap = turnover = pb = None
+    if need_cap or need_to or need_pb:
+        tot_share = build_pit_panel(bal, cal_idx, "TOT_SHARE").reindex(
+            index=cal_idx, columns=cols
+        )
+        cr = close_raw.reindex(index=cal_idx, columns=cols).astype(np.float64)
+        cap = (tot_share * cr).where(cr.notna())
+    if need_to:
+        vol = px["volume"].reindex(index=cal_idx, columns=cols).astype(np.float64)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            turnover = (vol / tot_share.where(tot_share > 0)).where(vol.notna())
+    if need_pb:
+        equity = build_pit_panel(bal, cal_idx, "TOT_SHARE_EQUITY_INCL_MIN_INT").reindex(
+            index=cal_idx, columns=cols
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            pb = (cap / equity.where(equity > 0)).where(cap.notna())
+
+    ind = (
+        industry.reindex(index=cal_idx, columns=cols)
+        if industry is not None else None
+    )
+
+    out: dict[str, pd.DataFrame] = {}
+    if "fd_tcc" in want:
+        out["fd_tcc"] = tcc_panel(ret, ind, cap, by_group=False)
+    if "fd_tcc_g" in want and ind is not None:
+        out["fd_tcc_g"] = tcc_panel(ret, ind, cap, by_group=True)
+    if "fd_grp_abn" in want and ind is not None:
+        out["fd_grp_abn"] = group_abnormal_panel(ret, ind, cap)
+    if "fd_rnbr" in want:
+        out["fd_rnbr"] = rnbr_panel(ret)
+    if "fd_csad21" in want:
+        out["fd_csad21"] = csad_std21_panel(ret, start_idx=start_idx)
+    if "fd_mmd21" in want:
+        out["fd_mmd21"] = mmd_asym_panel(ret, start_idx=start_idx)
+    if "fd_tr_resid" in want:
+        out["fd_tr_resid"] = turnover_resid_vol_panel(turnover, pb, cap, ret)
+    if "fd_utr" in want:
+        out["fd_utr"] = utr_panel(turnover, cap)
+    if "fd_ind_mom" in want and ind is not None:
+        out["fd_ind_mom"] = ind_joint_momentum_panel(ret, cap, ind)
+    if "fd_price_delay" in want:
+        out["fd_price_delay"] = price_delay_panel(ret)
+    if "fd_abn_ret_max" in want:
+        out["fd_abn_ret_max"] = abnormal_ret_max_panel(ret)
+    if "fd_net_cent" in want:
+        out["fd_net_cent"] = network_centrality_panel(ret, start_idx=start_idx)
+    if "fd_emo_spill" in want:
+        out["fd_emo_spill"] = emo_spill_panel(turnover)
+    if "fd_illiq_ds" in want:
+        out["fd_illiq_ds"] = illiq_panel(
+            px["open"].astype(np.float64),
+            px["high"].astype(np.float64),
+            px["low"].astype(np.float64),
+            close_adj,
+            px["amount"].astype(np.float64),
+        )
+    if want & {"fd_umr_tr", "fd_umr_trv"}:
+        w = cap.div(cap.sum(axis=1, min_count=1), axis=0)
+        excess = ret.sub((ret * w).sum(axis=1), axis=0)
+        if "fd_umr_tr" in want:
+            out["fd_umr_tr"] = umr_panel(excess, turnover)
+        if "fd_umr_trv" in want:
+            hi = px["high"].astype(np.float64)
+            lo = px["low"].astype(np.float64)
+            prev = close_adj.shift(1)
+            tr = np.maximum(np.maximum(hi - lo, (hi - prev).abs()), (lo - prev).abs()) / prev
+            out["fd_umr_trv"] = umr_panel(excess, tr)
+    if "fd_fear_std" in want:
+        out["fd_fear_std"] = fear_panel(ret)
+    if "fd_attn_spill" in want and ind is not None:
+        out["fd_attn_spill"] = attention_spill_panel(ret, ind, cap)
+
+    return {k: v.reindex(index=cal_idx, columns=cols).astype(np.float32) for k, v in out.items()}
+
+
+_ROUND5_MINUTE_KEYS: frozenset[str] = frozenset({
+    "fd_pk_ridge", "fd_pk_cnt", "fd_main_vol_up",
+    "fd_ds_std", "fd_ds_vol", "fd_sigup_pvr",
+    "fd_sigup_pvr_s", "fd_dazzle_vol", "fd_dazzle_ret", "fd_undercurrent",
+})
+_ROUND6_MINUTE_KEYS: frozenset[str] = frozenset({
+    "fd_jump", "fd_mod_amp", "fd_traj_illiq",
+    "fd_corr_lagret_tr", "fd_corr_lagret_amt",
+    "fd_foc_vol", "fd_foc_amt", "fd_ifle",
+    "fd_elastic", "fd_lcp", "fd_rev_imp_pos",
+    "fd_amt_lead", "fd_ex_rtn_max5", "fd_wind_tide",
+})
+
+
+def _mainvol_transform(daily: pd.DataFrame, window: int = 20) -> pd.DataFrame:
+    mu = daily.mean(axis=1)
+    sd = daily.std(axis=1)
+    z1 = daily.sub(mu, axis=0).div(sd.where(sd > 0), axis=0)
+    a = z1.abs()
+    mu2, sd2 = a.mean(axis=1), a.std(axis=1)
+    z2 = a.sub(mu2, axis=0).div(sd2.where(sd2 > 0), axis=0)
+    return z2.rolling(window, min_periods=window).std()
+
+
+def compute_minute_fd_panels(
+    names: Sequence[str],
+    px: dict[str, pd.DataFrame],
+    close_raw: pd.DataFrame,
+    balance: pd.DataFrame | None,
+    industry: pd.DataFrame | None,
+    *,
+    period: int = 5,
+    pool: str = "all_a",
+    tail_days: int | None = None,
+    block_days: int = 8,
+    warmup_days: int = 55,
+) -> dict[str, pd.DataFrame]:
+    """5 分钟《因子字典》28 因子统一计算入口（离线增量与在线 ``registry.py`` 共用单一真源）。
+
+    按需从 ``MinutePanelStore`` 读取 ``[begin - warmup_days .. end]`` 窗口，逐块流式
+    计算请求子集，与 ``build_fd_factors.py`` 逐位同口径。
+    """
+    from collections import deque
+    from data.financials import build_pit_panel
+    from data.fundamental import select_consolidated_cumulative
+    from data.intraday import MinutePanelStore
+
+    want = set(names)
+    close_adj = px["close"].astype(np.float64)
+    cal_idx, cols = close_adj.index, close_adj.columns
+    if not want or len(cal_idx) == 0:
+        return {}
+
+    store = MinutePanelStore.open(period, pool)
+    store_days = store.all_days()
+    if not store_days:
+        raise RuntimeError(f"分钟面板 min{period}_{pool} 无交易日")
+
+    sub_idx = cal_idx[-int(tail_days):] if tail_days is not None else cal_idx
+    begin_d = int(pd.Timestamp(sub_idx[0]).strftime("%Y%m%d"))
+    end_d = int(pd.Timestamp(sub_idx[-1]).strftime("%Y%m%d"))
+    first_pos = next((i for i, d in enumerate(store_days) if d >= begin_d), None)
+    if first_pos is None:
+        return {n: pd.DataFrame(np.nan, index=cal_idx, columns=cols, dtype=np.float32) for n in want}
+    start_d = store_days[max(0, first_pos - int(warmup_days))]
+    codes = list(store.codes)
+    n_code = len(codes)
+
+    # 按需准备 PIT 总股本 / 市值 / 行业（供 net_support / traj_illiq / corr_lagret_tr / ex_rtn_max5 / wind_tide）
+    need_share = bool(want & {"fd_net_support", "fd_traj_illiq", "fd_corr_lagret_tr", "fd_ex_rtn_max5", "fd_wind_tide"})
+    need_cap = bool(want & {"fd_ex_rtn_max5", "fd_wind_tide"})
+    tot_share = cap = None
+    if need_share or need_cap:
+        win_days = [d for d in store_days if start_d <= d <= end_d]
+        win_dt = pd.to_datetime([str(int(d)) for d in win_days])
+        bal = (
+            select_consolidated_cumulative(balance)
+            if balance is not None and not balance.empty
+            else pd.DataFrame()
+        )
+        tot_share = build_pit_panel(bal, win_dt, "TOT_SHARE").reindex(index=win_dt, columns=codes).ffill()
+        if need_cap:
+            cr = close_raw.reindex(index=win_dt, columns=codes).astype(np.float64)
+            cap = (tot_share * cr).where(cr.notna())
+
+    out: dict[str, pd.DataFrame] = {}
+
+    # 1) fd_ent30（逐块 30 分钟成交额占比熵）
+    if "fd_ent30" in want:
+        frames = []
+        for chunk, block in store.iter_blocks(("close", "volume"), block_days=block_days,
+                                              begin_date=begin_d, end_date=end_d):
+            frames.append(entropy_amount_share(block, chunk, codes, period=period, target=30).astype(np.float32))
+        if frames:
+            out["fd_ent30"] = pd.concat(frames)
+
+    # 2) fd_hf_cs / fd_smart_vwap / fd_net_support（分块加载避免长区间 OOM）
+    basic_picks = want & {"fd_hf_cs", "fd_smart_vwap", "fd_net_support"}
+    if basic_picks:
+        f_need: set[str] = set()
+        if "fd_hf_cs" in basic_picks:
+            f_need |= {"high", "low"}
+        if "fd_smart_vwap" in basic_picks:
+            f_need |= {"volume", "amount"}
+        if "fd_net_support" in basic_picks:
+            f_need |= {"close", "volume"}
+        b_parts: dict[str, list[pd.DataFrame]] = {k: [] for k in basic_picks}
+        # fd_hf_cs 需要 21 日滚动 std，须带 warmup_days
+        b_start = start_d if "fd_hf_cs" in basic_picks else begin_d
+        for chunk, block in store.iter_blocks(tuple(sorted(f_need)), block_days=max(block_days, 32),
+                                              begin_date=b_start, end_date=end_d):
+            if "fd_hf_cs" in basic_picks:
+                b_parts["fd_hf_cs"].append(
+                    _minute_frame(_cs_spread_daily(block["high"], block["low"]), chunk, codes)
+                )
+            if "fd_smart_vwap" in basic_picks:
+                b_parts["fd_smart_vwap"].append(smart_vwap_panel(block, chunk, codes))
+            if "fd_net_support" in basic_picks:
+                c_dt = pd.to_datetime([str(int(d)) for d in chunk])
+                sh = tot_share.reindex(index=c_dt, columns=codes).ffill().to_numpy(dtype=float)
+                b_parts["fd_net_support"].append(net_support_panel(block, chunk, codes, sh))
+        if "fd_hf_cs" in basic_picks and b_parts["fd_hf_cs"]:
+            # 与 cs_spread_panel(..., window=21) 同口径：先分块算日值再 21 日滚动 std
+            out["fd_hf_cs"] = pd.concat(b_parts["fd_hf_cs"]).rolling(21, min_periods=21).std()
+        for k in ("fd_smart_vwap", "fd_net_support"):
+            if k in basic_picks and b_parts[k]:
+                out[k] = pd.concat(b_parts[k])
+
+    # 3) Round 5（10 个分钟因子）
+    r5_picks = want & _ROUND5_MINUTE_KEYS
+    if r5_picks:
+        raw5: dict[str, list[np.ndarray]] = {n: [] for n in r5_picks if n != "fd_pk_ridge"}
+        pk_parts: list[tuple[np.ndarray, np.ndarray]] = []
+        dates5: list[int] = []
+        hist5: deque = deque(maxlen=20)
+        for chunk, block in store.iter_blocks(("open", "close", "volume", "amount"),
+                                              block_days=block_days, begin_date=start_d, end_date=end_d):
+            o_all, c_all = block["open"], block["close"]
+            v_all, a_all = block["volume"], block["amount"]
+            for k, d in enumerate(chunk):
+                o, c, v, a = o_all[k:k + 1], c_all[k:k + 1], v_all[k:k + 1], a_all[k:k + 1]
+                if "fd_pk_ridge" in r5_picks:
+                    pk_parts.append(peak_ridge_daily(v, a, hist5))
+                if "fd_pk_cnt" in r5_picks:
+                    raw5["fd_pk_cnt"].append(peak_count_daily(a))
+                if "fd_main_vol_up" in r5_picks:
+                    raw5["fd_main_vol_up"].append(mainforce_vol_daily(c, v))
+                if r5_picks & {"fd_ds_std", "fd_ds_vol"}:
+                    ds_std, ds_vol = ds_significance_daily(c, o, v)
+                    if "fd_ds_std" in r5_picks:
+                        raw5["fd_ds_std"].append(ds_std)
+                    if "fd_ds_vol" in r5_picks:
+                        raw5["fd_ds_vol"].append(ds_vol)
+                if r5_picks & {"fd_sigup_pvr", "fd_sigup_pvr_s"}:
+                    pvr, pvr_s = sigup_pv_daily(c, o, v)
+                    if "fd_sigup_pvr" in r5_picks:
+                        raw5["fd_sigup_pvr"].append(pvr)
+                    if "fd_sigup_pvr_s" in r5_picks:
+                        raw5["fd_sigup_pvr_s"].append(pvr_s)
+                if r5_picks & {"fd_dazzle_vol", "fd_dazzle_ret"}:
+                    dz_vol, dz_ret = dazzle_daily(c, v)
+                    if "fd_dazzle_vol" in r5_picks:
+                        raw5["fd_dazzle_vol"].append(dz_vol)
+                    if "fd_dazzle_ret" in r5_picks:
+                        raw5["fd_dazzle_ret"].append(dz_ret)
+                if "fd_undercurrent" in r5_picks:
+                    raw5["fd_undercurrent"].append(undercurrent_daily(v))
+                hist5.append(np.array(v[0], dtype=np.float32, copy=True))
+                dates5.append(int(d))
+        idx5 = pd.to_datetime([str(d) for d in dates5])
+        def _f5(seq):
+            return pd.DataFrame(np.vstack(seq), index=idx5, columns=codes)
+        if "fd_pk_ridge" in r5_picks:
+            ps = _f5([x[0] for x in pk_parts]).rolling(21, min_periods=21).sum()
+            rs = _f5([x[1] for x in pk_parts]).rolling(21, min_periods=21).sum()
+            out["fd_pk_ridge"] = ps.div(rs.where(rs > 0))
+        for n in ("fd_pk_cnt", "fd_ds_std", "fd_ds_vol"):
+            if n in r5_picks:
+                out[n] = _f5(raw5[n])
+        if "fd_main_vol_up" in r5_picks:
+            out["fd_main_vol_up"] = _mainvol_transform(_f5(raw5["fd_main_vol_up"]))
+        if "fd_sigup_pvr" in r5_picks:
+            out["fd_sigup_pvr"] = _f5(raw5["fd_sigup_pvr"]).rolling(21, min_periods=21).mean()
+        if "fd_sigup_pvr_s" in r5_picks:
+            d_s = _f5(raw5["fd_sigup_pvr_s"])
+            out["fd_sigup_pvr_s"] = (d_s * d_s).rolling(21, min_periods=21).mean().pow(0.5)
+        for n in ("fd_dazzle_vol", "fd_dazzle_ret"):
+            if n in r5_picks:
+                out[n] = _f5(raw5[n]).rolling(21, min_periods=21).std()
+        if "fd_undercurrent" in r5_picks:
+            out["fd_undercurrent"] = _f5(raw5["fd_undercurrent"]).rolling(21, min_periods=21).mean()
+
+    # 4) Round 6（14 个分钟因子）
+    r6_picks = want & _ROUND6_MINUTE_KEYS
+    if r6_picks:
+        win_days = [d for d in store_days if start_d <= d <= end_d]
+        win_dt = pd.to_datetime([str(int(d)) for d in win_days])
+        day_pos = {int(d): i for i, d in enumerate(win_days)}
+        shares_arr = (
+            tot_share.reindex(index=win_dt, columns=codes).ffill().to_numpy(dtype=np.float32)
+            if tot_share is not None else None
+        )
+        cap_arr = (
+            cap.reindex(index=win_dt, columns=codes).ffill().to_numpy(dtype=np.float32)
+            if cap is not None else None
+        )
+        ind_arr = (
+            industry.reindex(index=win_dt, columns=codes).ffill().to_numpy()
+            if industry is not None else None
+        )
+        want_corr = bool(r6_picks & {"fd_corr_lagret_tr", "fd_corr_lagret_amt"})
+        want_foc = bool(r6_picks & {"fd_foc_vol", "fd_foc_amt"})
+        want_jump = bool(r6_picks & {"fd_jump", "fd_mod_amp"})
+        hist_v: deque = deque(maxlen=20)
+        hist_a: deque = deque(maxlen=20)
+        hist_lag: deque = deque(maxlen=20)
+        prev_close = np.full(n_code, np.nan, dtype=np.float32)
+        rec_days: list[int] = []
+        raw6: dict[str, list[np.ndarray]] = {n: [] for n in r6_picks if n != "fd_mod_amp"}
+        if want_jump:
+            raw6["_jump"] = []
+
+        def _nan_row() -> np.ndarray:
+            return np.full((1, n_code), np.nan, dtype=np.float32)
+
+        for chunk, block in store.iter_blocks(("open", "close", "high", "low", "volume", "amount"),
+                                              block_days=block_days, begin_date=start_d, end_date=end_d):
+            for k, d in enumerate(chunk):
+                o = block["open"][k][None].astype(np.float64)
+                c = block["close"][k][None].astype(np.float64)
+                h = block["high"][k][None].astype(np.float64)
+                lo = block["low"][k][None].astype(np.float64)
+                v = block["volume"][k][None].astype(np.float64)
+                a = block["amount"][k][None].astype(np.float64)
+                v32 = block["volume"][k].astype(np.float32)
+                a32 = block["amount"][k].astype(np.float32)
+                p = day_pos[int(d)]
+
+                if want_jump:
+                    jj = jump_daily(c)
+                    raw6["_jump"].append(jj)
+                    if "fd_jump" in r6_picks:
+                        raw6["fd_jump"].append(jj)
+                if "fd_traj_illiq" in r6_picks:
+                    raw6["fd_traj_illiq"].append(traj_illiq_daily(c, o, v, shares_arr[p][None, :]))
+                if "fd_lcp" in r6_picks:
+                    raw6["fd_lcp"].append(lcp_daily(c, v, a, prev_close))
+                if "fd_rev_imp_pos" in r6_picks:
+                    raw6["fd_rev_imp_pos"].append(rev_imp_pos_daily(c, o, v))
+                if "fd_elastic" in r6_picks:
+                    raw6["fd_elastic"].append(elasticity_daily(c))
+                if "fd_ifle" in r6_picks:
+                    raw6["fd_ifle"].append(ifle_daily(o, h, lo, c, a))
+                if "fd_wind_tide" in r6_picks:
+                    raw6["fd_wind_tide"].append(wind_tide_daily(c, v, prev_close))
+                if "fd_amt_lead" in r6_picks:
+                    raw6["fd_amt_lead"].append(amt_lead_daily(c, a))
+                if "fd_ex_rtn_max5" in r6_picks:
+                    if ind_arr is None or cap_arr is None:
+                        raw6["fd_ex_rtn_max5"].append(_nan_row())
+                    else:
+                        raw6["fd_ex_rtn_max5"].append(ex_rtn_max_daily(c, ind_arr[p][None], cap_arr[p][None]))
+
+                lag = None
+                if want_corr:
+                    r_in = np.full_like(c, np.nan)
+                    r_in[:, 1:, :] = c[:, 1:, :] / c[:, :-1, :] - 1.0
+                    lag = np.abs(np.log1p(r_in))
+                    lag[:, 0, :] = np.nan
+                if want_corr or want_foc:
+                    if len(hist_v) < 20:
+                        for name in ("fd_corr_lagret_tr", "fd_corr_lagret_amt", "fd_foc_vol", "fd_foc_amt"):
+                            if name in r6_picks:
+                                raw6[name].append(_nan_row())
+                    else:
+                        stack_v = np.stack(list(hist_v) + [v32], axis=0)
+                        stack_a = np.stack(list(hist_a) + [a32], axis=0)
+                        if want_foc:
+                            has_v = np.isfinite(v32).sum(axis=0) > 0
+                            mu = np.where(np.isfinite(stack_v), stack_v, 0.0).sum(axis=0) / np.maximum(np.isfinite(stack_v).sum(axis=0), 1)
+                            dev = np.where(np.isfinite(stack_v), stack_v - mu, 0.0)
+                            sd = np.sqrt((dev * dev).sum(axis=0) / np.maximum(np.isfinite(stack_v).sum(axis=0) - 1, 1))
+                            flag_v = np.isfinite(v32) & np.isfinite(mu + sd) & (v32 >= mu + sd)
+                            if "fd_foc_vol" in r6_picks:
+                                fv = foc_autocorr(flag_v[None])
+                                raw6["fd_foc_vol"].append(np.where(has_v[None, :], fv, np.nan))
+                            has_a = np.isfinite(a32).sum(axis=0) > 0
+                            mu_a = np.where(np.isfinite(stack_a), stack_a, 0.0).sum(axis=0) / np.maximum(np.isfinite(stack_a).sum(axis=0), 1)
+                            dev_a = np.where(np.isfinite(stack_a), stack_a - mu_a, 0.0)
+                            sd_a = np.sqrt((dev_a * dev_a).sum(axis=0) / np.maximum(np.isfinite(stack_a).sum(axis=0) - 1, 1))
+                            flag_a = np.isfinite(a32) & np.isfinite(mu_a + sd_a) & (a32 >= mu_a + sd_a)
+                            if "fd_foc_amt" in r6_picks:
+                                fa = foc_autocorr(flag_a[None])
+                                raw6["fd_foc_amt"].append(np.where(has_a[None, :], fa, np.nan))
+                        if want_corr:
+                            stack_lag = np.stack(list(hist_lag) + [lag[0]], axis=0)
+                            if "fd_corr_lagret_amt" in r6_picks:
+                                raw6["fd_corr_lagret_amt"].append(corr_lagret(stack_a, stack_lag)[None])
+                            if "fd_corr_lagret_tr" in r6_picks:
+                                flow = stack_v / shares_arr[p][None, None, :]
+                                raw6["fd_corr_lagret_tr"].append(corr_lagret(flow, stack_lag)[None])
+
+                if want_corr:
+                    hist_lag.append(lag[0].astype(np.float32))
+                hist_v.append(v32.copy())
+                hist_a.append(a32.copy())
+                prev_close = c[0, -1, :].astype(np.float32)
+                rec_days.append(int(d))
+
+        idx6 = pd.to_datetime([str(d) for d in rec_days])
+        def _f6(seq):
+            return pd.DataFrame(np.vstack(seq), index=idx6, columns=codes, dtype=np.float32)
+
+        if want_jump:
+            jf = _f6(raw6["_jump"])
+            if "fd_jump" in r6_picks:
+                out["fd_jump"] = jf.rolling(21, min_periods=10).mean()
+            if "fd_mod_amp" in r6_picks:
+                amp = (px["high"].astype(np.float64) - px["low"].astype(np.float64)) / close_adj.shift(1)
+                j_al = jf.reindex(index=amp.index, columns=amp.columns)
+                sign = np.where(j_al.gt(j_al.mean(axis=1), axis=0), 1.0, -1.0)
+                out["fd_mod_amp"] = (amp * sign).rolling(21, min_periods=10).mean()
+        for n in ("fd_traj_illiq", "fd_lcp", "fd_rev_imp_pos", "fd_elastic",
+                  "fd_amt_lead", "fd_ex_rtn_max5", "fd_wind_tide"):
+            if n in r6_picks:
+                out[n] = _f6(raw6[n]).rolling(21, min_periods=10).mean()
+        if "fd_wind_tide" in out and industry is not None and cap is not None:
+            wt = out["fd_wind_tide"]
+            # 仅对输出区间 [begin_d..end_d] 做行业+市值中性化，避免重复中性化 55 天预热段
+            wt_sub = wt.loc[wt.index >= pd.Timestamp(str(begin_d))]
+            out["fd_wind_tide"] = neutralize_panel(
+                wt_sub,
+                industry.reindex(index=wt_sub.index, columns=wt_sub.columns),
+                cap.reindex(index=wt_sub.index, columns=wt_sub.columns),
+            )
+        if "fd_ifle" in r6_picks:
+            out["fd_ifle"] = _f6(raw6["fd_ifle"]).rolling(21, min_periods=10).std()
+        for n in ("fd_corr_lagret_tr", "fd_corr_lagret_amt"):
+            if n in r6_picks:
+                out[n] = _f6(raw6[n])
+        for n in ("fd_foc_vol", "fd_foc_amt"):
+            if n in r6_picks:
+                out[n] = _f6(raw6[n]).rolling(20, min_periods=10).mean()
+
+    return {
+        k: v.reindex(index=cal_idx, columns=cols).astype(np.float32)
+        for k, v in out.items()
+    }
+
+
 __all__ = [
     "abnormal_ret_max_panel", "amt_lead_daily", "attention_spill_panel",
+    "compute_daily_fd_panels", "compute_minute_fd_panels",
     "corr_lagret", "cs_spread_panel", "csad_std21_panel", "dazzle_daily",
     "ds_significance_daily", "elasticity_daily", "emo_spill_panel",
     "entropy_amount_share", "ex_rtn_max_daily", "fear_panel",

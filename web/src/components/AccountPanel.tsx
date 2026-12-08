@@ -1,7 +1,8 @@
-import { MetricStrip, Panel } from "./ui";
+import { MetricStrip } from "./ui";
 import type { LiveAccount } from "../types";
 import type { MetricItem } from "../utils/metrics";
-import { fmtMoney, fmtPct, fmtSignedPct, signClass } from "../utils/format";
+import type { rangeStats } from "../utils/series";
+import { fmtMoney, fmtNum, fmtPct, fmtSignedPct, signClass } from "../utils/format";
 
 const dateOf = (v: unknown) => (v ? String(v) : "—");
 
@@ -30,31 +31,58 @@ export function accountMetaLine(acc: LiveAccount): string {
     : `${base}${pendingTag}`;
 }
 
-/** 账户指标：与回测指标区分——这里是账户状态，不是绩效口径。 */
-export function accountMetricItems(acc: LiveAccount): MetricItem[] {
+/** 账户指标：融合实盘净值统计与仓位/资金状态（聚宽风格顶部紧凑栏）。 */
+export function accountMetricItems(acc: LiveAccount, eqStats?: ReturnType<typeof rangeStats> | null): MetricItem[] {
   const nHold = Number(acc.meta.n_holdings ?? acc.holdings.length);
   if (acc.kind === "alpha") {
     const ovRaw = Number(acc.meta.overlay_weight);
     const hasOv = Number.isFinite(ovRaw) && ovRaw > 0;
     const ovName = acc.meta.overlay ? String(acc.meta.overlay) : "overlay";
     const isCut = hasOv && ovRaw < 0.999;
+    const cashRatio = typeof acc.meta.cash_ratio === "number" ? acc.meta.cash_ratio : null;
+    const posRatio = cashRatio == null ? null : Math.max(0, 1 - cashRatio);
+    const mddSub =
+      eqStats?.mddStart && eqStats?.mddEnd ? `${eqStats.mddStart.slice(2)} ~ ${eqStats.mddEnd.slice(2)}` : undefined;
+    const totalRet = eqStats?.ret ?? (typeof acc.meta.portfolio_ret === "number" ? acc.meta.portfolio_ret : null);
     return [
       {
-        label: "账户收益",
-        value: fmtSignedPct(acc.meta.portfolio_ret),
-        tone: signClass(acc.meta.portfolio_ret) as MetricItem["tone"],
+        label: "累计收益",
+        value: fmtSignedPct(totalRet),
+        tone: signClass(totalRet) as MetricItem["tone"],
         sub: acc.meta.since ? `自 ${String(acc.meta.since)}` : undefined,
       },
-      { label: "持仓", value: `${nHold} 只` },
-      { label: "本金", value: fmtMoney(acc.meta.capital) },
-      { label: "现金占比", value: fmtPct(acc.meta.cash_ratio, 1) },
+      ...(eqStats
+        ? [
+            {
+              label: "年化收益",
+              value: fmtSignedPct(eqStats.ann, 1),
+              tone: signClass(eqStats.ann) as MetricItem["tone"],
+            },
+            { label: "夏普比率", value: fmtNum(eqStats.sharpe, 2) },
+            {
+              label: "最大回撤",
+              value: eqStats.mdd == null ? "—" : fmtPct(Math.abs(eqStats.mdd), 1),
+              sub: mddSub,
+            },
+          ]
+        : []),
+      {
+        label: "仓位占比",
+        value: fmtPct(posRatio, 1),
+        sub: cashRatio != null ? `现金 ${fmtPct(cashRatio, 1)}` : undefined,
+      },
+      {
+        label: "账户本金",
+        value: fmtMoney(acc.meta.capital),
+        sub: `当前持仓 ${nHold} 只`,
+      },
       ...(hasOv
         ? [
             {
-              label: "目标仓位",
+              label: "策略风控仓位",
               value: fmtPct(ovRaw, 0),
-              tone: (isCut ? "down" : "") as MetricItem["tone"],
-              sub: isCut ? `${ovName} 过热降仓` : `${ovName} 满仓`,
+              tone: (isCut ? "warn" : "") as MetricItem["tone"],
+              sub: isCut ? `${ovName} 过热降仓` : `${ovName} 满仓运行`,
             },
           ]
         : []),
@@ -62,20 +90,26 @@ export function accountMetricItems(acc: LiveAccount): MetricItem[] {
   }
   if (acc.kind === "etf") {
     return [
-      { label: "持仓", value: `${nHold} 只` },
-      { label: "ETF 池", value: `${String(acc.meta.pool_size || 50)} 只` },
-      { label: "本金", value: fmtMoney(acc.meta.capital) },
+      { label: "当前持仓", value: `${nHold} 只` },
+      { label: "账户本金", value: fmtMoney(acc.meta.capital) },
+      { label: "候选 ETF 池", value: `${String(acc.meta.pool_size || 50)} 只` },
     ];
   }
   return [
-    { label: "总本金", value: fmtMoney(acc.meta.capital) },
-    { label: "现金", value: fmtMoney(acc.meta.cash) },
-    { label: "在途持仓", value: `${nHold} 只` },
+    { label: "当前持仓", value: `${nHold} 只`, sub: "在途事件持仓" },
+    { label: "账户本金", value: fmtMoney(acc.meta.capital) },
+    { label: "可用现金", value: fmtMoney(acc.meta.cash) },
   ];
 }
 
-export function AccountMetrics({ account }: { account: LiveAccount }) {
-  return <MetricStrip items={accountMetricItems(account)} auto />;
+export function AccountMetrics({
+  account,
+  eqStats,
+}: {
+  account: LiveAccount;
+  eqStats?: ReturnType<typeof rangeStats> | null;
+}) {
+  return <MetricStrip items={accountMetricItems(account, eqStats)} flat auto />;
 }
 
 export function HoldingsTable({ account }: { account: LiveAccount }) {

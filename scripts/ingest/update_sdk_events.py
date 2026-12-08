@@ -75,6 +75,27 @@ REPORT_PERIOD_TABLES = {"profit_notice", "profit_express"}
 ROLLING_TABLES: dict[str, tuple[int, int]] = {"equity_restricted": (120, 400)}
 
 
+_CODE_CANDIDATES: tuple[str, ...] = ("code", "market_code", "security_code", "_code")
+_DATE_COLS: frozenset[str] = frozenset({
+    "report_period", "ann_date", "trade_date", "first_ann_date", "list_date",
+})
+
+
+def _inject_code_col(df: pd.DataFrame, fallback_code: str | None = None) -> pd.DataFrame:
+    """确保长表含标准化 ``code`` 列（支持 DataFrame 与 dict 两种 SDK 返回形态）。"""
+    d = df.copy()
+    if "code" not in d.columns:
+        lower = {c.lower(): c for c in d.columns}
+        for cand in _CODE_CANDIDATES:
+            if cand in lower:
+                d["code"] = d[lower[cand]]
+                break
+        else:
+            if fallback_code is not None:
+                d["code"] = str(fallback_code)
+    return d
+
+
 def _norm(raw) -> pd.DataFrame:
     """SDK 返回的 {code: DataFrame} / DataFrame → 统一长表（注入 code 列）。"""
     if isinstance(raw, dict):
@@ -82,23 +103,25 @@ def _norm(raw) -> pd.DataFrame:
         for code, df in (raw or {}).items():
             if df is None or (hasattr(df, "empty") and df.empty):
                 continue
-            d = df.copy()
-            for c in ("MARKET_CODE", "_code"):
-                if c in d.columns and "code" not in d.columns:
-                    d["code"] = d[c]
-            frames.append(d)
+            frames.append(_inject_code_col(df, fallback_code=str(code)))
         return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
-    return raw if raw is not None else pd.DataFrame()
+    if raw is None or (hasattr(raw, "empty") and raw.empty):
+        return pd.DataFrame()
+    return _inject_code_col(raw)
 
 
 def _map_columns(incr: pd.DataFrame, cache_cols: list[str]) -> pd.DataFrame:
     """SDK 原始列 → 缓存 schema（大小写不敏感 + 别名；缓存多出的列补 NaN）。
 
-    别名：SDK 的 ``REPORTING_PERIOD`` ↔ 缓存的 ``report_period``（财务/预告/
-    快报族的报告期列名不一致，2026-11-28 实测——纯小写匹配会整列落 NaN，
-    日期解析把整批增量丢光）。
+    别名：SDK 的 ``REPORTING_PERIOD`` ↔ 缓存的 ``report_period``，
+    ``MARKET_CODE`` / ``SECURITY_CODE`` / ``_code`` ↔ ``code``。
     """
-    aliases = {"reporting_period": "report_period"}
+    aliases = {
+        "reporting_period": "report_period",
+        "market_code": "code",
+        "security_code": "code",
+        "_code": "code",
+    }
     lower = {c.lower(): c for c in incr.columns}
     for a, b in aliases.items():
         if a in lower and b not in lower:
@@ -117,21 +140,29 @@ def _map_columns(incr: pd.DataFrame, cache_cols: list[str]) -> pd.DataFrame:
 
 def _cast_to_cache(out: pd.DataFrame, cache: pd.DataFrame,
                    date_col: str) -> pd.DataFrame:
-    """增量列对齐缓存 dtype：日期列归一到 epoch 微秒 / datetime64。"""
+    """增量列对齐缓存 dtype：所有日期列统一归一到 epoch 微秒 / datetime64。"""
     for col in out.columns:
         cd = cache[col].dtype
-        if col == date_col or (pd.api.types.is_datetime64_any_dtype(cd)
-                               and col in ("report_period", "ann_date",
-                                           "trade_date", "first_ann_date")):
+        is_date_col = (
+            col == date_col
+            or (
+                col in _DATE_COLS
+                and (
+                    pd.api.types.is_datetime64_any_dtype(cd)
+                    or (pd.api.types.is_integer_dtype(cd) and not pd.api.types.is_bool_dtype(cd))
+                )
+            )
+        )
+        if is_date_col:
             d = to_datetime_col(out[col])
             bad = int(d.isna().sum())
-            if bad:
+            if bad and col in (date_col, "ann_date"):
                 log.warning("%s: %d 行日期无法解析，丢弃", col, bad)
-                out = out[d.notna()]
-                d = d[d.notna()]
+                out = out.loc[d.notna()].copy()
+                d = d.loc[d.notna()]
             if pd.api.types.is_datetime64_any_dtype(cd):
                 out[col] = d.astype(cd)
-            else:  # 缓存用 int64 epoch 微秒
+            else:  # 缓存用 int64 epoch 微秒（NaT 自动映射为 int64 最小值）
                 out[col] = d.values.astype("datetime64[us]").astype("int64")
         elif pd.api.types.is_integer_dtype(cd) \
                 and not pd.api.types.is_bool_dtype(cd):
@@ -201,7 +232,19 @@ def update_table(ds, cache_root: Path, name: str, end: dt.date,
         log.info("[%s] 服务端无增量行", name)
         return {"name": name, "pulled": 0, "added": 0}
     incr = _map_columns(incr, list(cache.columns))
+    if "code" in cache.columns:
+        na_code = int(incr["code"].isna().sum())
+        if na_code == len(incr):
+            raise RuntimeError(
+                f"[{name}] SDK 增量 {len(incr)} 行全部缺失 code 列，拒绝写入损坏数据"
+            )
+        if na_code:
+            log.warning("[%s] 丢弃 %d/%d 条缺失 code 的增量行", name, na_code, len(incr))
+            incr = incr.loc[incr["code"].notna()].copy()
     incr = _cast_to_cache(incr, cache, date_col)
+    if incr.empty:
+        log.warning("[%s] 清洗后增量为空，跳过写入", name)
+        return {"name": name, "pulled": 0, "added": 0}
 
     merged = pd.concat([cache, incr], ignore_index=True)
     before = len(merged)

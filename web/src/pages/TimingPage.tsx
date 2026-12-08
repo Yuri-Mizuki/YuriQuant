@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { EChartsOption } from "echarts";
 import { EChart } from "../components/EChart";
-import { Kpi, Panel, PageHead } from "../components/ui";
+import { MetricStrip, Panel, PageHead } from "../components/ui";
 import type { TimingData } from "../types";
 import { fmtNum, fmtPct } from "../utils/format";
 import { ACCENT, MUTED, UP } from "../utils/colors";
@@ -73,7 +73,7 @@ export function TimingPage({ data, dark }: Props) {
         <span className="meta num">{data.as_of}</span>
       </PageHead>
       <div className="meta" style={{ marginBottom: 14 }}>
-        估值 + 趋势 + 波动三因子给出的参考仓位，与选股策略解耦；月频执行为主口径。
+        基于宏观估值、趋势与波动的独立市场仓位参考（与各股票策略自带的 overlay 风控解耦，月频执行为主口径）。
       </div>
 
       <div className="hero">
@@ -90,11 +90,17 @@ export function TimingPage({ data, dark }: Props) {
             沪深300 {(live * 100).toFixed(0)}% · 国债 {(100 - live * 100).toFixed(0)}%
           </div>
         </div>
-        <div className="hero-grid">
-          <Kpi label="估值仓位" value={fmtPct(d.w_val, 0)} />
-          <Kpi label="趋势加成" value={`${d.trend != null && d.trend >= 0 ? "+" : ""}${((d.trend ?? 0) * 100).toFixed(0)}pp`} />
-          <Kpi label="波动缩放" value={`×${fmtNum(d.scale, 2)}`} />
-          <Kpi label="月频执行" value={fmtPct(data.exec_weight, 0)} />
+        <div className="hero-grid" style={{ display: "block" }}>
+          <MetricStrip
+            cols={2}
+            compact
+            items={[
+              { label: "估值仓位", value: fmtPct(d.w_val, 0) },
+              { label: "趋势加成", value: `${d.trend != null && d.trend >= 0 ? "+" : ""}${((d.trend ?? 0) * 100).toFixed(0)}pp` },
+              { label: "波动缩放", value: `×${fmtNum(d.scale, 2)}` },
+              { label: "月频执行", value: fmtPct(data.exec_weight, 0) },
+            ]}
+          />
         </div>
       </div>
 

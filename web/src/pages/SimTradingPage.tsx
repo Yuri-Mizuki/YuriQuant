@@ -1,25 +1,29 @@
 import { useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
 import { EChart } from "../components/EChart";
-import { Panel } from "../components/ui";
+import { Panel, Seg } from "../components/ui";
 import { StrategyHeader, type StrategyMode } from "../components/StrategyHeader";
 import { AccountMetrics, HoldingsTable, accountMetaLine } from "../components/AccountPanel";
 import type { LiveAccount, OverviewData } from "../types";
 import { fmtPct, fmtSignedPct, signClass } from "../utils/format";
 import { DOWN, UP } from "../utils/colors";
+import { rangeStats, SIM_RANGES, sliceRange, type RangeKey } from "../utils/series";
 
 interface Props {
   strategyKey: string;
   account: LiveAccount;
   overview: OverviewData;
+  dark: boolean;
   onMode: (m: StrategyMode) => void;
   onBack: () => void;
 }
 
-/** 模拟交易页面：单页自上而下 = 账户状态 → 期次记录 → 持仓明细 → 成交记录。 */
-export function SimTradingPage({ strategyKey, account, overview, onMode, onBack }: Props) {
+/** 模拟交易页面：单页自上而下 = 账户状态 → 收益曲线 → 期次记录 → 持仓明细 → 成交记录。 */
+export function SimTradingPage({ strategyKey, account, overview, dark, onMode, onBack }: Props) {
   const [pickTrade, setPickTrade] = useState("");
   const [pickSnap, setPickSnap] = useState("");
+  const [range, setRange] = useState<RangeKey>("all");
+  const [scale, setScale] = useState<"linear" | "log">("linear");
 
   const card = overview.cards.find((c) => c.key === strategyKey);
   const snapshots = account.history || [];
@@ -32,39 +36,74 @@ export function SimTradingPage({ strategyKey, account, overview, onMode, onBack 
   const shown = snapshot ? { ...account, meta: snapshot.meta, holdings: snapshot.holdings } : account;
 
   const equity = account.equity;
-  const equityOption = useMemo<EChartsOption | null>(() => {
+  const slicedEq = useMemo(() => {
     if (!equity?.dates.length) return null;
-    const rets = equity.values.map((v) => (v == null ? null : Number(((v - 1) * 100).toFixed(2))));
+    return sliceRange({ dates: equity.dates, values: equity.values, dd: equity.dd }, range);
+  }, [equity, range]);
+
+  const eqStats = useMemo(
+    () => (slicedEq ? rangeStats(slicedEq.values, slicedEq.dates) : null),
+    [slicedEq],
+  );
+
+  const equityOption = useMemo<EChartsOption | null>(() => {
+    if (!slicedEq?.dates.length) return null;
+    const isLog = scale === "log";
+    const fmtPoint = (v: number | null | undefined) => {
+      if (v == null) return null;
+      return isLog ? Number(v.toFixed(4)) : Number(((v - 1) * 100).toFixed(2));
+    };
+    const mddMarks: { name: string; coord: [string, number]; itemStyle: { color: string } }[] = [];
+    if (eqStats?.mddStartIdx != null && eqStats?.mddEndIdx != null) {
+      const sVal = fmtPoint(slicedEq.values[eqStats.mddStartIdx]);
+      const eVal = fmtPoint(slicedEq.values[eqStats.mddEndIdx]);
+      if (sVal != null) mddMarks.push({ name: "回撤起点", coord: [slicedEq.dates[eqStats.mddStartIdx], sVal], itemStyle: { color: DOWN } });
+      if (eVal != null) mddMarks.push({ name: "回撤低点", coord: [slicedEq.dates[eqStats.mddEndIdx], eVal], itemStyle: { color: DOWN } });
+    }
     return {
-      tooltip: { trigger: "axis", valueFormatter: (v) => `${v}%` },
+      tooltip: {
+        trigger: "axis",
+        valueFormatter: (v) => (v == null ? "—" : isLog ? `${v}` : `${v}%`),
+      },
+      axisPointer: { link: [{ xAxisIndex: "all" }] },
       legend: { top: 0, right: 0, itemWidth: 12, itemHeight: 2 },
       grid: [
-        { left: 48, right: 20, top: 30, height: "58%" },
-        { left: 48, right: 20, top: "78%", height: "16%" },
+        { left: 52, right: 20, top: 28, height: "50%" },
+        { left: 52, right: 20, top: "64%", height: "16%" },
       ],
       xAxis: [
-        { type: "category", data: equity.dates, boundaryGap: false, axisLabel: { show: false } },
-        { type: "category", data: equity.dates, boundaryGap: false, gridIndex: 1 },
+        { type: "category", data: slicedEq.dates, boundaryGap: false, axisLabel: { show: false } },
+        { type: "category", data: slicedEq.dates, boundaryGap: false, gridIndex: 1 },
       ],
       yAxis: [
-        { type: "value", scale: true, axisLabel: { formatter: "{value}%" } },
-        { type: "value", gridIndex: 1, max: 0, axisLabel: { formatter: "{value}%" } },
+        isLog
+          ? { type: "log", scale: true, axisLabel: { formatter: (v: number) => `${v.toFixed(2)}x` } }
+          : { type: "value", scale: true, axisLabel: { formatter: "{value}%" } },
+        { type: "value", gridIndex: 1, max: 0, splitNumber: 2, axisLabel: { formatter: "{value}%" } },
+      ],
+      dataZoom: [
+        { type: "inside", xAxisIndex: [0, 1], start: 0, end: 100 },
+        { type: "slider", xAxisIndex: [0, 1], height: 18, bottom: 6 },
       ],
       series: [
         {
-          name: "账户净值",
+          name: "账户收益",
           type: "line",
-          data: rets,
+          data: slicedEq.values.map(fmtPoint),
           showSymbol: false,
           lineStyle: { width: 2, color: UP },
           itemStyle: { color: UP },
+          areaStyle: isLog ? undefined : { color: "rgba(229,72,77,0.06)" },
+          markPoint: mddMarks.length
+            ? { symbol: "circle", symbolSize: 7, label: { show: false }, data: mddMarks }
+            : undefined,
         },
         {
           name: "回撤",
           type: "line",
           xAxisIndex: 1,
           yAxisIndex: 1,
-          data: equity.dd.map((v) => (v == null ? null : Number((v * 100).toFixed(2)))),
+          data: (slicedEq.dd || []).map((v) => (v == null ? null : Number((v * 100).toFixed(2)))),
           showSymbol: false,
           lineStyle: { width: 1.2, color: DOWN },
           itemStyle: { color: DOWN },
@@ -72,7 +111,7 @@ export function SimTradingPage({ strategyKey, account, overview, onMode, onBack 
         },
       ],
     };
-  }, [equity]);
+  }, [slicedEq, scale, eqStats]);
 
   return (
     <div>
@@ -86,19 +125,34 @@ export function SimTradingPage({ strategyKey, account, overview, onMode, onBack 
         onBack={onBack}
       />
 
-      <AccountMetrics account={account} />
+      <AccountMetrics account={account} eqStats={eqStats} />
 
       {equityOption && (
-        <Panel title="账户净值 · 回撤">
-          <EChart option={equityOption} height={320} dark={false} />
-          <div className="meta" style={{ marginTop: 8 }}>
-            与「回测」页同一条链（同一策略、成本、整手、周频 overlay），净值含现金与交易成本。
+        <Panel title="历史收益 · 回撤" extra="含现金与交易成本 · 绿点为最大回撤起止">
+          <div className="chart-toolbar">
+            <div className="chart-toolbar-left">
+              <Seg items={SIM_RANGES} value={range} onChange={setRange} />
+              <Seg<"linear" | "log">
+                items={[
+                  { key: "linear", label: "普通轴" },
+                  { key: "log", label: "对数轴" },
+                ]}
+                value={scale}
+                onChange={setScale}
+              />
+            </div>
+            {slicedEq && (
+              <span className="meta num">
+                {slicedEq.dates[0]} ~ {slicedEq.dates[slicedEq.dates.length - 1]}
+              </span>
+            )}
           </div>
+          <EChart option={equityOption} height={380} dark={dark} />
         </Panel>
       )}
 
       {snapshots.length > 0 && (
-        <Panel title="期次记录">
+        <Panel title="期次记录" extra={snapshots.length > 1 ? "点击行切换下方持仓明细" : undefined}>
           <div className="table-wrap">
             <table className="dt">
               <thead>
@@ -113,7 +167,11 @@ export function SimTradingPage({ strategyKey, account, overview, onMode, onBack 
               </thead>
               <tbody>
                 {[...snapshots].reverse().map((s) => (
-                  <tr key={s.date}>
+                  <tr
+                    key={s.date}
+                    className={`clickable ${s.date === snapDate ? "selected" : ""}`}
+                    onClick={() => setPickSnap(s.date)}
+                  >
                     <td className="num">{s.date}</td>
                     <td className="num">{String(s.meta.exec_date ?? "—")}</td>
                     <td className="num">{String(s.meta.mark_date ?? "—")}</td>
@@ -128,8 +186,7 @@ export function SimTradingPage({ strategyKey, account, overview, onMode, onBack 
             </table>
           </div>
           <div className="meta" style={{ marginTop: 10 }}>
-            已沉淀 {snapshots.length} 期快照；收益均为**账户开仓以来**累计（不按期重置）。
-            逐日账户权益即上方净值曲线（同一份 equity 序列）。
+            已沉淀 {snapshots.length} 期快照；收益均为 <strong>账户开仓以来</strong> 累计（不按期重置）。
           </div>
         </Panel>
       )}
@@ -161,7 +218,7 @@ export function SimTradingPage({ strategyKey, account, overview, onMode, onBack 
               <tbody>
                 {account.pending_orders.map((p, i) => {
                   const side = String(p.side ?? "").toUpperCase();
-                  const badgeCls = side === "BUY" ? "active" : side === "SELL" ? "event" : "";
+                  const badgeCls = side === "BUY" ? "buy" : side === "SELL" ? "sell" : "";
                   const sideLabel = side === "BUY" ? "买入" : side === "SELL" ? "卖出" : "持有";
                   const delta = Number(p.delta_shares ?? 0);
                   return (
@@ -239,7 +296,7 @@ export function SimTradingPage({ strategyKey, account, overview, onMode, onBack 
                 {tradeRows.map((r, i) => (
                   <tr key={i}>
                     <td>
-                      <span className={`badge ${r.side === "buy" ? "active" : "event"}`}>
+                      <span className={`badge ${r.side === "buy" ? "buy" : "sell"}`}>
                         {r.side === "buy" ? "买入" : "卖出"}
                       </span>
                     </td>

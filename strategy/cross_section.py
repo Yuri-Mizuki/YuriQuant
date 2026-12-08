@@ -35,6 +35,34 @@ from strategy.base import Strategy
 
 
 # ---------------------------------------------------------------------------
+# 板块交易权限过滤（2026-12-08 新增：对齐小资金账户实盘权限）
+# ---------------------------------------------------------------------------
+_VALID_BOARDS = frozenset({"star", "bj", "chinext", "cyb"})
+
+
+def _is_excluded_code(code: str, boards: tuple[str, ...]) -> bool:
+    c = str(code).upper()
+    for b in boards:
+        if b == "star" and c.startswith(("688", "689")):
+            return True
+        if b == "bj" and (c.endswith(".BJ") or c.startswith(("43", "83", "87", "88", "920"))):
+            return True
+        if b in ("chinext", "cyb") and c.startswith(("300", "301")):
+            return True
+    return False
+
+
+def filter_excluded_boards(
+    vals: pd.Series, exclude_boards: tuple[str, ...] | None
+) -> pd.Series:
+    """剔除无交易权限的板块标的（在排名前执行，避免无效标的占去 TopK 与行业名额）。"""
+    if not exclude_boards or vals.empty:
+        return vals
+    keep = [not _is_excluded_code(c, exclude_boards) for c in vals.index]
+    return vals.loc[keep]
+
+
+# ---------------------------------------------------------------------------
 # 确定性 top-k 选取（模块内共用，tie 语义的唯一实现）
 # ---------------------------------------------------------------------------
 def rank_desc(vals: pd.Series) -> pd.Series:
@@ -242,7 +270,8 @@ class SectorCappedBufferedTopKLongOnly(Strategy):
     def __init__(self, sectors: pd.DataFrame, k: int = 8, exit_mult: float = 1.0,
                  max_per_sector: int = 1, min_holdings: int = 1,
                  gross_exposure: float = 1.0, fill_to_k: bool = False,
-                 min_sectors: int = 0, sector_rank_mult: float = 3.0):
+                 min_sectors: int = 0, sector_rank_mult: float = 3.0,
+                 exclude_boards: tuple[str, ...] | list[str] | None = None):
         if k <= 0:
             raise ValueError(f"k 必须为正: {k}")
         if exit_mult < 1.0:
@@ -259,6 +288,10 @@ class SectorCappedBufferedTopKLongOnly(Strategy):
             raise ValueError(f"min_sectors({min_sectors}) 不能超过 k({k})")
         if sector_rank_mult < 1.0:
             raise ValueError(f"sector_rank_mult 必须 ≥ 1: {sector_rank_mult}")
+        boards = tuple(str(b).strip().lower() for b in (exclude_boards or ()))
+        bad_boards = [b for b in boards if b not in _VALID_BOARDS]
+        if bad_boards:
+            raise ValueError(f"未知 exclude_boards: {bad_boards}，可选 {sorted(_VALID_BOARDS)}")
         self.sectors = sectors
         self.k = int(k)
         self.exit_mult = float(exit_mult)
@@ -268,11 +301,13 @@ class SectorCappedBufferedTopKLongOnly(Strategy):
         self.fill_to_k = bool(fill_to_k)
         self.min_sectors = int(min_sectors)
         self.sector_rank_mult = float(sector_rank_mult)
+        self.exclude_boards = boards
         self._prev: set = set()
         self.name = (f"sector_buffered_topk_{k}_{exit_mult}_m{max_per_sector}"
                      f"_h{min_holdings}_g{gross_exposure:g}"
                      f"{'_fillk' if fill_to_k else ''}"
-                     f"{f'_ms{min_sectors}x{sector_rank_mult:g}' if min_sectors else ''}")
+                     f"{f'_ms{min_sectors}x{sector_rank_mult:g}' if min_sectors else ''}"
+                     f"{f'_ex' + '_'.join(boards) if boards else ''}")
 
     def seed_holdings(self, codes) -> None:
         """把上一期的实际持仓灌入缓冲带状态（**仅单期推理/生产出榜用**）。
@@ -289,7 +324,7 @@ class SectorCappedBufferedTopKLongOnly(Strategy):
 
     def get_weights_at(self, date: pd.Timestamp,
                        factor_values: pd.Series) -> pd.Series:
-        vals = factor_values.dropna()
+        vals = filter_excluded_boards(factor_values.dropna(), self.exclude_boards)
         if vals.empty:
             self._prev = set()
             return pd.Series(dtype=float)

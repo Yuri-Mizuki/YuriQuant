@@ -22,57 +22,139 @@ log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1]
 
 # ---------------------------------------------------------------------------
-# 1) 家族清单（唯一真源）
+# 1) 在线 13 族原子键集与衍生家族清单（全项目唯一真源）
 # ---------------------------------------------------------------------------
-HOLDER_SETS: frozenset[str] = frozenset({
-    "holder_num_chg", "holder_num_yoy", "inst_holding",
-    "top10_hhi", "top10_holding", "top1_holding", "top5_holding",
-})
+#: 具备日频在线尾部计算路径的 13 个因子族清单（scripts/builders/registry.py 直接复用）。
+#: 凡不在此白名单（量价前缀 ∪ 12 个显式在线族）内的因子一律视为纯离线因子。
+ALPHA_PREFIXES: tuple[str, ...] = ("alpha101_", "alpha158_", "alpha191_", "alpha360_")
 
-FUNDAMENTAL_SETS: frozenset[str] = frozenset({
-    # ln_mktcap 属纯 Barra Size 风险暴露，不归入基本面族（否则 ortho_fundind 覆盖层会
-    # 跳过市值中性化使其以 corr=+0.898 漏回模型并抢占基本面保留席位；float_ratio 与市值
-    # 基本正交 corr=+0.070，作为筹码结构特征保留）。
-    "float_ratio",
+FUNDAMENTAL_KEYS: frozenset[str] = frozenset({
+    "ln_mktcap", "float_mktcap", "float_ratio",
     "ep_ttm", "bp", "sp_ttm", "pcf_ttm", "pcf", "fcf_yield", "netcf_yield", "peg",
-    "div_yield", "div_yield_ttm", "div_payout_ratio",
-    "roe_ttm", "roa_ttm", "gross_margin", "net_margin", "accruals", "roic_ttm",
-    "fin_exp_ratio_ttm", "asset_turnover_ttm", "inv_turnover_ttm", "recv_turnover_ttm",
-    "leverage", "rev_growth_yoy", "np_growth_yoy", "np_growth_sq_yoy", "np_growth_sq_qoq",
+    "roe_ttm", "roa_ttm", "gross_margin", "net_margin", "accruals", "leverage",
+    "asset_turnover_ttm", "inv_turnover_ttm", "recv_turnover_ttm", "fin_exp_ratio_ttm",
+    "rev_growth_yoy", "np_growth_yoy", "np_growth_sq_yoy", "np_growth_sq_qoq",
     "rev_growth_sq_yoy", "rev_growth_sq_qoq", "oppro_growth_sq_yoy", "oppro_growth_sq_qoq",
-    "np_ded_growth_ttm_yoy", "cfo_growth_ttm_yoy",
-    "goodwill_ratio", "pledge_ratio", "pledge_holder_ratio", "frozen_ratio",
-    "profit_notice_chg", "profit_express_np_yoy", "profit_express_rev_yoy",
+    "np_ded_growth_ttm_yoy", "cfo_growth_ttm_yoy", "roic_ttm",
+    "div_yield", "div_yield_ttm", "div_payout_ratio",
+})
+HOLDER_NUM_KEYS: frozenset[str] = frozenset({"holder_num_chg", "holder_num_yoy"})
+HOLDER_TOP_KEYS: frozenset[str] = frozenset({
+    "top1_holding", "top5_holding", "top10_holding", "top10_hhi", "inst_holding",
+})
+PLEDGE_KEYS: frozenset[str] = frozenset({
+    "goodwill_ratio", "pledge_ratio", "pledge_holder_ratio",
+    "frozen_ratio", "profit_notice_chg", "profit_express_np_yoy",
+    "profit_express_rev_yoy",
+})
+CONSTRUCTED_KEYS: frozenset[str] = frozenset({
     "np_ded_ratio", "main_profit_ratio", "ebit_margin",
     "altman_zscore", "debt_to_ebitda", "interest_coverage",
     "np_rev_gap", "rev_recv_gap", "cfo_to_np",
     "margin_delta_ttm", "np_accel_sq", "roe_vol_pit",
     "risky_asset_ratio", "div_growth_yoy", "div_consecutive_years",
-    "sue_q", "asset_growth_yoy", "capex_intensity", "spsr", "bonus_freq_3y",
-    "ccc", "report_delay", "piotroski_f", "inv_rev_gap",
 })
-
-FUNDAMENTAL_FAMILY_SETS: frozenset[str] = HOLDER_SETS | FUNDAMENTAL_SETS
-
-ALT_EVENT_SETS: frozenset[str] = frozenset({
+P5_KEYS: frozenset[str] = frozenset({
+    "sue_q", "asset_growth_yoy", "capex_intensity", "spsr",
+    "bonus_freq_3y", "ccc", "report_delay", "piotroski_f", "inv_rev_gap",
+})
+STYLE_KEYS: frozenset[str] = frozenset({
+    "rd_exp_ratio_ttm", "current_ratio", "cfo_to_rev_ttm",
+    "rd_to_assets_ttm", "selling_exp_ratio_ttm", "admin_exp_ratio_ttm",
+    "debt_to_assets", "noncur_liab_ratio", "quick_ratio", "cash_ratio",
+    "ebitda_margin_ttm", "op_income_margin_ttm", "goodwill_to_equity",
+    "tangible_asset_ratio", "intangible_ratio",
+    "cfo_to_assets_ttm", "cfo_to_debt_ttm",
+})
+EVENT_KEYS: frozenset[str] = frozenset({
     "notice_sue", "notice_profit_ttm", "notice_forecast_hit",
     "express_profit_yoy", "express_rev_yoy", "express_reporting",
-    "unlock_ratio_20d", "sue_notice_cs", "sue_notice_20d",
-    "sue_express_cs", "sue_express_20d",
+    "unlock_ratio_20d",
 })
-ALT_FLOW_SETS: frozenset[str] = frozenset({
-    "lhb_net_buy", "lhb_count_20d", "lhb_net_20d",
-    "block_amt_20d", "block_vol_20d", "block_disc_1d", "block_disc_20d",
-    "block_prem_20d", "margin_bal_chg_5d", "margin_bal_chg_20d",
+SUE_PLEDGE_KEYS: frozenset[str] = frozenset({
+    "sue_notice_cs", "sue_notice_20d", "sue_express_cs", "sue_express_20d",
+    "pledge_chg_20d", "pledge_frn_density", "pledge_holder_density",
+})
+MARGIN_KEYS: frozenset[str] = frozenset({
+    "margin_bal_chg_5d", "margin_bal_chg_20d",
     "financing_chg_1d", "securities_chg_1d",
 })
-ALT_STATUS_SETS: frozenset[str] = frozenset({
+MONEYFLOW_KEYS: frozenset[str] = frozenset({
+    "lhb_net_buy", "lhb_count_20d", "lhb_net_20d",
+    "block_amt_20d", "block_vol_20d",
+})
+DISC_HOLDER_DYN_KEYS: frozenset[str] = frozenset({
+    "block_disc_1d", "block_disc_20d", "block_prem_20d",
+    "top10_hold_chg", "holder_stability",
+})
+STATUS_KEYS: frozenset[str] = frozenset({
     "suspend_ratio_60d", "suspend_count_60d", "is_st", "st_days", "limit_pos",
 })
+FD_DAILY_KEYS: frozenset[str] = frozenset({
+    "fd_tcc", "fd_tcc_g", "fd_grp_abn", "fd_rnbr", "fd_csad21", "fd_mmd21",
+    "fd_tr_resid", "fd_utr", "fd_ind_mom", "fd_price_delay", "fd_abn_ret_max",
+    "fd_net_cent", "fd_emo_spill", "fd_illiq_ds", "fd_umr_tr", "fd_umr_trv",
+    "fd_fear_std", "fd_attn_spill",
+})
+FD_MINUTE_KEYS: frozenset[str] = frozenset({
+    "fd_ent30", "fd_hf_cs", "fd_smart_vwap", "fd_net_support",
+    "fd_pk_ridge", "fd_pk_cnt", "fd_main_vol_up", "fd_ds_std", "fd_ds_vol",
+    "fd_sigup_pvr", "fd_sigup_pvr_s", "fd_dazzle_vol", "fd_dazzle_ret", "fd_undercurrent",
+    "fd_jump", "fd_mod_amp", "fd_traj_illiq", "fd_corr_lagret_tr", "fd_corr_lagret_amt",
+    "fd_foc_vol", "fd_foc_amt", "fd_ifle", "fd_elastic", "fd_lcp",
+    "fd_rev_imp_pos", "fd_amt_lead", "fd_ex_rtn_max5", "fd_wind_tide",
+})
+IM_MICRO_KEYS: frozenset[str] = frozenset({
+    "im_rv_20d", "im_vol_of_vol_20d", "im_rsj_20d", "im_rskew_20d", "im_rkurt_20d",
+    "im_ret_intra_20d", "im_ret_intra_5d", "im_ret_overnight_20d",
+    "im_ret_open30_20d", "im_ret_close30_20d", "im_am_pm_diff_20d",
+    "im_vwap_dev_20d", "im_pv_corr_20d", "im_pv_corr_std_20d", "im_ret_vol_corr_20d",
+    "im_up_vol_ratio_20d", "im_vol_open30_ratio_20d", "im_vol_close30_ratio_20d",
+    "im_vol_entropy_20d", "im_amihud_20d", "im_smart_money_20d", "im_smart_money_5d",
+})
+from factor.intraday_features import FEATURE_DOCS as _IM_STAT_DOCS  # noqa: E402
+IM_STAT_KEYS: frozenset[str] = frozenset(f"im_{k}" for k in _IM_STAT_DOCS)
+ONLINE_EXPLICIT_KEYS: frozenset[str] = (
+    FUNDAMENTAL_KEYS
+    | HOLDER_NUM_KEYS | HOLDER_TOP_KEYS
+    | PLEDGE_KEYS | CONSTRUCTED_KEYS | P5_KEYS | STYLE_KEYS
+    | EVENT_KEYS | SUE_PLEDGE_KEYS | MARGIN_KEYS
+    | MONEYFLOW_KEYS | DISC_HOLDER_DYN_KEYS | STATUS_KEYS
+    | FD_DAILY_KEYS | FD_MINUTE_KEYS | IM_MICRO_KEYS | IM_STAT_KEYS
+)
+
+# 衍生家族清单（由上方原子键集组合推导，不再手抄第二份）
+HOLDER_SETS: frozenset[str] = HOLDER_NUM_KEYS | HOLDER_TOP_KEYS
+# ln_mktcap / float_mktcap 属纯 Barra Size 暴露，不归入基本面族（否则 ortho_fundind
+# 覆盖层跳过市值中性化使其以 corr=+0.898 漏回模型并抢占基本面保留席位）。
+FUNDAMENTAL_SETS: frozenset[str] = (
+    (FUNDAMENTAL_KEYS - {"ln_mktcap", "float_mktcap"})
+    | PLEDGE_KEYS | CONSTRUCTED_KEYS | P5_KEYS
+)
+FUNDAMENTAL_FAMILY_SETS: frozenset[str] = HOLDER_SETS | FUNDAMENTAL_SETS
+
+ALT_EVENT_SETS: frozenset[str] = EVENT_KEYS | frozenset(
+    k for k in SUE_PLEDGE_KEYS if k.startswith("sue_")
+)
+ALT_FLOW_SETS: frozenset[str] = MONEYFLOW_KEYS | MARGIN_KEYS | frozenset(
+    k for k in DISC_HOLDER_DYN_KEYS if k.startswith("block_")
+)
+ALT_STATUS_SETS: frozenset[str] = STATUS_KEYS
 ALT_SUBFAMILIES: tuple[frozenset[str], ...] = (
     ALT_EVENT_SETS, ALT_FLOW_SETS, ALT_STATUS_SETS,
 )
 ALT_FAMILY_SETS: frozenset[str] = ALT_EVENT_SETS | ALT_FLOW_SETS | ALT_STATUS_SETS
+
+
+def is_online_computable(name: str) -> bool:
+    """判断因子名是否具备日频在线计算路径（精确白名单，与 registry.py 同源）。"""
+    s = str(name)
+    return s.startswith(ALPHA_PREFIXES) or s in ONLINE_EXPLICIT_KEYS
+
+
+def is_offline_only(name: str) -> bool:
+    """判断因子名是否无在线日更路径（精确白名单取反，避免黑名单漏拦新离线族）。"""
+    return not is_online_computable(name)
 
 
 # ---------------------------------------------------------------------------
@@ -211,6 +293,12 @@ __all__ = [
     "HOLDER_SETS", "FUNDAMENTAL_SETS", "FUNDAMENTAL_FAMILY_SETS",
     "ALT_EVENT_SETS", "ALT_FLOW_SETS", "ALT_STATUS_SETS",
     "ALT_SUBFAMILIES", "ALT_FAMILY_SETS",
+    "ALPHA_PREFIXES", "FUNDAMENTAL_KEYS", "HOLDER_NUM_KEYS", "HOLDER_TOP_KEYS",
+    "PLEDGE_KEYS", "CONSTRUCTED_KEYS", "P5_KEYS", "STYLE_KEYS",
+    "EVENT_KEYS", "SUE_PLEDGE_KEYS", "MARGIN_KEYS", "MONEYFLOW_KEYS",
+    "DISC_HOLDER_DYN_KEYS", "STATUS_KEYS", "FD_DAILY_KEYS",
+    "FD_MINUTE_KEYS", "IM_MICRO_KEYS", "IM_STAT_KEYS", "ONLINE_EXPLICIT_KEYS",
+    "is_online_computable", "is_offline_only",
     "pool_exclusions", "clear_pool_exclusions_cache",
     "neutralize_mode", "neutralize_factor_panel", "resolve_panel_path",
 ]

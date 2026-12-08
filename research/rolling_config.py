@@ -68,6 +68,8 @@ class RollingConfig:
             **({"alpha360_cap": s.alpha360_cap} if s.alpha360_cap >= 0 else {}),
             **({"quality_metric": s.quality_metric} if s.quality_metric != "ic" else {}),
             **({"ic_source": self.ic_source} if self.ic_source != "raw" else {}),
+            **({"online_only": "allowlist_v4"} if s.online_only else {}),
+            **({"reserved_max_corr": s.reserved_max_corr} if s.reserved_max_corr > 0.0 else {}),
         }
         return stable_fp(payload)
 

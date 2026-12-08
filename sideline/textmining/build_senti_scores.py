@@ -20,8 +20,8 @@ AI 41《基于BERT的分析师研报情感因子》(20210118) 流程：
   （后者本就按研报口径剔除）。
 
 用法（双分片并行，约 3 小时）：
-    python -m scripts.textmining.build_senti_scores --pool zz1000 --shard 0 --num-shards 2
-    python -m scripts.textmining.build_senti_scores --pool zz1000 --shard 1 --num-shards 2
+    python -m sideline.textmining.build_senti_scores --pool zz1000 --shard 0 --num-shards 2
+    python -m sideline.textmining.build_senti_scores --pool zz1000 --shard 1 --num-shards 2
 
 产出：
     reports/textmining/senti/features/senti_scores_{pool}.parquet
@@ -42,7 +42,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from data.atomic_io import write_parquet_atomic  # noqa: E402
 from scripts.common.cli_common import setup_logging  # noqa: E402
-from scripts.textmining._paths import Out  # noqa: E402
+from sideline.textmining._paths import Out  # noqa: E402
 
 OUT_DIR = Out("senti")
 log = setup_logging("senti_scores")

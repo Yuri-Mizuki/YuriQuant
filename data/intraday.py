@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Iterator, Sequence
 
@@ -241,6 +242,93 @@ class MinutePanelStore:
              cache_root: Path | str | None = None) -> "MinutePanelStore":
         """打开已构建的面板（等价于直接构造，语义更明确的读取入口）。"""
         return cls(panel_root(cache_root) / f"min{period}_{pool}", period, pool)
+
+    def append_long(self, minute_df: pd.DataFrame, *, float_dtype=np.float32) -> int:
+        """把增量分钟长表按年原子合并进当前稠密面板（仅重写受影响年份，幂等）。
+
+        仅写入已登记于 ``meta["codes"]`` 与 ``meta["bar_times"]`` 的列/时点；
+        当月新上市的零历史新股由月度全量 ``build_from_year_parts`` 统一扩列。
+        返回本次新增或更新的交易日数。
+        """
+        if minute_df is None or minute_df.empty:
+            return 0
+        df = _validate_long(minute_df)
+        kt = df.index.get_level_values("kline_time")
+        df = df.assign(
+            _day=kt.normalize(),
+            _hm=kt.strftime("%H%M"),
+            _code=df.index.get_level_values("code").astype(str),
+        )
+        code_ix = {c: i for i, c in enumerate(self.codes)}
+        bar_ix = {hm: i for i, hm in enumerate(self.bar_times)}
+        n_bars, n_codes = len(bar_ix), len(code_ix)
+
+        unseen_codes = set(df["_code"].unique()) - set(code_ix)
+        if unseen_codes:
+            log.info("append_long: 忽略 %d 只尚未入 meta 的新股（下次月度全量建面板自动扩列）",
+                     len(unseen_codes))
+        df = df[df["_code"].isin(code_ix) & df["_hm"].isin(bar_ix)]
+        if df.empty:
+            return 0
+
+        total_days = 0
+        years_touched = sorted(df["_day"].dt.year.unique())
+        meta_changed = False
+        for year in years_touched:
+            sub = df[df["_day"].dt.year == year]
+            new_days = sorted(int(d.strftime("%Y%m%d")) for d in sub["_day"].unique())
+            new_day_ix = {pd.Timestamp(str(d)).normalize(): i for i, d in enumerate(new_days)}
+            r_day = np.fromiter((new_day_ix[d] for d in sub["_day"]), dtype=np.int64, count=len(sub))
+            r_bar = np.fromiter((bar_ix[h] for h in sub["_hm"]), dtype=np.int64, count=len(sub))
+            r_code = np.fromiter((code_ix[c] for c in sub["_code"]), dtype=np.int64, count=len(sub))
+
+            ydir = self.root / f"y{int(year)}"
+            ydir.mkdir(parents=True, exist_ok=True)
+            days_path = ydir / _DAYS
+            old_days: list[int] = json.loads(days_path.read_text(encoding="utf-8")) if days_path.exists() else []
+            keep_old_pos = [i for i, d in enumerate(old_days) if d not in set(new_days)]
+            merged_days = [old_days[i] for i in keep_old_pos] + new_days
+            order = np.argsort(merged_days)
+            sorted_days = [int(merged_days[i]) for i in order]
+
+            for field in FIELDS:
+                add_arr = np.full((len(new_days), n_bars, n_codes), np.nan, dtype=float_dtype)
+                add_arr[r_day, r_bar, r_code] = sub[field].to_numpy(dtype=float_dtype)
+                dst = ydir / f"{field}.npy"
+                if old_days and dst.exists():
+                    # 全载入内存后关闭 mmap，避免 Windows os.replace 报句柄占用
+                    old_arr = np.load(dst, mmap_mode=None)
+                    if keep_old_pos:
+                        comb = np.concatenate([old_arr[keep_old_pos], add_arr], axis=0)
+                    else:
+                        comb = add_arr
+                    del old_arr
+                else:
+                    comb = add_arr
+                comb = comb[order]
+                tmp = dst.with_suffix(".npy.tmp")
+                with open(tmp, "wb") as fh:
+                    np.save(fh, comb)
+                os.replace(tmp, dst)
+
+            tmp_days = days_path.with_suffix(".json.tmp")
+            tmp_days.write_text(json.dumps(sorted_days), encoding="utf-8")
+            os.replace(tmp_days, days_path)
+
+            if int(year) not in self._meta["years"]:
+                self._meta["years"] = sorted(set(self._meta["years"]) | {int(year)})
+                self._years = [y for y in self._meta["years"] if (self.root / f"y{y}" / _DAYS).exists()]
+                meta_changed = True
+            total_days += len(new_days)
+            log.info("append_long y%d: +%d 日（总 %d 日，止 %d）",
+                     int(year), len(new_days), len(sorted_days), sorted_days[-1])
+
+        if meta_changed:
+            mp = self.root / _META
+            tmp_m = mp.with_suffix(".json.tmp")
+            tmp_m.write_text(json.dumps(self._meta, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp_m, mp)
+        return total_days
 
     # ------------------------------------------------------------------ 元信息
     @property

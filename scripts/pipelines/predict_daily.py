@@ -1,4 +1,4 @@
-"""日频增量模型预测步骤：续算 ``p2_aligned`` 8 份模型预测面板（GBDT + Ridge × h1/5/10/20）。
+"""日频增量模型预测步骤：续算 ``p2_online`` 8 份模型预测面板（GBDT + Ridge × h1/5/10/20）。
 
 设计（2026-12-06 日频闭环）
 -------------------------
@@ -29,6 +29,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
+import pickle
 import sys
 import time
 from pathlib import Path
@@ -59,20 +63,27 @@ from research.alla_common import (  # noqa: E402
     existence_mask,
     layer_panel_file,
 )
-from research.factor_pool import neutralize_factor_panel, pool_exclusions  # noqa: E402
+from research.factor_pool import (  # noqa: E402
+    is_offline_only,
+    neutralize_factor_panel,
+    pool_exclusions,
+)
 from research.focus_portfolio import (  # noqa: E402
     DEFAULT_PRED_DIR,
     P2_HORIZONS,
     P2_MODEL_WEIGHTS,
 )
-from research.live_scoring import DEFAULT_WINDOW, MIN_TRAIN, load_selection  # noqa: E402
+from research.live_scoring import (  # noqa: E402
+    DEFAULT_WINDOW,
+    MIN_TRAIN,
+    load_selection,
+    select_train_days as _select_train_days,
+)
 from scripts.builders.registry import compute_tail_features, load_long_tables  # noqa: E402
 from scripts.common.cli_common import setup_logging  # noqa: E402
 
 log = setup_logging("predict_daily")
 
-#: 依赖分钟线或链外离线构建、无日频在线计算路径的因子前缀
-OFFLINE_ONLY_PREFIXES: tuple[str, ...] = ("fd_", "im_", "llm_", "e4_", "senti_")
 #: 在线计算新日期特征时的最小滚动预热交易日数（覆盖 252d / 60d 窗口 + 缓冲）
 ONLINE_WARMUP_DAYS = 320
 
@@ -176,6 +187,8 @@ def _build_hybrid_features(
     train_dates: pd.DatetimeIndex,
     predict_dates: pd.DatetimeIndex,
     all_tdays: pd.DatetimeIndex,
+    *,
+    columns: pd.Index | None = None,
 ) -> tuple[dict[str, pd.DataFrame], int, int]:
     """构造「历史读离线中性化面板 + 新日期在线增量续算」的混合特征字典。
 
@@ -198,7 +211,7 @@ def _build_hybrid_features(
             offline_last_by_name[name] = off_last
             if off_last >= last_pred:
                 continue
-        if name.startswith(OFFLINE_ONLY_PREFIXES):
+        if is_offline_only(name):
             offline_only.append(name)
         else:
             need_online.append(name)
@@ -209,6 +222,12 @@ def _build_hybrid_features(
         n_tail = min(len(all_tdays), ONLINE_WARMUP_DAYS + len(predict_dates))
         tail_dates = all_tdays[-n_tail:]
         tail = _load_tail_raw(tail_dates)
+        # 仅需为离线末日之后的新日期算 O(N²) 日线 FD 矩阵（其余窗口行无需输出，提速 ~200×）
+        if offline_last_by_name:
+            min_cut = min(offline_last_by_name.values())
+            tail["tail_new_days"] = max(len(predict_dates), int((tail_dates > min_cut).sum())) + 2
+        else:
+            tail["tail_new_days"] = len(predict_dates) + 2
         mktcap = pd.read_parquet(BASE_DIR / "market_cap.parquet").reindex(
             index=tail["close_raw"].index, columns=tail["close_raw"].columns
         )
@@ -258,9 +277,12 @@ def _build_hybrid_features(
                 feats[name] = on_df
             n_online_ok += 1
 
-    # 统一对齐时间轴到 keep_dates（离线/分钟因子超出覆盖末日自然为 NaN）
+    # 统一对齐时间轴与股票列到 (keep_dates, close_adj.columns)，与离线 rolling_grid_alla 逐位同口径
     for name in list(feats.keys()):
-        feats[name] = feats[name].reindex(keep_dates)
+        if columns is not None:
+            feats[name] = feats[name].reindex(index=keep_dates, columns=columns)
+        else:
+            feats[name] = feats[name].reindex(keep_dates)
 
     log.info(
         "特征就绪 %d/%d：离线已覆盖 %d / 在线续算 %d / 离线缺尾按 NaN 延展 %d",
@@ -268,6 +290,11 @@ def _build_hybrid_features(
         len(feature_names) - len(need_online) - len(offline_only),
         n_online_ok, len(offline_only),
     )
+    if offline_only:
+        log.warning(
+            "以下 %d 个无在线路径特征超出离线末日，预测期按全 NaN 延展（建议以 --online-only 重筛重训）：%s",
+            len(offline_only), offline_only[:10],
+        )
     return feats, n_online_ok, len(offline_only)
 
 
@@ -289,29 +316,81 @@ def _upsert_pred_rows(path: Path, new_rows: pd.DataFrame) -> Path:
     return path
 
 
-def _fit_predict_batch(
+def _quarter_anchor(ts: pd.Timestamp) -> tuple[str, pd.Timestamp]:
+    """返回自然季度标签与季度首日（严格 PIT：该季度模型仅使用 ``< q_start`` 样本训练）。"""
+    t = pd.Timestamp(ts)
+    q = (t.month - 1) // 3 + 1
+    q_start = pd.Timestamp(year=t.year, month=(q - 1) * 3 + 1, day=1)
+    return f"{t.year}Q{q}", q_start
+
+
+def _fold_anchor(ts: pd.Timestamp, horizon: int) -> tuple[str, pd.Timestamp]:
+    """按视野返回重训折锚点：``h>=10`` 半年度（对齐离线 N_FOLDS_LONG=2），``h<10`` 自然季。"""
+    t = pd.Timestamp(ts)
+    if int(horizon) >= 10:
+        half = 1 if t.month <= 6 else 2
+        h_start = pd.Timestamp(year=t.year, month=1 if half == 1 else 7, day=1)
+        return f"{t.year}H{half}", h_start
+    return _quarter_anchor(t)
+
+
+def _model_cache_path(
+    model_dir: Path,
+    qtag: str,
+    model_type: str,
+    horizon: int,
+    window: int,
+    feat_names: list[str],
+) -> Path:
+    sig_obj = {
+        "feats": sorted(feat_names),
+        "params": DEFAULT_MODEL_PARAMS.get(model_type, {}),
+        "window": int(window),
+        "embargo": int(horizon),
+    }
+    h10 = hashlib.sha1(
+        json.dumps(sig_obj, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()[:10]
+    return model_dir / f"{qtag}_{model_type}_h{horizon}_{h10}.pkl"
+
+
+def _save_model_atomic(path: Path, predictor) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("wb") as fh:
+        pickle.dump(predictor, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(tmp, path)
+
+
+def _fit_or_load_predictor(
     model_type: str,
     feats_h: dict[str, pd.DataFrame],
     close_adj: pd.DataFrame,
     horizon: int,
-    predict_dates: pd.DatetimeIndex,
+    qtag: str,
+    q_start: pd.Timestamp,
     window: int,
-) -> pd.DataFrame:
-    """严格 PIT 训练（标签日 < earliest predict_date）并批量推理 ``predict_dates``。"""
-    labels, _embargo = build_labels(
+    cache_path: Path,
+    *,
+    refit: bool = False,
+):
+    """季度模型缓存：同季度直接加载 .pkl 推理，不再每日重训。"""
+    if not refit and cache_path.exists():
+        with cache_path.open("rb") as fh:
+            predictor = pickle.load(fh)
+        log.info("命中季度模型缓存 %s（跳过重训）", cache_path.name)
+        return predictor, True
+
+    labels, embargo = build_labels(
         close_adj, horizon=horizon, mode="rank", tradable_mask=None,
     )
-    valid = labels.index[labels.notna().any(axis=1)]
-    first_pred = pd.Timestamp(predict_dates.min())
-    valid = valid[valid < first_pred]
-    tr = valid[-window:]
+    tr = _select_train_days(close_adj, labels, q_start, embargo, window)
     if len(tr) < MIN_TRAIN:
         raise ValueError(
             f"{model_type} h{horizon} 训练样本不足 {MIN_TRAIN} 日（实际 {len(tr)}）"
         )
-    log.info("训练 %s h%d: %d 日（%s ~ %s）→ 预测 %d 日（%s ~ %s）",
-             model_type, horizon, len(tr), tr[0].date(), tr[-1].date(),
-             len(predict_dates), predict_dates[0].date(), predict_dates[-1].date())
+    log.info("折训练 %s %s h%d（embargo=%d）: %d 日（%s ~ %s）→ 缓存 %s",
+             qtag, model_type, horizon, embargo, len(tr), tr[0].date(), tr[-1].date(), cache_path.name)
 
     if model_type == "gbdt":
         predictor = LGBMPredictor(**DEFAULT_MODEL_PARAMS["gbdt"])
@@ -322,12 +401,60 @@ def _fit_predict_batch(
 
     tr_feats = {k: v.reindex(tr) for k, v in feats_h.items()}
     predictor.fit(tr_feats, labels.loc[tr])
+    _save_model_atomic(cache_path, predictor)
+    return predictor, False
 
-    pred_feats = {k: v.reindex(predict_dates) for k, v in feats_h.items()}
-    pred = predictor.predict(pred_feats)
-    valid_mask = existence_mask(pred_feats, close_adj, predict_dates)
-    pred = pred.reindex(index=predict_dates, columns=valid_mask.columns).where(valid_mask)
-    return pred.astype(np.float32)
+
+def _fit_predict_batch(
+    model_type: str,
+    feats_h: dict[str, pd.DataFrame],
+    close_adj: pd.DataFrame,
+    horizon: int,
+    predict_dates: pd.DatetimeIndex,
+    window: int,
+    *,
+    model_dir: Path | None = None,
+    refit: bool = False,
+) -> tuple[pd.DataFrame, int]:
+    """按折锚点复用/训练模型（严格 PIT：标签日 < fold_start 且扣 embargo），并批量推理 ``predict_dates``。"""
+    by_q: dict[tuple[str, pd.Timestamp], list[pd.Timestamp]] = {}
+    for d in predict_dates:
+        qa = _fold_anchor(pd.Timestamp(d), horizon)
+        by_q.setdefault(qa, []).append(pd.Timestamp(d))
+
+    parts: list[pd.DataFrame] = []
+    n_hits = 0
+    feat_names = sorted(feats_h.keys())
+    for (qtag, q_start), q_dates_list in sorted(by_q.items(), key=lambda x: x[0][1]):
+        q_dates = pd.DatetimeIndex(sorted(q_dates_list))
+        if model_dir is not None:
+            cpath = _model_cache_path(model_dir, qtag, model_type, horizon, window, feat_names)
+            predictor, hit = _fit_or_load_predictor(
+                model_type, feats_h, close_adj, horizon, qtag, q_start, window, cpath, refit=refit,
+            )
+            if hit:
+                n_hits += 1
+        else:
+            labels, embargo = build_labels(
+                close_adj, horizon=horizon, mode="rank", tradable_mask=None,
+            )
+            tr = _select_train_days(close_adj, labels, q_start, embargo, window)
+            if len(tr) < MIN_TRAIN:
+                raise ValueError(f"{model_type} h{horizon} 训练样本不足 {MIN_TRAIN} 日（实际 {len(tr)}）")
+            predictor = (
+                LGBMPredictor(**DEFAULT_MODEL_PARAMS["gbdt"])
+                if model_type == "gbdt"
+                else RidgePredictor(**DEFAULT_MODEL_PARAMS["ridge"])
+            )
+            predictor.fit({k: v.reindex(tr) for k, v in feats_h.items()}, labels.loc[tr])
+
+        pred_feats = {k: v.reindex(q_dates) for k, v in feats_h.items()}
+        pred = predictor.predict(pred_feats)
+        valid_mask = existence_mask(pred_feats, close_adj, q_dates)
+        parts.append(pred.reindex(index=q_dates, columns=valid_mask.columns).where(valid_mask))
+
+    out = pd.concat(parts, axis=0).sort_index() if len(parts) > 1 else parts[0]
+    return out.astype(np.float32), n_hits
 
 
 def run_predict_daily(
@@ -336,6 +463,7 @@ def run_predict_daily(
     pred_dir: Path | str = DEFAULT_PRED_DIR,
     window: int = DEFAULT_WINDOW,
     force: bool = False,
+    refit: bool = False,
     dry_run: bool = False,
 ) -> dict:
     t0 = time.time()
@@ -382,22 +510,48 @@ def run_predict_daily(
     close_adj.columns = close_adj.columns.astype(str)
     close_adj = close_adj.loc[close_adj.index <= target]
 
-    # 训练历史起点：覆盖 window + max(horizons) + 40 缓冲日
-    train_span = window + max(horizons) + 60
-    train_dates = tdays[tdays < all_missing[0]][-train_span:]
-    if len(train_dates) < MIN_TRAIN:
-        raise ValueError(f"历史交易日不足 {MIN_TRAIN} 日（仅 {len(train_dates)}）")
+    model_dir = root / "models" if (root / "pred").is_dir() else root.parent / "models"
+    # 若全部待预测 (模型, 周期, 折) 均已命中模型缓存，则跳过加载多年历史训练特征
+    need_train = refit
+    if not need_train:
+        for m, h, ds in todo_pairs:
+            qtags = {_fold_anchor(pd.Timestamp(d), h)[0] for d in ds}
+            for qt in qtags:
+                cp = _model_cache_path(model_dir, qt, m, h, window, sel_by_h[h])
+                if not cp.exists():
+                    need_train = True
+                    break
+            if need_train:
+                break
+
+    if need_train:
+        # 训练历史起点：覆盖 window + max(horizons) + 60 缓冲日
+        train_span = window + max(horizons) + 60
+        earliest_q_start = min(
+            _fold_anchor(pd.Timestamp(d), h)[1]
+            for _, h, ds in todo_pairs for d in ds
+        )
+        train_dates = tdays[tdays < earliest_q_start][-train_span:]
+        if len(train_dates) < MIN_TRAIN:
+            raise ValueError(f"历史交易日不足 {MIN_TRAIN} 日（仅 {len(train_dates)}）")
+    else:
+        log.info("全部季度模型缓存已就绪，仅加载预测日特征（跳过多年训练面板）")
+        train_dates = pd.DatetimeIndex([])
 
     feats_all, n_online, n_off_only = _build_hybrid_features(
         sorted(all_feat_names), train_dates, all_missing, tdays,
+        columns=close_adj.columns,
     )
 
     updated = 0
+    cache_hits = 0
     for m, h, ds in todo_pairs:
         feats_h = {k: feats_all[k] for k in sel_by_h[h] if k in feats_all}
-        pred_new = _fit_predict_batch(
+        pred_new, hits = _fit_predict_batch(
             m, feats_h, close_adj, h, ds, window=window,
+            model_dir=model_dir, refit=refit,
         )
+        cache_hits += hits
         n_valid = int(pred_new.iloc[-1].notna().sum())
         if n_valid == 0:
             raise RuntimeError(f"{m}__h{h} 在 {ds[-1].date()} 推理结果全 NaN，中止写盘")
@@ -407,11 +561,12 @@ def run_predict_daily(
                  m, h, len(ds), ds[-1].date(), n_valid)
 
     elapsed = time.time() - t0
-    log.info("日频增量预测完成：%d 份面板更新至 %s（耗时 %.1fs）",
-             updated, target.date(), elapsed)
+    log.info("日频增量预测完成：%d 份面板更新至 %s（季度缓存命中 %d，耗时 %.1fs）",
+             updated, target.date(), cache_hits, elapsed)
     return {
         "target": str(target.date()),
         "updated": updated,
+        "cache_hits": cache_hits,
         "n_days": int(len(all_missing)),
         "n_online_features": n_online,
         "n_offline_only_features": n_off_only,
@@ -420,16 +575,17 @@ def run_predict_daily(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="p2_aligned 日频增量模型推理（GBDT + Ridge × 4H）")
+    ap = argparse.ArgumentParser(description="p2_online 日频增量模型推理（GBDT + Ridge × 4H，按季度/半年度缓存模型）")
     ap.add_argument("--date", default=None, help="目标日期 YYYYMMDD，缺省 = 行情最新交易日")
     ap.add_argument("--pred-dir", default=str(DEFAULT_PRED_DIR))
     ap.add_argument("--window", type=int, default=DEFAULT_WINDOW)
     ap.add_argument("--force", action="store_true", help="即使已覆盖也强制重算目标日")
+    ap.add_argument("--refit", action="store_true", help="忽略季度模型缓存，强制重新训练")
     ap.add_argument("--dry-run", action="store_true", help="仅检查缺口，不训练不写盘")
     a = ap.parse_args(argv)
     run_predict_daily(
         date=a.date, pred_dir=a.pred_dir, window=a.window,
-        force=a.force, dry_run=a.dry_run,
+        force=a.force, refit=a.refit, dry_run=a.dry_run,
     )
     return 0
 

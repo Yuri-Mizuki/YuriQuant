@@ -1,62 +1,242 @@
-"""旗舰信号与集中组合层变换（``p2_aligned`` 唯一真源，离线回测与实盘共用）。
+"""旗舰信号与集中组合层变换（``p2_online`` 唯一真源，离线回测与实盘共用）。
 
 收敛三件事到一处，避免离线评估（``evaluation.caliber`` / ``yqcore_report``）与实盘执行
-（``scripts/live/solo_live.py``）各自写一套：
-1. ``p2_g80r20``：``0.80 · rank(GBDT 2:1:1:2) + 0.20 · rank(Ridge 2:1:1:2)`` 异构秩融合；
-2. ``d3 + s30 + a15``（可选 ``dynA``）：
+（``scripts/live/paper_run.py``）各自写一套：
+1. ``p2_g80r20``：8 维联合岭回归 ``meta_ridge_3e-3``（季度滚动 500d、``embargo=22``，
+   对齐真实可交易收益 ``open_{T+1} → open_{T+21}``，权重落盘 ``meta_ridge_weights.json``
+   保证训推逐位一致；历史不足 60 日的冷启动季回退固定秩平均 ``0.80·GBDT + 0.20·Ridge``）；
+2. ``d3 + s30``（默认 ``size_tilt=0.0`` 关闭微盘旋钮，纯选股 alpha）：
    - **E4a 壳股地板**：剔除截面市值后 3%（``mcap_pct >= 0.03``，无上限）；
    - **E3 基本面底线**：剔除干净 B 族慢信号后 30%（``slow_pct >= 0.30``，
      ``panels_neu_fundind`` 口径，排除 ``factor_pool.pool_exclusions()``）；
-   - **组合层显式市值旋钮**：``(1 - α) · rank(signal) + α · rank(-mcap)``（默认 ``α=0.15``）；
-   - **可选动态市值旋钮（``dynA``）**：过热降仓周（``overlay_weight < 1.0``）将 ``α`` 降至 ``0.0``；
-3. ``p2_defv``：广度档旗舰信号 ``0.50 · rank(p2_g80r20) + 0.50 · rank(clean_slow)``。
+3. ``p2_defv``：广度档旗舰信号 ``0.50 · rank(p2_g80r20) + 0.50 · rank(clean_slow_neu)``。
 
 用法::
 
-    python -m research.focus_portfolio --pred-dir reports/alla_rolling_p2_aligned
+    python -m research.focus_portfolio --pred-dir reports/alla_rolling_p2_online
 """
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from data.atomic_io import write_parquet_atomic
+from data.atomic_io import write_json_atomic, write_parquet_atomic
 from research import alla_common as AC
 from research import factor_pool as fp
 from stats.rank_average import weighted_rank_average
 
 ROOT = Path(__file__).resolve().parents[1]
 
-DEFAULT_PRED_DIR = ROOT / "reports" / "alla_rolling_p2_aligned"
+DEFAULT_PRED_DIR = ROOT / "reports" / "alla_rolling_p2_online"
 P2_HORIZONS: tuple[int, ...] = (1, 5, 10, 20)
 P2_HORIZON_WEIGHTS: tuple[float, ...] = (2.0, 1.0, 1.0, 2.0)
 P2_MODEL_WEIGHTS: dict[str, float] = {"gbdt": 0.80, "ridge": 0.20}
+P2_META_KEYS: tuple[tuple[str, int], ...] = tuple(
+    (m, h) for m in ("gbdt", "ridge") for h in P2_HORIZONS
+)
+P2_META_RIDGE_LAM: float = 3e-3
+P2_META_WINDOW: int = 500
+P2_META_EMBARGO: int = 22
+P2_META_MIN_DAYS: int = 60
+P2_META_WEIGHTS_FILE: str = "meta_ridge_weights.json"
+
+# 集中档二阶段精排（2026-12-08 采纳：Top-150 池内 8 维 Ridge 重加权 + 50/50 融合，见 reports/two_stage_rerank_probe/）
+P2_RERANK_TOP_N: int = 150
+P2_RERANK_LAM: float = 0.05
+P2_RERANK_BLEND_S1: float = 0.50
+P2_RERANK_WEIGHTS_FILE: str = "focus_rerank_weights.json"
 
 DEFAULT_DROP_MCAP_PCT: float = 0.03
 DEFAULT_DROP_SLOW_PCT: float = 0.30
-DEFAULT_SIZE_TILT: float = 0.15
+DEFAULT_SIZE_TILT: float = 0.0
 
 
-def build_p2_g80r20_panel(pred_dir: Path | str = DEFAULT_PRED_DIR) -> pd.DataFrame:
-    """构造 ``0.80·rank(GBDT 2:1:1:2) + 0.20·rank(Ridge 2:1:1:2)`` 异构复合面板。"""
-    pdir = Path(pred_dir)
-    if (pdir / "pred").is_dir():
-        pdir = pdir / "pred"
+def quarter_key(ts) -> str:
+    """日历季度键（如 ``2026Q4``），供 8 维 meta-ridge 权重按季索引。"""
+    t = pd.Timestamp(ts)
+    return f"{t.year}Q{(t.month - 1) // 3 + 1}"
+
+
+def _pred_dir_of(pred_dir: Path | str) -> Path:
+    p = Path(pred_dir)
+    return p / "pred" if (p / "pred").is_dir() else p
+
+
+def load_meta_ridge_weights(pred_dir: Path | str = DEFAULT_PRED_DIR) -> dict[str, list[float]]:
+    """读取落盘的季度 8 维 meta-ridge 权重表；文件缺失返回空字典。"""
+    fp_w = _pred_dir_of(pred_dir) / P2_META_WEIGHTS_FILE
+    if not fp_w.exists():
+        return {}
+    data = json.loads(fp_w.read_text(encoding="utf-8"))
+    raw = data.get("weights", data) if isinstance(data, dict) else {}
+    return {str(k): [float(x) for x in v] for k, v in raw.items()}
+
+
+def fit_meta_ridge_weights(
+    pred_dir: Path | str = DEFAULT_PRED_DIR,
+    *,
+    open_adj: pd.DataFrame | None = None,
+    lam: float = P2_META_RIDGE_LAM,
+    window: int = P2_META_WINDOW,
+    embargo: int = P2_META_EMBARGO,
+    min_days: int = P2_META_MIN_DAYS,
+    save: bool = True,
+) -> dict[str, list[float]]:
+    """严格 PIT 按季拟合 8 维联合岭回归权重（目标 ``open_{T+1} → open_{T+21}``）。
+
+    每季度仅用 ``[季初 - embargo - window : 季初 - embargo]`` 的历史预测与已实现
+    20 日开盘收益做横截面秩标准化回归，解 ``(X'X + λI) w = X'y`` 并 L1 归一化；
+    历史有效日不足 ``min_days`` 的冷启动季不写入（推理时回退静态秩平均）。
+    """
+    pdir = _pred_dir_of(pred_dir)
+    raw_p: dict[tuple[str, int], pd.DataFrame] = {}
+    for m, h in P2_META_KEYS:
+        fp_h = pdir / f"{m}__h{h}.parquet"
+        if not fp_h.exists():
+            raise FileNotFoundError(f"缺失预测面板：{fp_h}")
+        df = pd.read_parquet(fp_h)
+        df.index = pd.DatetimeIndex(df.index).normalize()
+        raw_p[(m, h)] = df
+
+    idx_all = raw_p[P2_META_KEYS[0]].index
+    cols_all = raw_p[P2_META_KEYS[0]].columns
+    if len(idx_all) < min_days + embargo:
+        return {}
+
+    if open_adj is None:
+        fp_open = AC.BASE_DIR / "open_adj.parquet"
+        if not fp_open.exists():
+            return {}
+        open_adj = pd.read_parquet(fp_open)
+    open_adj = open_adj.copy()
+    open_adj.index = pd.DatetimeIndex(open_adj.index).normalize()
+    open_al = open_adj.reindex(index=idx_all, columns=cols_all)
+    if open_al.notna().sum().sum() == 0:
+        return {}
+
+    y_open20 = (open_al.shift(-21) / open_al.shift(-1) - 1.0).rank(axis=1, pct=True) - 0.5
+    rk = {k: df.reindex(index=idx_all, columns=cols_all).rank(axis=1, pct=True) for k, df in raw_p.items()}
+    valid_all = None
+    for v in rk.values():
+        valid_all = v.notna() if valid_all is None else (valid_all & v.notna())
+    valid_np = valid_all.to_numpy()
+    x_arrs = [(rk[k].to_numpy(dtype=np.float64) - 0.5) for k in P2_META_KEYS]
+    y_np = y_open20.to_numpy(dtype=np.float64)
+    n_days, n_dim = len(idx_all), len(P2_META_KEYS)
+
+    xtx = np.zeros((n_days, n_dim, n_dim), dtype=np.float64)
+    xty = np.zeros((n_days, n_dim), dtype=np.float64)
+    has_day = np.zeros(n_days, dtype=bool)
+    for t in range(n_days):
+        mo = valid_np[t] & np.isfinite(y_np[t])
+        cnt = int(mo.sum())
+        if cnt >= 200:
+            xm = np.column_stack([a[t, mo] for a in x_arrs])
+            xtx[t] = (xm.T @ xm) / cnt
+            xty[t] = (xm.T @ y_np[t, mo]) / cnt
+            has_day[t] = True
+
+    weights: dict[str, list[float]] = {}
+    seen_q: set[str] = set()
+    eye = float(lam) * np.eye(n_dim, dtype=np.float64)
+    for t in range(n_days):
+        qk = quarter_key(idx_all[t])
+        if qk in seen_q:
+            continue
+        seen_q.add(qk)
+        end = t - int(embargo)
+        start = max(0, end - int(window))
+        if end <= start:
+            continue
+        ok = has_day[start:end]
+        if int(ok.sum()) < int(min_days):
+            continue
+        a_mat = xtx[start:end][ok].mean(axis=0)
+        b_vec = xty[start:end][ok].mean(axis=0)
+        w = np.linalg.solve(a_mat + eye, b_vec)
+        l1 = float(np.sum(np.abs(w)))
+        if l1 > 1e-12:
+            w = w / l1
+            weights[qk] = [round(float(x), 8) for x in w]
+
+    if save and weights:
+        payload = {
+            "method": "meta_ridge_open",
+            "lam": float(lam),
+            "window": int(window),
+            "embargo": int(embargo),
+            "min_days": int(min_days),
+            "keys": [f"{m}__h{h}" for m, h in P2_META_KEYS],
+            "weights": weights,
+        }
+        write_json_atomic(payload, pdir / P2_META_WEIGHTS_FILE)
+    return weights
+
+
+def _build_static_p2_panel(raw_p: dict[tuple[str, int], pd.DataFrame]) -> pd.DataFrame:
     model_panels: list[pd.DataFrame] = []
     model_wts: list[float] = []
     for mdl, mw in P2_MODEL_WEIGHTS.items():
-        hs = []
-        for h in P2_HORIZONS:
-            fp_h = pdir / f"{mdl}__h{h}.parquet"
-            if not fp_h.exists():
-                raise FileNotFoundError(f"缺失预测面板：{fp_h}")
-            hs.append(pd.read_parquet(fp_h))
+        hs = [raw_p[(mdl, h)] for h in P2_HORIZONS]
         model_panels.append(weighted_rank_average(hs, list(P2_HORIZON_WEIGHTS)))
         model_wts.append(float(mw))
     return weighted_rank_average(model_panels, model_wts)
+
+
+def build_p2_g80r20_panel(
+    pred_dir: Path | str = DEFAULT_PRED_DIR,
+    *,
+    use_meta_ridge: bool = True,
+    open_adj: pd.DataFrame | None = None,
+    save_weights: bool = True,
+) -> pd.DataFrame:
+    """构造基础异构复合面板（默认 8 维 ``meta_ridge_3e-3``；冷启动季回退静态秩平均）。"""
+    pdir = _pred_dir_of(pred_dir)
+    raw_p: dict[tuple[str, int], pd.DataFrame] = {}
+    for m, h in P2_META_KEYS:
+        fp_h = pdir / f"{m}__h{h}.parquet"
+        if not fp_h.exists():
+            raise FileNotFoundError(f"缺失预测面板：{fp_h}")
+        df = pd.read_parquet(fp_h)
+        df.index = pd.DatetimeIndex(df.index).normalize()
+        raw_p[(m, h)] = df
+
+    static_out = _build_static_p2_panel(raw_p)
+    if not use_meta_ridge:
+        return static_out
+
+    weights = fit_meta_ridge_weights(pdir, open_adj=open_adj, save=save_weights)
+    if not weights:
+        return static_out
+
+    idx_all, cols_all = static_out.index, static_out.columns
+    rk = {k: df.reindex(index=idx_all, columns=cols_all).rank(axis=1, pct=True) for k, df in raw_p.items()}
+    valid_all = None
+    for v in rk.values():
+        valid_all = v.notna() if valid_all is None else (valid_all & v.notna())
+    valid_np = valid_all.to_numpy()
+    x_arrs = [(rk[k].to_numpy(dtype=np.float64) - 0.5) for k in P2_META_KEYS]
+
+    out = static_out.to_numpy(dtype=np.float32, copy=True)
+    for t in range(len(idx_all)):
+        qk = quarter_key(idx_all[t])
+        w = weights.get(qk)
+        if w is None:
+            continue
+        m = valid_np[t]
+        row = np.full(len(cols_all), np.nan, dtype=np.float32)
+        if m.any():
+            s = np.zeros(int(m.sum()), dtype=np.float64)
+            for j, wj in enumerate(w):
+                if wj != 0.0:
+                    s += float(wj) * x_arrs[j][t, m]
+            row[m] = s.astype(np.float32)
+        out[t] = row
+    return pd.DataFrame(out, index=idx_all, columns=cols_all, dtype=np.float32)
 
 
 def apply_focus_gates_and_tilt_day(
@@ -67,10 +247,8 @@ def apply_focus_gates_and_tilt_day(
     drop_mcap_pct: float = DEFAULT_DROP_MCAP_PCT,
     drop_slow_pct: float = DEFAULT_DROP_SLOW_PCT,
     size_tilt: float = DEFAULT_SIZE_TILT,
-    dynamic_size_tilt: bool = False,
-    overlay_weight: float = 1.0,
 ) -> pd.Series:
-    """单日截面施加 ``d3 + s30 + a15``（可选 ``dynA``）门控与显式市值旋钮。
+    """单日截面施加 ``d3 + s30`` 门控与可选市值旋钮（默认 ``size_tilt=0`` 纯 alpha）。
 
     - 未提供 ``mcap`` 时跳过壳股地板与市值旋钮（降级透传原始分数）；
     - 未提供 ``slow_score`` 时跳过基本面底线；
@@ -92,12 +270,10 @@ def apply_focus_gates_and_tilt_day(
         keep &= sp.isna() | (sp >= float(drop_slow_pct))
 
     gated = s.where(keep)
-    if float(size_tilt) <= 0.0 or mcap_aligned is None or not mcap_aligned.notna().any():
+    alpha = float(size_tilt)
+    if alpha <= 0.0 or mcap_aligned is None or not mcap_aligned.notna().any():
         return gated
-    alpha = 0.0 if (dynamic_size_tilt and float(overlay_weight) < 1.0) else float(size_tilt)
     sig_r = gated.rank(pct=True)
-    if alpha <= 0.0:
-        return sig_r.where(keep)
     neg_cap_r = (-mcap_aligned.where(keep)).rank(pct=True)
     # 缺市值但通过门控的票退回纯信号秩，避免平白 NaN 掉
     out = (1.0 - alpha) * sig_r + alpha * neg_cap_r.fillna(sig_r)
@@ -112,10 +288,8 @@ def apply_focus_gates_and_tilt(
     drop_mcap_pct: float = DEFAULT_DROP_MCAP_PCT,
     drop_slow_pct: float = DEFAULT_DROP_SLOW_PCT,
     size_tilt: float = DEFAULT_SIZE_TILT,
-    dynamic_size_tilt: bool = False,
-    overlay_weights: pd.Series | None = None,
 ) -> pd.DataFrame:
-    """全历史面板向量化施加 ``d3 + s30 + a15``（可选 ``dynA``），与单日版逐位一致。"""
+    """全历史面板向量化施加 ``d3 + s30`` 门控与可选市值旋钮，与单日版逐位一致。"""
     s = signal.astype(float)
     keep = s.notna()
 
@@ -132,29 +306,235 @@ def apply_focus_gates_and_tilt(
         keep &= sp.isna() | (sp >= float(drop_slow_pct))
 
     gated = s.where(keep)
-    if size_tilt <= 0.0 or mcap_a is None:
+    alpha = float(size_tilt)
+    if alpha <= 0.0 or mcap_a is None:
         return gated.astype(np.float32)
-
-    if dynamic_size_tilt and overlay_weights is not None:
-        freq = (overlay_weights.index.freqstr
-                if isinstance(overlay_weights.index, pd.PeriodIndex) else "W-FRI")
-        day_w = pd.Series(
-            [float(overlay_weights.get(pd.Timestamp(d).to_period(freq), 1.0)) for d in s.index],
-            index=s.index,
-            dtype=float,
-        )
-        alpha = pd.Series(
-            np.where(day_w.to_numpy() < 1.0, 0.0, float(size_tilt)),
-            index=s.index,
-            dtype=float,
-        )
-    else:
-        alpha = pd.Series(float(size_tilt), index=s.index, dtype=float)
 
     sig_r = gated.rank(axis=1, pct=True)
     neg_cap_r = (-mcap_a.where(keep)).rank(axis=1, pct=True).fillna(sig_r)
-    out = sig_r.mul(1.0 - alpha, axis=0) + neg_cap_r.mul(alpha, axis=0)
+    out = sig_r * (1.0 - alpha) + neg_cap_r * alpha
     return out.where(keep).astype(np.float32)
+
+
+def load_focus_rerank_weights(pred_dir: Path | str = DEFAULT_PRED_DIR) -> dict[str, list[float]]:
+    """读取落盘的集中档二阶段 Top-N 8 维精排权重表；文件缺失返回空字典。"""
+    fp_w = _pred_dir_of(pred_dir) / P2_RERANK_WEIGHTS_FILE
+    if not fp_w.exists():
+        return {}
+    data = json.loads(fp_w.read_text(encoding="utf-8"))
+    raw = data.get("weights", data) if isinstance(data, dict) else {}
+    return {str(k): [float(x) for x in v] for k, v in raw.items()}
+
+
+def _top_n_indices(row: np.ndarray, top_n: int) -> np.ndarray:
+    """确定性取单日非空分数前 ``top_n`` 的列下标（平局按列序稳定破缺）。"""
+    valid = np.flatnonzero(np.isfinite(row))
+    if len(valid) <= top_n:
+        return valid
+    order = np.argsort(-row[valid], kind="mergesort")
+    return np.sort(valid[order[:top_n]])
+
+
+def _rank_pct_1d(vals: np.ndarray) -> np.ndarray:
+    """单日候选池内分位秩（与 ``pd.Series.rank(pct=True)`` 一致，含平局平均秩）。"""
+    return pd.Series(vals, dtype=np.float64).rank(pct=True).to_numpy(dtype=np.float64)
+
+
+def apply_focus_rerank_day(
+    focus_s1_row: pd.Series,
+    raw_rows: dict[tuple[str, int], pd.Series],
+    w_vec: list[float] | None,
+    *,
+    top_n: int = P2_RERANK_TOP_N,
+    blend_s1: float = P2_RERANK_BLEND_S1,
+) -> pd.Series:
+    """单日集中档二阶段精排：仅重排 Top-N，151 名以后保持原序以不干扰 buffer 退出。
+
+    ``w_vec`` 为 None 时原样透传（冷启动季或测试目录无权重文件）。
+    """
+    if w_vec is None:
+        return focus_s1_row.astype(np.float32)
+    cols = focus_s1_row.index
+    s1_arr = focus_s1_row.to_numpy(dtype=np.float64, copy=True)
+    top_idx = _top_n_indices(s1_arr, int(top_n))
+    if len(top_idx) < 10:
+        return focus_s1_row.astype(np.float32)
+
+    top_cols = cols[top_idx]
+    s2 = np.zeros(len(top_idx), dtype=np.float64)
+    for k, wj in zip(P2_META_KEYS, w_vec):
+        if float(wj) == 0.0:
+            continue
+        rv = raw_rows[k].reindex(top_cols).to_numpy(dtype=np.float64)
+        rk = _rank_pct_1d(rv) - 0.5
+        rk = np.nan_to_num(rk, nan=0.0)
+        s2 += float(wj) * rk
+
+    s2_rk = _rank_pct_1d(s2)
+    s1_rk = _rank_pct_1d(s1_arr[top_idx])
+    comb = (1.0 - float(blend_s1)) * s2_rk + float(blend_s1) * s1_rk
+
+    in_pool = np.zeros(len(cols), dtype=bool)
+    in_pool[top_idx] = True
+    outside = np.isfinite(s1_arr) & (~in_pool)
+    floor = float(np.nanmax(s1_arr[outside])) if outside.any() else 0.0
+    s1_arr[top_idx] = floor + 1.0 + comb
+    return pd.Series(s1_arr.astype(np.float32), index=cols)
+
+
+def fit_focus_rerank_weights(
+    focus_s1: pd.DataFrame,
+    pred_dir: Path | str = DEFAULT_PRED_DIR,
+    *,
+    open_adj: pd.DataFrame | None = None,
+    top_n: int = P2_RERANK_TOP_N,
+    lam: float = P2_RERANK_LAM,
+    window: int = P2_META_WINDOW,
+    embargo: int = P2_META_EMBARGO,
+    min_days: int = P2_META_MIN_DAYS,
+    save: bool = True,
+) -> dict[str, list[float]]:
+    """严格 PIT 按季拟合集中档 Top-N 池内 8 维岭回归权重（目标 ``open_{T+1} → open_{T+21}``）。"""
+    pdir = _pred_dir_of(pred_dir)
+    idx_all = pd.DatetimeIndex(focus_s1.index).normalize()
+    cols_all = focus_s1.columns
+    n_days = len(idx_all)
+    if n_days < int(min_days) + int(embargo):
+        return {}
+
+    raw_p: dict[tuple[str, int], np.ndarray] = {}
+    for m, h in P2_META_KEYS:
+        fp_h = pdir / f"{m}__h{h}.parquet"
+        if not fp_h.exists():
+            raise FileNotFoundError(f"缺失预测面板：{fp_h}")
+        df = pd.read_parquet(fp_h)
+        df.index = pd.DatetimeIndex(df.index).normalize()
+        raw_p[(m, h)] = df.reindex(index=idx_all, columns=cols_all).to_numpy(dtype=np.float64)
+
+    if open_adj is None:
+        fp_open = AC.BASE_DIR / "open_adj.parquet"
+        if not fp_open.exists():
+            return {}
+        open_adj = pd.read_parquet(fp_open)
+    open_adj = open_adj.copy()
+    open_adj.index = pd.DatetimeIndex(open_adj.index).normalize()
+    open_al = open_adj.reindex(index=idx_all, columns=cols_all)
+    if open_al.notna().sum().sum() == 0:
+        return {}
+    fwd20 = (open_al.shift(-21) / open_al.shift(-1) - 1.0).to_numpy(dtype=np.float64)
+
+    s1_arr = focus_s1.to_numpy(dtype=np.float64)
+    n_dim = len(P2_META_KEYS)
+    xtx = np.zeros((n_days, n_dim, n_dim), dtype=np.float64)
+    xty = np.zeros((n_days, n_dim), dtype=np.float64)
+    has_day = np.zeros(n_days, dtype=bool)
+
+    for t in range(n_days):
+        top_idx = _top_n_indices(s1_arr[t], int(top_n))
+        if len(top_idx) < 30:
+            continue
+        yt_raw = fwd20[t, top_idx]
+        ok = np.isfinite(yt_raw)
+        if int(ok.sum()) < 30:
+            continue
+        xm = np.column_stack([
+            np.nan_to_num(_rank_pct_1d(raw_p[k][t, top_idx]) - 0.5, nan=0.0)
+            for k in P2_META_KEYS
+        ])
+        yt_rk = _rank_pct_1d(yt_raw[ok]) - 0.5
+        xm_ok = xm[ok]
+        cnt = float(ok.sum())
+        xtx[t] = (xm_ok.T @ xm_ok) / cnt
+        xty[t] = (xm_ok.T @ yt_rk) / cnt
+        has_day[t] = True
+
+    weights: dict[str, list[float]] = {}
+    seen_q: set[str] = set()
+    eye = float(lam) * np.eye(n_dim, dtype=np.float64)
+    for t in range(n_days):
+        qk = quarter_key(idx_all[t])
+        if qk in seen_q:
+            continue
+        seen_q.add(qk)
+        end = t - int(embargo)
+        start = max(0, end - int(window))
+        if end <= start:
+            continue
+        ok = has_day[start:end]
+        if int(ok.sum()) < int(min_days):
+            continue
+        w = np.linalg.solve(xtx[start:end][ok].mean(axis=0) + eye, xty[start:end][ok].mean(axis=0))
+        l1 = float(np.sum(np.abs(w)))
+        if l1 > 1e-12:
+            w = w / l1
+            weights[qk] = [round(float(x), 8) for x in w]
+
+    if save and weights:
+        payload = {
+            "method": "focus_rerank_r8_open",
+            "top_n": int(top_n),
+            "lam": float(lam),
+            "blend_s1": float(P2_RERANK_BLEND_S1),
+            "window": int(window),
+            "embargo": int(embargo),
+            "min_days": int(min_days),
+            "keys": [f"{m}__h{h}" for m, h in P2_META_KEYS],
+            "weights": weights,
+        }
+        write_json_atomic(payload, pdir / P2_RERANK_WEIGHTS_FILE)
+    return weights
+
+
+def apply_focus_rerank_panel(
+    focus_s1: pd.DataFrame,
+    pred_dir: Path | str = DEFAULT_PRED_DIR,
+    *,
+    open_adj: pd.DataFrame | None = None,
+    top_n: int = P2_RERANK_TOP_N,
+    lam: float = P2_RERANK_LAM,
+    blend_s1: float = P2_RERANK_BLEND_S1,
+    save_weights: bool = True,
+) -> pd.DataFrame:
+    """全历史集中档面板施加二阶段 Top-N 8 维精排，与 :func:`apply_focus_rerank_day` 逐位一致。"""
+    pdir = _pred_dir_of(pred_dir)
+    weights = fit_focus_rerank_weights(
+        focus_s1, pdir, open_adj=open_adj, top_n=top_n, lam=lam, save=save_weights,
+    )
+    if not weights:
+        return focus_s1.astype(np.float32)
+
+    idx_all = pd.DatetimeIndex(focus_s1.index).normalize()
+    cols_all = focus_s1.columns
+    raw_p: dict[tuple[str, int], np.ndarray] = {}
+    for m, h in P2_META_KEYS:
+        df = pd.read_parquet(pdir / f"{m}__h{h}.parquet")
+        df.index = pd.DatetimeIndex(df.index).normalize()
+        raw_p[(m, h)] = df.reindex(index=idx_all, columns=cols_all).to_numpy(dtype=np.float64)
+
+    out = focus_s1.to_numpy(dtype=np.float32, copy=True)
+    for t in range(len(idx_all)):
+        qk = quarter_key(idx_all[t])
+        w_vec = weights.get(qk)
+        if w_vec is None:
+            continue
+        s1_arr = out[t].astype(np.float64)
+        top_idx = _top_n_indices(s1_arr, int(top_n))
+        if len(top_idx) < 10:
+            continue
+        s2 = np.zeros(len(top_idx), dtype=np.float64)
+        for k, wj in zip(P2_META_KEYS, w_vec):
+            if float(wj) == 0.0:
+                continue
+            rk = np.nan_to_num(_rank_pct_1d(raw_p[k][t, top_idx]) - 0.5, nan=0.0)
+            s2 += float(wj) * rk
+        comb = (1.0 - float(blend_s1)) * _rank_pct_1d(s2) + float(blend_s1) * _rank_pct_1d(s1_arr[top_idx])
+        in_pool = np.zeros(len(cols_all), dtype=bool)
+        in_pool[top_idx] = True
+        outside = np.isfinite(s1_arr) & (~in_pool)
+        floor = float(np.nanmax(s1_arr[outside])) if outside.any() else 0.0
+        s1_arr[top_idx] = floor + 1.0 + comb
+        out[t] = s1_arr.astype(np.float32)
+    return pd.DataFrame(out, index=focus_s1.index, columns=cols_all, dtype=np.float32)
 
 
 def load_live_slow_score_day(
@@ -185,12 +565,12 @@ def materialize_p2_signals(
     size_tilt: float = DEFAULT_SIZE_TILT,
     log=print,
 ) -> dict[str, Path]:
-    """物化 ``p2_aligned`` 生产所需的 4 份复合/派生信号面板（均未 shift，收盘可得口径）。
+    """物化 ``p2_online`` 生产所需的复合/派生信号面板（均未 shift，收盘可得口径）。
 
     输出目录 ``<pred_dir>/pred/``：
-    - ``p2_g80r20__h1.parquet``       基础异构复合信号（GBDT 80% ⊕ Ridge 20%，2:1:1:2）
+    - ``p2_g80r20__h1.parquet``       基础异构复合信号（8 维联合 ``meta_ridge_3e-3``）
     - ``p2_slow_fundind__h1.parquet`` 干净 B 族慢信号（``panels_neu_fundind``，排除黑名单）
-    - ``p2_focus_a15__h1.parquet``    集中档旗舰信号（``p2_g80r20 + d3 + s30 + a15``）
+    - ``p2_focus_a15__h1.parquet``    集中档旗舰信号（``p2_g80r20 + d3 + s30``，默认纯 alpha）
     - ``p2_defv__h1.parquet``         广度档旗舰信号（``0.5·rank(p2_g80r20) + 0.5·rank(clean_slow_neu)``）
     """
     from research.slow_signal import build_slow_panel
@@ -203,7 +583,7 @@ def materialize_p2_signals(
     base = AC.load_base()
     mcap = pd.read_parquet(AC.BASE_DIR / "market_cap.parquet")
 
-    log(f"[p2] 1/4 构造 p2_g80r20 (GBDT 80% + Ridge 20%, 2:1:1:2) ...")
+    log(f"[p2] 1/4 构造 p2_g80r20 (meta_ridge_3e-3, 8维联合季度滚动) ...")
     p2gr = build_p2_g80r20_panel(pdir)
     out_p2gr = pdir / "p2_g80r20__h1.parquet"
     write_parquet_atomic(p2gr, out_p2gr)
@@ -216,12 +596,13 @@ def materialize_p2_signals(
     out_slow_fi = pdir / "p2_slow_fundind__h1.parquet"
     write_parquet_atomic(slow_fi.astype(np.float32), out_slow_fi)
 
-    log(f"[p2] 3/4 构造集中档旗舰信号 p2_focus_a15 (d{int(drop_mcap_pct*100)}+s{int(drop_slow_pct*100)}+a{int(size_tilt*100)}) ...")
-    focus = apply_focus_gates_and_tilt(
+    log(f"[p2] 3/4 构造集中档旗舰信号 p2_focus_a15 (d{int(drop_mcap_pct*100)}+s{int(drop_slow_pct*100)}+a{int(size_tilt*100)} + Top{P2_RERANK_TOP_N}二阶段精排) ...")
+    focus_s1 = apply_focus_gates_and_tilt(
         p2gr, mcap=mcap, slow_score=slow_fi,
         drop_mcap_pct=drop_mcap_pct, drop_slow_pct=drop_slow_pct,
         size_tilt=size_tilt,
     )
+    focus = apply_focus_rerank_panel(focus_s1, pdir, save_weights=True)
     out_focus = pdir / "p2_focus_a15__h1.parquet"
     write_parquet_atomic(focus, out_focus)
 
@@ -230,6 +611,7 @@ def materialize_p2_signals(
         base, p2gr.index, 24, 2, 0.5, 12,
         exclude_family=excl, panels_subdir="panels_neu", log=log,
     )
+    write_parquet_atomic(slow_neu.astype(np.float32), pdir / "p2_slow_neu__h1.parquet")
     defv = (0.5 * p2gr.rank(axis=1, pct=True)
             + 0.5 * slow_neu.reindex(index=p2gr.index, columns=p2gr.columns).rank(axis=1, pct=True))
     out_defv = pdir / "p2_defv__h1.parquet"
@@ -245,7 +627,7 @@ def materialize_p2_signals(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="物化 p2_aligned 旗舰信号面板")
+    ap = argparse.ArgumentParser(description="物化 p2_online 旗舰信号面板")
     ap.add_argument("--pred-dir", default=str(DEFAULT_PRED_DIR))
     ap.add_argument("--drop-mcap-pct", type=float, default=DEFAULT_DROP_MCAP_PCT)
     ap.add_argument("--drop-slow-pct", type=float, default=DEFAULT_DROP_SLOW_PCT)

@@ -7,7 +7,7 @@
   kind = samples | features | models | reports
 
 脚本用法：把原来的 `OUT_DIR = TOOT / "reports" / "textmining"` 替换为
-    from scripts.textmining._paths import Out
+    from sideline.textmining._paths import Out
     OUT_DIR = Out("fadt")     # 或该任务对应的默认 task
 之后 `OUT_DIR / f"xxx.png"` 即按文件名自动路由到 reports/textmining/{task}/{kind}。
 读写共用同一路由，保证一致。

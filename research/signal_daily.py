@@ -33,9 +33,19 @@ from research.focus_portfolio import (
     DEFAULT_PRED_DIR,
     P2_HORIZONS,
     P2_HORIZON_WEIGHTS,
+    P2_META_KEYS,
+    P2_META_WEIGHTS_FILE,
     P2_MODEL_WEIGHTS,
+    P2_RERANK_TOP_N,
+    P2_RERANK_WEIGHTS_FILE,
     apply_focus_gates_and_tilt_day,
+    apply_focus_rerank_day,
+    fit_focus_rerank_weights,
+    fit_meta_ridge_weights,
+    load_focus_rerank_weights,
     load_live_slow_score_day,
+    load_meta_ridge_weights,
+    quarter_key,
 )
 from stats.rank_average import weighted_rank_average
 
@@ -80,40 +90,67 @@ def build_p2_g80r20_row(
     *,
     on_lag=None,
 ) -> tuple[pd.Series, dict]:
-    """当日 ``p2_g80r20`` 截面：``0.80·rank(GBDT 2:1:1:2) + 0.20·rank(Ridge 2:1:1:2)``。
+    """当日 ``p2_g80r20`` 截面（与 ``build_p2_g80r20_panel`` 逐位一致）。
 
-    各周期/模型面板取 ``<= date`` 的最新非空行；**正常情形下 8 份面板同日**（与
-    历史面板口径一致），任一份落后时照常出分但记进 ``meta["panel_lag"]`` 并告警。
+    若存在 ``meta_ridge_weights.json``（8 维联合岭回归，按季度索引；跨新季时自动
+    增量拟合并落盘），则按当季 8 维权重对 8 面板共同非空交集做 ``Σ w_j·(rank_pct_j - 0.5)``；
+    冷启动季或测试目录无权重文件时回退静态 ``0.80·GBDT + 0.20·Ridge (2:1:1:2)`` 秩融合。
     """
     pdir = pred_dir_of(pred_dir)
     ts = pd.Timestamp(date)
-    model_rows: list[pd.DataFrame] = []
-    model_wts: list[float] = []
+    raw_rows: dict[tuple[str, int], pd.Series] = {}
     used: dict[str, str] = {}
-    for mdl, mw in P2_MODEL_WEIGHTS.items():
-        hs: list[pd.DataFrame] = []
-        for h in P2_HORIZONS:
-            fp_h = pdir / f"{mdl}__h{h}.parquet"
-            if not fp_h.exists():
-                raise FileNotFoundError(f"缺失预测面板：{fp_h}")
-            row, d = latest_row(pd.read_parquet(fp_h), ts)
-            if row is None:
-                raise ValueError(f"{fp_h.name} 无 <= {ts.date()} 的非空预测行")
-            used[f"{mdl}_h{h}"] = str(d.date())
-            hs.append(_one_row(row, ts))
-        model_rows.append(weighted_rank_average(hs, list(P2_HORIZON_WEIGHTS)))
-        model_wts.append(float(mw))
-    out = weighted_rank_average(model_rows, model_wts)
+    for mdl, h in P2_META_KEYS:
+        fp_h = pdir / f"{mdl}__h{h}.parquet"
+        if not fp_h.exists():
+            raise FileNotFoundError(f"缺失预测面板：{fp_h}")
+        row, d = latest_row(pd.read_parquet(fp_h), ts)
+        if row is None:
+            raise ValueError(f"{fp_h.name} 无 <= {ts.date()} 的非空预测行")
+        used[f"{mdl}_h{h}"] = str(d.date())
+        raw_rows[(mdl, h)] = row
+
+    qk = quarter_key(ts)
+    weights_map = load_meta_ridge_weights(pdir)
+    w_vec = weights_map.get(qk)
+    if w_vec is None and (pdir / P2_META_WEIGHTS_FILE).exists():
+        # 跨入新季度（如 2027Q1）：严格 PIT 拟合新季权重并落盘
+        weights_map = fit_meta_ridge_weights(pdir, save=True)
+        w_vec = weights_map.get(qk)
+
+    if w_vec is not None:
+        base_cols = raw_rows[P2_META_KEYS[0]].index
+        rk_list = [raw_rows[k].reindex(base_cols).astype(float).rank(pct=True) for k in P2_META_KEYS]
+        valid = pd.Series(True, index=base_cols)
+        for r in rk_list:
+            valid &= r.notna()
+        acc = pd.Series(0.0, index=base_cols, dtype=np.float64)
+        for r, wj in zip(rk_list, w_vec):
+            if float(wj) != 0.0:
+                acc = acc + float(wj) * (r.fillna(0.5) - 0.5)
+        out_ser = acc.where(valid).astype(np.float32)
+        fusion_mode = f"meta_ridge@{qk}"
+    else:
+        model_rows: list[pd.DataFrame] = []
+        model_wts: list[float] = []
+        for mdl, mw in P2_MODEL_WEIGHTS.items():
+            hs = [_one_row(raw_rows[(mdl, h)], ts) for h in P2_HORIZONS]
+            model_rows.append(weighted_rank_average(hs, list(P2_HORIZON_WEIGHTS)))
+            model_wts.append(float(mw))
+        out_ser = weighted_rank_average(model_rows, model_wts).iloc[0]
+        fusion_mode = "static_rank"
+
     lags = sorted(set(used.values()))
     meta = {
         "panel_date": lags[-1] if lags else "",
         "panel_dates": used,
         "panel_lag": len(lags) > 1 or (bool(lags) and lags[-1] != str(ts.date())),
+        "fusion_mode": fusion_mode,
     }
     if meta["panel_lag"] and on_lag is not None:
         on_lag(f"模型面板日期不齐/落后：{used}（请求 {ts.date()}）—— 当日截面按各面板"
                f"最新可得行融合，与历史同日口径不同源")
-    return out.iloc[0], meta
+    return out_ser, meta
 
 
 def _slow_row_for_date(date: pd.Timestamp, codes: pd.Index,
@@ -161,14 +198,103 @@ def build_focus_row(
         kw["drop_slow_pct"] = float(drop_slow_pct)
     if size_tilt is not None:
         kw["size_tilt"] = float(size_tilt)
-    out = apply_focus_gates_and_tilt_day(
+    out_s1 = apply_focus_gates_and_tilt_day(
         base_row, mcap=mcap_row, slow_score=slow_row, **kw)
+
+    # 二阶段 Top-N 8 维精排（有落盘权重文件时生效，跨新季自动增量拟合并落盘）
+    pdir = pred_dir_of(pred_dir)
+    qk = quarter_key(ts)
+    rr_map = load_focus_rerank_weights(pdir)
+    w_rr = rr_map.get(qk)
+    if w_rr is None and (pdir / P2_RERANK_WEIGHTS_FILE).exists():
+        fp_focus = pdir / PANELS["p2_focus_a15"]
+        if fp_focus.exists():
+            rr_map = fit_focus_rerank_weights(pd.read_parquet(fp_focus), pdir, save=True)
+            w_rr = rr_map.get(qk)
+
+    if w_rr is not None:
+        raw_rows: dict[tuple[str, int], pd.Series] = {}
+        for mdl, h in P2_META_KEYS:
+            row_h, _ = latest_row(pd.read_parquet(pdir / f"{mdl}__h{h}.parquet"), ts)
+            if row_h is None:
+                raise ValueError(f"{mdl}__h{h}.parquet 无 <= {ts.date()} 的非空预测行")
+            raw_rows[(mdl, h)] = row_h
+        out = apply_focus_rerank_day(out_s1, raw_rows, w_rr)
+        rerank_mode = f"rerank_r8_top{P2_RERANK_TOP_N}@{qk}"
+    else:
+        out = out_s1
+        rerank_mode = "off"
 
     meta.update({
         "n_g80r20": int(base_row.notna().sum()),
         "n_focus": int(out.notna().sum()),
         "mcap_date": str(mcap_d.date()) if mcap_d is not None else "",
         "slow_ok": slow_row is not None,
+        "rerank_mode": rerank_mode,
+    })
+    return out.astype(np.float32), meta
+
+
+def _slow_neu_rank_for_date(
+    date: pd.Timestamp,
+    codes: pd.Index,
+    pred_dir: Path | str,
+) -> tuple[pd.Series | None, str]:
+    """当日 ``panels_neu`` 慢分秩（与 ``materialize_p2_signals`` 同源）。
+
+    优先读显式落盘的 ``p2_slow_neu__h1.parquet``；若无该文件，则从已有
+    ``p2_defv`` 与 ``p2_g80r20`` 的最近共同行无损反解冻结慢分秩
+    ``2 * p2_defv - rank(p2_g80r20)``（月度重建之间慢分严格前向填充不变）；
+    冷启动两表皆缺时退化读 ``p2_slow_fundind``。
+    """
+    pdir = pred_dir_of(pred_dir)
+    slow_neu_fp = pdir / "p2_slow_neu__h1.parquet"
+    if slow_neu_fp.exists():
+        row, d = latest_row(pd.read_parquet(slow_neu_fp), date)
+        if row is not None:
+            return row.reindex(codes).astype(float).rank(pct=True), f"p2_slow_neu@{d.date()}"
+
+    defv_fp = pdir / PANELS["p2_defv"]
+    g80_fp = pdir / PANELS["p2_g80r20"]
+    if defv_fp.exists() and g80_fp.exists():
+        defv_df = pd.read_parquet(defv_fp)
+        g80_df = pd.read_parquet(g80_fp)
+        common = defv_df.index.intersection(g80_df.index)
+        common = common[common <= pd.Timestamp(date)]
+        if len(common):
+            ref_d = pd.Timestamp(common[-1])
+            defv_prev = defv_df.loc[ref_d].astype(float)
+            g80_prev = g80_df.loc[ref_d].astype(float)
+            slow_rk = (2.0 * defv_prev - g80_prev.rank(pct=True)).clip(0.0, 1.0)
+            return slow_rk.reindex(codes), f"derived@{ref_d.date()}"
+
+    slow_fi = load_live_slow_score_day(date, codes, pred_dir)
+    if slow_fi is not None:
+        return slow_fi.astype(float).rank(pct=True), "fallback_fundind"
+    return None, "missing"
+
+
+def build_defv_row(
+    date,
+    pred_dir: Path | str = DEFAULT_PRED_DIR,
+    *,
+    base_row: pd.Series | None = None,
+) -> tuple[pd.Series, dict]:
+    """当日 ``p2_defv`` 截面：``0.50·rank(p2_g80r20) + 0.50·rank(clean_slow_neu)``。"""
+    ts = pd.Timestamp(date)
+    meta: dict = {}
+    if base_row is None:
+        base_row, meta = build_p2_g80r20_row(ts, pred_dir, on_lag=log.warning)
+    fast_rk = base_row.astype(float).rank(pct=True)
+    slow_rk, slow_src = _slow_neu_rank_for_date(ts, base_row.index, pred_dir)
+    if slow_rk is None:
+        log.warning("无法构造 %s 的慢分秩，p2_defv 退化为纯 p2_g80r20 秩", ts.date())
+        out = fast_rk
+    else:
+        out = 0.5 * fast_rk + 0.5 * slow_rk
+    meta.update({
+        "n_defv": int(out.notna().sum()),
+        "slow_neu_source": slow_src,
     })
     return out.astype(np.float32), meta
 

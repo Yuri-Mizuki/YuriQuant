@@ -2,14 +2,17 @@ import { useEffect, useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
 import { X } from "lucide-react";
 import { EChart } from "../components/EChart";
-import { Kpi, PageHead, Panel, Seg } from "../components/ui";
+import { MetricStrip, PageHead, Panel, Seg } from "../components/ui";
 import type { FactorDetailData, FactorRow, FactorsSummaryData } from "../types";
+import type { MetricItem } from "../utils/metrics";
 import { fmtNum, fmtPct, fmtSignedPct, signClass } from "../utils/format";
 import { DOWN, UP } from "../utils/colors";
 
 interface Props {
   data: FactorsSummaryData | null;
   dark: boolean;
+  initialFactor?: string | null;
+  onConsumeInitial?: () => void;
 }
 
 type WinKey = "all" | "5y" | "3y" | "1y";
@@ -21,9 +24,9 @@ const WINS: { key: WinKey; label: string }[] = [
   { key: "1y", label: "1Y" },
 ];
 
-export function FactorsPage({ data, dark }: Props) {
+export function FactorsPage({ data, dark, initialFactor, onConsumeInitial }: Props) {
   const [win, setWin] = useState<WinKey>("all");
-  const [family, setFamily] = useState("ALL");
+  const [selectedFamilies, setSelectedFamilies] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [sortCol, setSortCol] = useState<string>("ic_ir");
   const [sortAsc, setSortAsc] = useState(false);
@@ -33,6 +36,18 @@ export function FactorsPage({ data, dark }: Props) {
   const [loadingDetail, setLoadingDetail] = useState(false);
 
   const PAGE_SIZE = 50;
+
+  const toggleFamily = (fam: string) => {
+    setSelectedFamilies((prev) => (prev.includes(fam) ? prev.filter((x) => x !== fam) : [...prev, fam]));
+    setPage(0);
+  };
+
+  useEffect(() => {
+    if (!initialFactor || !data) return;
+    const hit = data.factors.find((f) => f.name === initialFactor);
+    setSelected(hit || { name: initialFactor });
+    onConsumeInitial?.();
+  }, [initialFactor, data, onConsumeInitial]);
 
   useEffect(() => {
     if (!selected) {
@@ -67,11 +82,22 @@ export function FactorsPage({ data, dark }: Props) {
     return col;
   };
 
+  const metricVal = (f: FactorRow, col: string): number | null => {
+    if (col === "ls_ann") {
+      const q5 = f[metricKey("q5_ann")];
+      const q1 = f[metricKey("q1_ann")];
+      return typeof q5 === "number" && typeof q1 === "number" ? q5 - q1 : null;
+    }
+    const v = f[metricKey(col)];
+    return typeof v === "number" ? v : null;
+  };
+
   const filtered = useMemo(() => {
     if (!data) return [];
     const q = query.trim().toLowerCase();
+    const famSet = selectedFamilies.length ? new Set(selectedFamilies) : null;
     const list = data.factors.filter((f) => {
-      if (family !== "ALL" && (f.family || "其他") !== family) return false;
+      if (famSet && !famSet.has(f.family || "其他")) return false;
       if (!q) return true;
       return (
         f.name.toLowerCase().includes(q) ||
@@ -79,15 +105,14 @@ export function FactorsPage({ data, dark }: Props) {
         String(f.formula || "").toLowerCase().includes(q)
       );
     });
-    const k = metricKey(sortCol);
     return [...list].sort((a, b) => {
-      const av = a[k];
-      const bv = b[k];
-      const an = typeof av === "number" ? av : -Infinity;
-      const bn = typeof bv === "number" ? bv : -Infinity;
+      const av = metricVal(a, sortCol);
+      const bv = metricVal(b, sortCol);
+      const an = av ?? -Infinity;
+      const bn = bv ?? -Infinity;
       return sortAsc ? an - bn : bn - an;
     });
-  }, [data, family, query, sortCol, sortAsc, win]);
+  }, [data, selectedFamilies, query, sortCol, sortAsc, win]);
 
   const pageRows = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -165,90 +190,122 @@ export function FactorsPage({ data, dark }: Props) {
   return (
     <div>
       <PageHead title="因子看板">
-        <span className="meta num">{filtered.length} / {data.meta.n_cached}</span>
-        <Seg
-          items={WINS}
-          value={win}
-          onChange={(w) => {
-            setWin(w);
-            setPage(0);
-          }}
-        />
+        <span className="meta num">
+          匹配 {filtered.length} / {data.meta.n_cached} 个因子
+          {data.meta.data_end ? ` · 截至 ${data.meta.data_end}` : ""}
+        </span>
       </PageHead>
 
       <Panel>
-        <div className="controls" style={{ marginBottom: 12 }}>
-          <input
-            className="input"
-            placeholder="搜索名称 / 标签 / 公式"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setPage(0);
-            }}
-            style={{ width: 260 }}
-          />
-        </div>
+        <div className="filter-form">
+          <div className="filter-row">
+            <div className="filter-label">因子分类</div>
+            <div className="filter-body">
+              <button
+                className={`chip ${selectedFamilies.length === 0 ? "active" : ""}`}
+                onClick={() => {
+                  setSelectedFamilies([]);
+                  setPage(0);
+                }}
+              >
+                全选
+              </button>
+              {data.families.map((fam) => (
+                <button
+                  key={fam}
+                  className={`chip ${selectedFamilies.includes(fam) ? "active" : ""}`}
+                  onClick={() => toggleFamily(fam)}
+                >
+                  {fam}
+                </button>
+              ))}
+            </div>
+          </div>
 
-        <div className="chip-row">
-          <button
-            className={`chip ${family === "ALL" ? "active" : ""}`}
-            onClick={() => {
-              setFamily("ALL");
-              setPage(0);
-            }}
-          >
-            全部
-          </button>
-          {data.families.map((fam) => (
-            <button
-              key={fam}
-              className={`chip ${family === fam ? "active" : ""}`}
-              onClick={() => {
-                setFamily(fam);
-                setPage(0);
-              }}
-            >
-              {fam}
-            </button>
-          ))}
-        </div>
+          <div className="filter-row">
+            <div className="filter-label">回测周期</div>
+            <div className="filter-body">
+              <Seg
+                items={WINS}
+                value={win}
+                onChange={(w) => {
+                  setWin(w);
+                  setPage(0);
+                }}
+              />
+            </div>
+          </div>
 
+          <div className="filter-row">
+            <div className="filter-label">关键词</div>
+            <div className="filter-body">
+              <input
+                className="input"
+                placeholder="搜索因子名 / 中文说明 / 公式"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPage(0);
+                }}
+                style={{ width: 300 }}
+              />
+              {(query || selectedFamilies.length > 0) && (
+                <button
+                  className="link-btn"
+                  onClick={() => {
+                    setQuery("");
+                    setSelectedFamilies([]);
+                    setPage(0);
+                  }}
+                >
+                  清空筛选
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel>
         <div className="table-wrap">
           <table className="dt">
             <thead>
               <tr>
                 <th>因子</th>
                 <th>族</th>
-                <th>标签</th>
+                <th>说明</th>
                 <th className="right sortable" onClick={() => onSort("coverage")}>覆盖{arrow("coverage")}</th>
-                <th className="right sortable" onClick={() => onSort("ic_mean")}>IC{arrow("ic_mean")}</th>
+                <th className="right sortable" onClick={() => onSort("ic_mean")}>IC 均值{arrow("ic_mean")}</th>
                 <th className="right sortable" onClick={() => onSort("ic_ir")}>ICIR{arrow("ic_ir")}</th>
                 <th className="right sortable" onClick={() => onSort("ic_t")}>NW-t{arrow("ic_t")}</th>
-                <th className="right sortable" onClick={() => onSort("q5_ann")}>Q5{arrow("q5_ann")}</th>
-                <th className="right sortable" onClick={() => onSort("q1_ann")}>Q1{arrow("q1_ann")}</th>
-                <th className="right sortable" onClick={() => onSort("q5_sharpe")}>Sharpe{arrow("q5_sharpe")}</th>
+                <th className="right sortable" onClick={() => onSort("q5_ann")}>多头(Q5)年化{arrow("q5_ann")}</th>
+                <th className="right sortable" onClick={() => onSort("q1_ann")}>空头(Q1)年化{arrow("q1_ann")}</th>
+                <th className="right sortable" onClick={() => onSort("ls_ann")}>多空差{arrow("ls_ann")}</th>
+                <th className="right sortable" onClick={() => onSort("q5_sharpe")}>Q5 Sharpe{arrow("q5_sharpe")}</th>
               </tr>
             </thead>
             <tbody>
               {pageRows.map((f) => {
-                const ic = f[metricKey("ic_mean")];
-                const ir = f[metricKey("ic_ir")];
-                const t = f[metricKey("ic_t")];
-                const q5 = f[metricKey("q5_ann")];
-                const q1 = f[metricKey("q1_ann")];
-                const q5s = f[metricKey("q5_sharpe")];
+                const ic = metricVal(f, "ic_mean");
+                const ir = metricVal(f, "ic_ir");
+                const t = metricVal(f, "ic_t");
+                const q5 = metricVal(f, "q5_ann");
+                const q1 = metricVal(f, "q1_ann");
+                const ls = metricVal(f, "ls_ann");
+                const q5s = metricVal(f, "q5_sharpe");
+                const lbl = String(f.label || "—");
                 return (
                   <tr key={f.name} className="clickable" onClick={() => setSelected(f)}>
                     <td className="num" style={{ fontWeight: 600 }}>{f.name}</td>
                     <td><span className="badge">{f.family || "其他"}</span></td>
-                    <td className="muted">{String(f.label || "—").slice(0, 18)}</td>
+                    <td className="muted" title={lbl}>{lbl.length > 26 ? `${lbl.slice(0, 26)}…` : lbl}</td>
                     <td className="right num">{fmtPct(f.coverage, 0)}</td>
                     <td className={`right num ${signClass(ic)}`}>{fmtNum(ic, 4)}</td>
                     <td className={`right num ${signClass(ir)}`}>{fmtNum(ir, 2)}</td>
                     <td className={`right num ${signClass(t)}`}>{fmtNum(t, 2)}</td>
                     <td className={`right num ${signClass(q5)}`}>{fmtSignedPct(q5, 1)}</td>
                     <td className={`right num ${signClass(q1)}`}>{fmtSignedPct(q1, 1)}</td>
+                    <td className={`right num ${signClass(ls)}`} style={{ fontWeight: 600 }}>{fmtSignedPct(ls, 1)}</td>
                     <td className="right num">{fmtNum(q5s, 2)}</td>
                   </tr>
                 );
@@ -297,12 +354,19 @@ export function FactorsPage({ data, dark }: Props) {
               <div className="empty">加载中…</div>
             ) : detail ? (
               <>
-                <div className="grid-kpi">
-                  <Kpi label="IC 均值" value={fmtNum(detail.ic?.all?.ic_mean, 4)} cls={signClass(detail.ic?.all?.ic_mean)} />
-                  <Kpi label="ICIR" value={fmtNum(detail.ic?.all?.ic_ir, 2)} />
-                  <Kpi label="NW-t" value={fmtNum(detail.ic?.all?.ic_t, 2)} />
-                  <Kpi label="交易日" value={detail.n_days ?? "—"} />
-                </div>
+                <MetricStrip
+                  cols={4}
+                  items={[
+                    {
+                      label: "IC 均值",
+                      value: fmtNum(detail.ic?.all?.ic_mean, 4),
+                      tone: signClass(detail.ic?.all?.ic_mean) as MetricItem["tone"],
+                    },
+                    { label: "ICIR", value: fmtNum(detail.ic?.all?.ic_ir, 2) },
+                    { label: "NW-t", value: fmtNum(detail.ic?.all?.ic_t, 2) },
+                    { label: "交易日", value: String(detail.n_days ?? "—") },
+                  ]}
+                />
 
                 <Panel title="Q5 vs Q1 净值">
                   <EChart option={navOption} height={240} dark={dark} />

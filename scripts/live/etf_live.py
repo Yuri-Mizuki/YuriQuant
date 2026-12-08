@@ -1,24 +1,18 @@
-"""ETF 多资产轮动 · 纸面账户（Top3，2026-11-28）
+"""ETF 多资产轮动 · 持久化模拟盘账本（共享 ``backtest.paper_ledger.PaperLedger``）。
 
-把 ``reports/etf_champ`` 的**当前一期目标权重**落成纸面持仓，供策略首页「模拟持仓」页
-展示。与股票线 K8 同一套文件约定：
-
-    reports/etf_champ/live/holdings_<signal_date>.csv   持仓（code 索引）
-    reports/etf_champ/live/orders_<signal_date>.csv     同口径下单清单
-    reports/etf_champ/live/meta_<signal_date>.json      本金/成交日/快照收益自检
-
-口径：
-
-  - 信号日 = 最近一个调仓日（``meta.json.asof_rebalance``，月频首个交易日）；
-  - 成交 = **次一交易日开盘价**，与回测 ``T+1 open`` 一致；
-  - 整手 100 份；权重取 ``signals.csv``（已含 12% 目标波动缩放与债金防御腿）；
-  - 估值在页面渲染时按最新收盘重算，本脚本只落**建仓快照**，不改历史。
+与股票多因子 ``paper_run.py`` 共用同一套不可变增量账本引擎：
+- 按真实 ETF 交易日历逐日推进（不改历史）；
+- 信号日（``meta.json::asof_rebalance``）挂出目标权重待执行单，次一交易日开盘按真实开盘价
+  与整手 100 份成交、扣 ETF 交易成本（免印花税，万1佣金 + 5bp滑点）、入账；
+- 产物统一落 ``reports/etf_champ/live/``，与股票三档同 schema：
+  ``ledger_etf_monthly.json`` / ``paper_etf_monthly_<asof>.json`` /
+  ``holdings_<asof>.csv`` / ``orders_<asof>.csv`` / ``equity_etf_monthly.csv`` / ``trades_etf_monthly.csv``。
 
 用法::
 
-    python -m scripts.live.etf_live build            # 按 signals.csv 建仓（重复跑覆盖同期）
-    python -m scripts.live.etf_live build --capital 5000000
-    python -m scripts.live.etf_live check            # 打印当前持仓与最新盈亏
+    python -m scripts.live.etf_live sync                 # 盘后日更幂等入口（刷新信号并推进账本）
+    python -m scripts.live.etf_live build --reset        # 显式重建账本
+    python -m scripts.live.etf_live check                # 查看当前持仓与累计净值
 """
 from __future__ import annotations
 
@@ -26,21 +20,30 @@ import argparse
 import json
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from config import Config
-
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from backtest.calendar import next_trading_day  # noqa: E402
+from backtest.costs import TransactionCosts  # noqa: E402
+from backtest.paper_ledger import PaperLedger  # noqa: E402
+from config import Config  # noqa: E402
+
 SIGNAL_DIR = ROOT / "reports" / "etf_champ"
 LIVE = SIGNAL_DIR / "live"
+TIER = "etf_monthly"
+LOT = 100
+DEFAULT_CAPITAL = 10_000_000.0
+#: ETF 免印花税：万1佣金 + 5bp单边滑点
+ETF_COSTS = TransactionCosts(commission_rate=0.0001, commission_min=0.0, stamp_duty=0.0, slippage_bp=5.0)
 
 
 def _pct(s) -> float:
-    """'31.45%' / 0.3145 → 0.3145。"""
     if isinstance(s, (int, float)) and not isinstance(s, bool):
         return float(s)
     return float(str(s).strip().rstrip("%")) / 100.0
@@ -49,139 +52,196 @@ def _pct(s) -> float:
 def _load_prices() -> tuple[pd.DataFrame, pd.DataFrame]:
     p = Path(str(Config.cache()["root"])) / "daily_etf.parquet"
     d = pd.read_parquet(p, columns=["open", "close"])
-    return d["open"].unstack("code").sort_index(), d["close"].unstack("code").sort_index()
+    opens = d["open"].unstack("code").sort_index()
+    closes = d["close"].unstack("code").sort_index()
+    opens.index = pd.DatetimeIndex(opens.index).normalize()
+    closes.index = pd.DatetimeIndex(closes.index).normalize()
+    return opens, closes
 
 
-def build(capital: float | None = None) -> int:
+def _summary_metrics(eq_df: pd.DataFrame) -> dict[str, float | None]:
+    if eq_df.empty:
+        return {"ret": None, "ann": None, "vol": None, "sharpe": None, "max_dd": None}
+    nav = eq_df["nav"].astype(float)
+    n_days = len(nav)
+    ret = float(nav.iloc[-1] / float(nav.iloc[0]) - 1.0) if n_days else None
+    ann = (
+        float((1.0 + ret) ** (252.0 / n_days) - 1.0)
+        if (ret is not None and n_days > 1 and (1.0 + ret) > 0) else None
+    )
+    dr = nav.pct_change().dropna()
+    vol = float(dr.std() * np.sqrt(252.0)) if len(dr) > 2 else None
+    sharpe = float(ann / vol) if (ann is not None and vol and vol > 0) else None
+    max_dd = float(eq_df["dd"].astype(float).min()) if n_days else None
+    return {"ret": ret, "ann": ann, "vol": vol, "sharpe": sharpe, "max_dd": max_dd}
+
+
+def _load_signal_bundle() -> tuple[pd.Timestamp, float, dict[str, float], dict[str, str], dict[str, str], dict]:
     meta_p = SIGNAL_DIR / "meta.json"
     sig_p = SIGNAL_DIR / "signals.csv"
     if not meta_p.exists() or not sig_p.exists():
-        raise SystemExit("缺 signals.csv/meta.json，请先跑 "
-                         "python -m scripts.portfolio.etf_champ_signals")
+        raise SystemExit("缺 signals.csv/meta.json，请先跑 python -m scripts.portfolio.etf_champ_signals")
     meta = json.loads(meta_p.read_text(encoding="utf-8"))
-    ds = pd.Timestamp(meta["asof_rebalance"])
-    cap = float(capital or meta.get("capital") or 0.0)
-    if cap <= 0:
-        raise SystemExit("本金必须为正：--capital")
-
+    sig_ts = pd.Timestamp(meta["asof_rebalance"]).normalize()
+    cap = float(meta.get("capital") or DEFAULT_CAPITAL)
     sig = pd.read_csv(sig_p, dtype={"code": str})
-    sig["w"] = sig["weight"].map(_pct)
-    sig = sig.set_index("code")
+    weights = {str(r["code"]): _pct(r["weight"]) for _, r in sig.iterrows()}
+    names = {str(r["code"]): str(r.get("name", "")) for _, r in sig.iterrows()}
+    cats = {str(r["code"]): str(r.get("category", "")) for _, r in sig.iterrows()}
+    return sig_ts, cap, weights, names, cats, meta
 
+
+def advance_ledger(
+    *,
+    capital: float | None = None,
+    start: str | None = None,
+    reset: bool = False,
+) -> int:
+    """增量推进 ETF 持久化纸面账本至最新交易日（与全A三档共享 PaperLedger）。"""
+    sig_ts, meta_cap, weights, names, cats, sig_meta = _load_signal_bundle()
     opens, closes = _load_prices()
-    cal = opens.index[opens.index > ds]
-    if not len(cal):
-        raise SystemExit(f"行情没有信号日 {ds.date()} 之后的交易日")
-    exec_day = cal[0]
-    px = opens.loc[exec_day].reindex(sig.index)
-    if px.isna().any():
-        raise SystemExit(f"成交日 {exec_day.date()} 缺开盘价：{px[px.isna()].index.tolist()}")
-
-    shares = np.floor(sig["w"].to_numpy() * cap / (px.to_numpy() * 100.0)) * 100
-    df = pd.DataFrame({
-        "name": sig["name"].to_numpy(),
-        "rank": range(1, len(sig) + 1),
-        "shares": shares.astype(int),
-        "open_exec": px.to_numpy(),
-        "cost": shares * px.to_numpy(),
-        "weight": sig["w"].to_numpy(),
-    }, index=sig.index)
-    df = df[df["shares"] > 0]
-    cost_sum = float(df["cost"].sum())
-    latest = closes.index[-1]
-    mv = float((df["shares"] * closes.loc[latest].reindex(df.index)).sum())
-    pf_ret = mv / cost_sum - 1.0 if cost_sum else 0.0
+    tdays = closes.index
+    if len(tdays) == 0:
+        raise SystemExit("daily_etf.parquet 为空，无法推进 ETF 模拟账户")
+    asof = pd.Timestamp(tdays[-1])
 
     LIVE.mkdir(parents=True, exist_ok=True)
-    tag = ds.strftime("%Y%m%d")
-    df.to_csv(LIVE / f"holdings_{tag}.csv", encoding="utf-8-sig")
-    df.to_csv(LIVE / f"orders_{tag}.csv", encoding="utf-8-sig")
-    out = {
-        "capital": cap,
-        "signal_date": ds.strftime("%Y-%m-%d"),
-        "exec_date": exec_day.strftime("%Y-%m-%d"),
-        "mark_date": latest.strftime("%Y-%m-%d"),
-        "portfolio_ret": round(pf_ret, 6),
-        "invest": round(cost_sum / cap, 4),
-        "cash": round(cap - cost_sum, 2),
-        "n_hold": int(len(df)),
-        "profile": meta.get("profile", "monthly"),
-        "top_k": (meta.get("strategy") or {}).get("top_k"),
-        "generated": datetime.now().isoformat(timespec="seconds"),
-    }
-    (LIVE / f"meta_{tag}.json").write_text(
-        json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    ledger_path = LIVE / f"ledger_{TIER}.json"
+    cap = float(capital if (capital is not None and capital > 0) else meta_cap)
 
-    print(f"[ETF 纸面] 信号日 {out['signal_date']} · 成交 {out['exec_date']} · "
-          f"本金 {cap:,.0f} · 持仓 {len(df)} 只 · 建仓 {cost_sum:,.0f} ({cost_sum / cap:.1%})")
-    print(df[["name", "shares", "open_exec", "cost"]].to_string())
-    print(f"[out] {LIVE / f'holdings_{tag}.csv'}")
+    if ledger_path.exists() and not reset:
+        ledger = PaperLedger.load(ledger_path)
+        if ledger.last_date is not None:
+            days_to_run = tdays[tdays > pd.Timestamp(ledger.last_date)]
+        else:
+            anchor = pd.Timestamp(ledger.account_start) if ledger.account_start else sig_ts
+            days_to_run = tdays[tdays >= anchor]
+    else:
+        ledger = PaperLedger(tier=TIER, initial_capital=cap, lot_size=LOT)
+        anchor = pd.Timestamp(start).normalize() if start else sig_ts
+        days_to_run = tdays[tdays >= anchor]
+
+    for d in days_to_run:
+        ts = pd.Timestamp(d)
+        nxt = next_trading_day(tdays, ts)
+        trig = (ts == sig_ts)
+        ledger.advance_day(
+            ts,
+            open_row=opens.loc[ts],
+            close_row=closes.loc[ts],
+            costs=ETF_COSTS,
+            trigger_rebalance=trig,
+            target_weights_override=(weights if trig else None),
+            next_trading_day=nxt,
+        )
+
+    ledger.save(ledger_path)
+    mark_ts = pd.Timestamp(ledger.last_date) if ledger.last_date else asof
+    ds_compact = mark_ts.strftime("%Y%m%d")
+
+    holdings_df = ledger.holdings_frame(names=names, industries=cats)
+    holdings_df.to_csv(LIVE / f"holdings_{ds_compact}.csv", encoding="utf-8-sig")
+    holdings_df.to_csv(LIVE / f"orders_{ds_compact}.csv", encoding="utf-8-sig")
+    if ledger.pending is not None:
+        ledger.pending_orders_frame(names=names, industries=cats).to_csv(
+            LIVE / f"pending_orders_{ds_compact}.csv", encoding="utf-8-sig",
+        )
+
+    eq_df = ledger.equity_frame()
+    eq_df.to_csv(LIVE / f"equity_{TIER}.csv", index=False, encoding="utf-8-sig")
+
+    trades_df = ledger.trades_frame()
+    if not trades_df.empty and names:
+        trades_df.insert(3, "name", trades_df["code"].astype(str).map(lambda c: names.get(c, "")))
+    trades_df.to_csv(LIVE / f"trades_{TIER}.csv", index=False, encoding="utf-8-sig")
+
+    m = _summary_metrics(eq_df)
+    cur_eq = ledger.current_equity()
+    invested = float(holdings_df["mv"].sum() / cur_eq) if (cur_eq > 0 and len(holdings_df)) else 0.0
+    cash_ratio = round(float(ledger.cash / cur_eq), 6) if cur_eq > 0 else 1.0
+
+    meta = {
+        "tier": TIER,
+        "signal_date": (ledger.last_signal_date or sig_ts.strftime("%Y-%m-%d")).replace("-", ""),
+        "asof_rebalance": sig_ts.strftime("%Y-%m-%d"),
+        "exec_date": ledger.last_exec_date,
+        "mark_date": mark_ts.strftime("%Y-%m-%d"),
+        "asof": mark_ts.strftime("%Y-%m-%d"),
+        "capital": float(ledger.initial_capital),
+        "equity": round(float(cur_eq), 2),
+        "cash": round(float(ledger.cash), 2),
+        "lot": ledger.lot_size,
+        "pool_size": sig_meta.get("pool_size", 50),
+        "profile": sig_meta.get("profile", "monthly"),
+        "since": ledger.account_start,
+        "account_start": ledger.account_start,
+        "n_holdings": int(len(holdings_df)),
+        "cash_ratio": cash_ratio,
+        "portfolio_ret": m["ret"],
+        "ann": m["ann"],
+        "vol": m["vol"],
+        "sharpe": m["sharpe"],
+        "max_dd": m["max_dd"],
+        "has_pending_orders": ledger.pending is not None,
+        "pending_signal_date": ledger.pending.signal_date if ledger.pending else None,
+        "pending_reason": ledger.pending.reason if ledger.pending else None,
+        "n_trades": int(len(ledger.trades)),
+        "source": "backtest.paper_ledger.PaperLedger（共享回测规则的不可变增量账本）",
+    }
+    (LIVE / f"paper_{TIER}_{ds_compact}.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8",
+    )
+
+    print(
+        f"[ETF 纸面] 推进至 {meta['asof']}（+{len(days_to_run)} 日）| "
+        f"初始 {ledger.initial_capital:,.0f} → 权益 {cur_eq:,.0f} | "
+        f"持仓 {meta['n_holdings']} 只 | 实投 {invested*100:.1f}% | 现金 {cash_ratio*100:.1f}%"
+    )
+    if len(holdings_df):
+        print(holdings_df[["name", "shares", "open_exec", "last_close", "mv", "pnl"]].to_string())
     return 0
 
 
-def _latest_period() -> str | None:
-    ps = sorted(p.stem.rsplit("_", 1)[-1] for p in LIVE.glob("holdings_*.csv"))
-    return ps[-1] if ps else None
-
-
 def check() -> int:
-    tag = _latest_period()
-    if tag is None:
-        print("还没有纸面账户")
+    ledger_path = LIVE / f"ledger_{TIER}.json"
+    if not ledger_path.exists():
+        print("还没有 ETF PaperLedger 纸面账户，请先跑 sync 或 build")
         return 0
-    df = pd.read_csv(LIVE / f"holdings_{tag}.csv", dtype={"code": str}, index_col="code")
-    meta = json.loads((LIVE / f"meta_{tag}.json").read_text(encoding="utf-8"))
-    _, closes = _load_prices()
-    latest = closes.index[-1]
-    last = closes.loc[latest].reindex(df.index)
-    mv = float((df["shares"] * last).sum())
-    cost = float(df["cost"].sum())
-    print(f"信号日 {meta['signal_date']}  成交 {meta['exec_date']}  估值 {latest.date()}")
-    print(f"本金 {meta['capital']:,.0f}  建仓 {cost:,.0f}  市值 {mv:,.0f}  "
-          f"浮动 {mv - cost:+,.0f} ({mv / cost - 1:+.2%})")
-    out = df.assign(last=last, ret=last / df["open_exec"] - 1,
-                    mv=df["shares"] * last)
-    print(out[["name", "shares", "open_exec", "last", "ret", "mv"]].to_string())
+    ledger = PaperLedger.load(ledger_path)
+    eq = ledger.current_equity()
+    ret = (eq / ledger.initial_capital - 1.0) if ledger.initial_capital > 0 else 0.0
+    print(f"[ETF 纸面] 截至 {ledger.last_date} | 本金 {ledger.initial_capital:,.0f} → "
+          f"权益 {eq:,.0f} ({ret:+.2%}) | 持仓 {len(ledger.positions)} 只 | 成交 {len(ledger.trades)} 笔")
+    df = ledger.holdings_frame()
+    if len(df):
+        print(df[["shares", "open_exec", "last_close", "mv", "pnl", "ret_since_exec"]].to_string())
     return 0
 
 
 def sync(capital: float | None = None) -> int:
-    """盘后幂等同步：刷新 ETF 信号板；若进入新调仓期且 T+1 开盘价已就绪则自动建仓。"""
+    """盘后幂等同步：刷新 ETF 信号板并增量推进 PaperLedger 账本。"""
     cmd = [sys.executable, "-m", "scripts.portfolio.etf_champ_signals"]
     if capital is not None and capital > 0:
         cmd += ["--capital", str(capital)]
     rc = subprocess.call(cmd, cwd=str(ROOT))
     if rc != 0:
         return rc
-
-    meta_p = SIGNAL_DIR / "meta.json"
-    if not meta_p.exists():
-        return 1
-    meta = json.loads(meta_p.read_text(encoding="utf-8"))
-    ds = pd.Timestamp(meta["asof_rebalance"])
-    tag = ds.strftime("%Y%m%d")
-    if (LIVE / f"meta_{tag}.json").exists():
-        print(f"[ETF 纸面] 当期 {tag} 已建仓，仅重估最新净值")
-        return check()
-
-    opens, _ = _load_prices()
-    if not len(opens.index[opens.index > ds]):
-        print(f"[ETF 纸面] 新信号日 {ds.date()} 已生成，待下一交易日开盘数据落盘后自动建仓")
-        return check()
-    return build(capital)
+    return advance_ledger(capital=capital)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="ETF 月频 Top3 纸面账户")
+    ap = argparse.ArgumentParser(description="ETF 月频 Top3 持久化纸面账户（PaperLedger）")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    b = sub.add_parser("build", help="按当前 signals.csv 建仓")
+    b = sub.add_parser("build", help="初始化或推进 ETF 纸面账本")
     b.add_argument("--capital", type=float, default=None)
-    s = sub.add_parser("sync", help="刷新信号并在新期次 T+1 就绪时自动建仓（日更幂等入口）")
+    b.add_argument("--from", dest="start", default=None)
+    b.add_argument("--reset", action="store_true")
+    s = sub.add_parser("sync", help="刷新信号并增量推进账本（日更幂等入口）")
     s.add_argument("--capital", type=float, default=None)
-    sub.add_parser("check", help="查看当前持仓与最新盈亏")
+    sub.add_parser("check", help="查看当前持仓与累计净值")
     args = ap.parse_args(argv)
     if args.cmd == "build":
-        return build(args.capital)
+        return advance_ledger(capital=args.capital, start=args.start, reset=args.reset)
     if args.cmd == "sync":
         return sync(args.capital)
     return check()

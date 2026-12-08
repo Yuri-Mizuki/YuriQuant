@@ -101,6 +101,7 @@
 | `pool_scope_probe` | 全A信号下沉指数池：同池等权超额大幅衰减 | 工具保留 |
 | `rd_overlay` | `rd_to_cap` 叠加进定版：生产口径复核（27bp + T+1 open + 整手，2026-11-13 起） | 进行中 |
 | `tier_sector_concentration` | 三档形态的行业/个股集中度诊断 | 工具保留 |
+| `two_stage_rerank_probe` | Top-150 极简 8 维线性二阶段精排 `s2_blend50_r8`（native+overlay 21 相位）：`k15` +2.61pp（t=5.59, 18/21 胜, SR +0.112）、`k8` +1.53pp（t=2.47, SR +0.063），已固化进 `research/focus_portfolio.py` 与 `signal_daily.py`；LambdaRank 判负 | 采纳 | 2026-12-08 |
 | `valuation_position_rule` | 估值定仓位（PE 分位平滑 + 波动缩放 + 趋势加成） | 工具保留 |
 | `vol_control_review` | 回撤控制六类方法核查，定版回撤拆解 | 归档 |
 | `vr_realize_probe` | `vr` 量能腿预注册兑现探针判负 | 判负 |

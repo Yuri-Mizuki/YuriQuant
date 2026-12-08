@@ -240,7 +240,7 @@ def fetch_year(period: int, pool: str, codes: list[str], year: int,
 
 
 def fetch_tail(period: int, pool: str, begin: int, end: int,
-               batch: int) -> int:
+               batch: int, *, update_store: bool = False) -> int:
     """增量尾巴：只拉 ``begin~end`` 段、落 ``chunk_tail_*``、merge 进当年 part。
 
     与常规路径的三点不同（2026-11-22 周更链用）：
@@ -249,8 +249,10 @@ def fetch_tail(period: int, pool: str, begin: int, end: int,
     ② 请求区间只有增量段（几天），不是整年。
     ③ merge 只重写**有新数据的年份**的 ``part_<year>.parquet``，其余年份不动
        （全量 compact 的 concat 会把 8 年全部重写一遍，纯浪费）。
+    ``update_store=True`` 时同步原子追加进稠密面板 ``MinutePanelStore``。
     """
     from data.datasource import create_datasource
+    from data.intraday import MinutePanelStore
 
     codes = pool_codes(begin, end, pool)
     if not codes:
@@ -259,6 +261,8 @@ def fetch_tail(period: int, pool: str, begin: int, end: int,
     ds = create_datasource()
     parts = paths(period, pool)["parts"]
     parts.mkdir(parents=True, exist_ok=True)
+    tail_dir = paths(period, pool)["staging"] / "tail"
+    tail_dir.mkdir(parents=True, exist_ok=True)
     touched: set[int] = set()
     added = 0
     t0 = time.time()
@@ -270,8 +274,7 @@ def fetch_tail(period: int, pool: str, begin: int, end: int,
             continue
         df = df[~df.index.duplicated(keep="last")].sort_index()
         name = f"chunk_tail_{begin}_{i // batch:04d}"
-        write_parquet_atomic(
-            paths(period, pool)["staging"] / "tail" / f"{name}.parquet", df)
+        write_parquet_atomic(df, tail_dir / f"{name}.parquet")
         added += 1
         for y in pd.to_datetime(
                 df.index.get_level_values("kline_time")).year.unique():
@@ -280,7 +283,7 @@ def fetch_tail(period: int, pool: str, begin: int, end: int,
                  i // batch + 1, (len(codes) + batch - 1) // batch, len(df),
                  time.time() - t0)
     # merge：touched 年份的 part 重写（part + staging/tail 对应段）
-    tail_dir = paths(period, pool)["staging"] / "tail"
+    new_frames_all: list[pd.DataFrame] = []
     for y in sorted(touched):
         part_f = parts / f"part_{y}.parquet"
         frames = []
@@ -293,18 +296,51 @@ def fetch_tail(period: int, pool: str, begin: int, end: int,
             k = d[yr == y]
             if not k.empty:
                 kept.append(k)
+        new_frames_all.extend(kept)
         frames.extend(kept)
         merged = pd.concat(frames, ignore_index=False)
         merged = merged[~merged.index.duplicated(keep="last")].sort_index()
-        write_parquet_atomic(part_f, merged)
+        write_parquet_atomic(merged, part_f)
         log.info("  part_%d 已合并增量：%d 行 / %d 只",
                  y, len(merged),
                  merged.index.get_level_values("code").nunique())
+    if update_store and new_frames_all:
+        new_df = pd.concat(new_frames_all, ignore_index=False)
+        new_df = new_df[~new_df.index.duplicated(keep="last")].sort_index()
+        store = MinutePanelStore.open(period, pool)
+        n_days = store.append_long(new_df)
+        log.info("  MinutePanelStore min%d_%s 已增量同步 +%d 日（末日 %d）",
+                 period, pool, n_days, store.all_days()[-1])
     # 清 tail 分片
     for f in tail_dir.glob("chunk_tail_*.parquet"):
         f.unlink()
     log.info("tail 完成：%d 分片，touch 年份 %s", added, sorted(touched))
     return added
+
+
+def sync_daily(period: int = 5, pool: str = "all_a", batch: int = 100) -> int:
+    """盘后日频增量：自动对齐 ``min5_all_a`` 到 ``daily_all_a`` 最新交易日（幂等，已齐秒过）。"""
+    from data.atomic_io import parquet_unique_dates
+    from data.intraday import MinutePanelStore
+
+    daily_fp = data_root() / "daily_all_a.parquet"
+    tdays = parquet_unique_dates(daily_fp)
+    if len(tdays) == 0:
+        raise RuntimeError("daily_all_a.parquet 无可用交易日")
+    target = int(pd.Timestamp(tdays[-1]).strftime("%Y%m%d"))
+    store = MinutePanelStore.open(period, pool)
+    have_days = store.all_days()
+    last = int(have_days[-1]) if have_days else 0
+    if last >= target:
+        log.info("min%d_%s 已覆盖至 %d（目标 %d），跳过增量拉取", period, pool, last, target)
+        return 0
+    missing = [int(pd.Timestamp(d).strftime("%Y%m%d")) for d in tdays
+               if int(pd.Timestamp(d).strftime("%Y%m%d")) > last]
+    if not missing:
+        return 0
+    log.info("sync_daily: min%d_%s 落后 %d 日（%d..%d），开始增量拉取并同步稠密面板...",
+             period, pool, len(missing), missing[0], missing[-1])
+    return fetch_tail(period, pool, missing[0], missing[-1], batch, update_store=True)
 
 
 def compact(period: int, pool: str, *, single: bool) -> None:
@@ -361,6 +397,8 @@ def main() -> None:
     ap.add_argument("--tail", type=int, default=None, metavar="BEGIN",
                     help="增量尾巴：拉 BEGIN~--end 段并直接 merge 进当年 part"
                          "（绕开块号命名陷阱；全量 --compact 仍可用但不必再跑）")
+    ap.add_argument("--sync-daily", action="store_true",
+                    help="盘后日频增量：自动补齐至 daily_all_a 最新交易日并同步稠密面板")
     ap.add_argument("--single", action="store_true",
                     help="与 --compact 同用：再合并成单表并更新 _meta.json")
     args = ap.parse_args()
@@ -368,8 +406,11 @@ def main() -> None:
     if args.compact:
         compact(args.period, args.pool, single=args.single)
         return
+    if args.sync_daily:
+        sync_daily(args.period, args.pool, batch=max(args.batch, 100))
+        return
     if args.tail is not None:
-        fetch_tail(args.period, args.pool, args.tail, args.end, args.batch)
+        fetch_tail(args.period, args.pool, args.tail, args.end, args.batch, update_store=True)
         return
 
     codes = ([c.strip() for c in args.codes.split(",") if c.strip()]

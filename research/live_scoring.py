@@ -96,6 +96,28 @@ def load_panel_pred(
     return panel.loc[d], meta
 
 
+def select_train_days(
+    close_adj: pd.DataFrame,
+    labels: pd.DataFrame,
+    cutoff: pd.Timestamp,
+    embargo: int,
+    window: int,
+) -> pd.DatetimeIndex:
+    """严格对齐 ``factor.cv.forward_roll_folds`` 的训练日选择（含 embargo 隔离带）。
+
+    在交易日历上切 ``< cutoff`` 并剔除末尾 ``embargo`` 个交易日，确保任何训练样本
+    的 ``[t+1..t+horizon]`` 均严格早于 ``cutoff``，供 ``predict_daily`` 与
+    ``train_and_predict_model`` 共用（单一真源）。
+    """
+    pre_days = close_adj.index[close_adj.index < cutoff]
+    if embargo > 0:
+        pre_days = pre_days[:-embargo]
+    if len(pre_days) == 0:
+        return pd.DatetimeIndex([])
+    valid = pre_days[labels.reindex(pre_days).notna().any(axis=1).to_numpy()]
+    return valid[-window:]
+
+
 def train_and_predict_model(
     feats: dict[str, pd.DataFrame],
     close_adj: pd.DataFrame,
@@ -111,12 +133,10 @@ def train_and_predict_model(
     from model.params import DEFAULT_MODEL_PARAMS
     from model.predictor import LGBMPredictor, RidgePredictor
 
-    labels, _embargo = build_labels(
+    labels, embargo = build_labels(
         close_adj, horizon=horizon, mode="rank", tradable_mask=tradable_mask,
     )
-    valid = labels.index[labels.notna().any(axis=1)]
-    valid = valid[valid < predict_date]
-    tr = valid[-window:]
+    tr = select_train_days(close_adj, labels, predict_date, embargo, window)
     if len(tr) < MIN_TRAIN:
         raise ValueError(f"训练段不足 {MIN_TRAIN} 日（现 {len(tr)}）")
     if logger is not None:

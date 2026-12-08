@@ -15,8 +15,13 @@ import pytest
 
 from research.focus_portfolio import (
     P2_HORIZONS,
+    P2_META_KEYS,
     P2_MODEL_WEIGHTS,
+    apply_focus_rerank_day,
+    apply_focus_rerank_panel,
     build_p2_g80r20_panel,
+    load_focus_rerank_weights,
+    quarter_key,
     upsert_daily_panel,
 )
 from research.signal_daily import build_p2_g80r20_row, load_panel_row
@@ -52,6 +57,37 @@ def test_single_day_row_matches_full_panel_bit_for_bit(tmp_path):
     ref = panel.loc[d]
     j = ref.dropna().index.intersection(row.dropna().index)
     assert len(j) == int(ref.notna().sum())          # 集合相同，不是子集
+    assert float((ref.reindex(j) - row.reindex(j)).abs().max()) < 1e-6
+
+
+def test_meta_ridge_single_day_row_matches_full_panel_bit_for_bit(tmp_path):
+    """启用 meta_ridge_3e-3 落盘权重时，单日构造与全历史面板必须逐位一致且严格无前视。"""
+    rng = np.random.default_rng(23)
+    idx = pd.bdate_range("2024-01-02", periods=140)
+    cols = [f"{i:06d}.SZ" for i in range(250)]
+    pdir = tmp_path / "pred"
+    pdir.mkdir(parents=True)
+    for mdl in P2_MODEL_WEIGHTS:
+        for h in P2_HORIZONS:
+            v = rng.normal(size=(len(idx), len(cols)))
+            pd.DataFrame(v, index=idx, columns=cols, dtype=np.float32).to_parquet(
+                pdir / f"{mdl}__h{h}.parquet"
+            )
+    open_adj = pd.DataFrame(
+        10.0 * np.exp(np.cumsum(rng.normal(0, 0.01, size=(len(idx), len(cols))), axis=0)),
+        index=idx, columns=cols, dtype=np.float32,
+    )
+
+    panel = build_p2_g80r20_panel(tmp_path, open_adj=open_adj, save_weights=True)
+    assert (pdir / "meta_ridge_weights.json").exists()
+    d = panel.index[-1]  # 2024Q3（已有 >60 历史有效日，命中 meta_ridge 分支）
+    row, meta = build_p2_g80r20_row(d, tmp_path)
+
+    assert meta["fusion_mode"].startswith("meta_ridge@")
+    assert meta["panel_lag"] is False
+    ref = panel.loc[d]
+    j = ref.dropna().index.intersection(row.dropna().index)
+    assert len(j) == int(ref.notna().sum())
     assert float((ref.reindex(j) - row.reindex(j)).abs().max()) < 1e-6
 
 
@@ -102,3 +138,32 @@ def test_load_panel_row_errors_when_no_row(tmp_path):
 
     with pytest.raises(ValueError, match="非空行"):
         load_panel_row(pd.Timestamp("2023-12-01"), "p2_focus_a15", tmp_path)
+
+
+def test_focus_rerank_single_day_matches_full_panel_bit_for_bit(tmp_path):
+    """二阶段 Top-N 8 维精排：单日 apply_focus_rerank_day 与全历史面板必须逐位一致。"""
+    rng = np.random.default_rng(37)
+    idx = pd.bdate_range("2024-01-02", periods=140)
+    cols = [f"{i:06d}.SZ" for i in range(220)]
+    pdir = tmp_path / "pred"
+    pdir.mkdir(parents=True)
+    raw_dfs = {}
+    for mdl in P2_MODEL_WEIGHTS:
+        for h in P2_HORIZONS:
+            df = pd.DataFrame(rng.normal(size=(len(idx), len(cols))), index=idx, columns=cols, dtype=np.float32)
+            df.to_parquet(pdir / f"{mdl}__h{h}.parquet")
+            raw_dfs[(mdl, h)] = df
+    open_adj = pd.DataFrame(
+        10.0 * np.exp(np.cumsum(rng.normal(0, 0.01, size=(len(idx), len(cols))), axis=0)),
+        index=idx, columns=cols, dtype=np.float32,
+    )
+    focus_s1 = build_p2_g80r20_panel(tmp_path, open_adj=open_adj, save_weights=True)
+    panel = apply_focus_rerank_panel(focus_s1, tmp_path, open_adj=open_adj, save_weights=True)
+    assert (pdir / "focus_rerank_weights.json").exists()
+
+    d = panel.index[-1]
+    w_vec = load_focus_rerank_weights(tmp_path)[quarter_key(d)]
+    raw_rows = {k: raw_dfs[k].loc[d] for k in P2_META_KEYS}
+    row = apply_focus_rerank_day(focus_s1.loc[d], raw_rows, w_vec)
+    ref = panel.loc[d]
+    assert float((ref - row).abs().max()) < 1e-6

@@ -19,7 +19,7 @@ tasks:
     name: 'YuriQuant RebuildPanels'
     system: schtasks
     status: active
-    time: '06:00'
+    time: '02:00'
     schedule: daily
     command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
     arguments: >-
@@ -42,7 +42,7 @@ tasks:
     working_dir: '${YQ_REPO:E:\YuriQuant}'
     execution_limit: PT4H
     product_check: daily_close_bundle
-    description: '统一盘后日更流水线（ETF/SDK事件/全A日线/状态表/另类 → 基础面板/Barra风格 → 日频模型预测/信号 → 出榜 → K8/ETF/增持三线模拟盘 → 监控/择时面板 → 前端JSON导出）'
+    description: '统一盘后日更流水线（ETF/实需事件/全A日线/状态表/巨潮增减持 → 基础面板/Barra风格 → 日频模型预测/信号 → 出榜 → 全策略5线模拟盘 → 监控 → 前端JSON导出）'
     notes: >-
       2026-12-03 收口原 7 个傍晚碎片任务；2026-12-06 收口 status_table（fetch_status_batched）
       为串行步骤并入本流水线（独立子进程独占 SDK 连接，免去单独维护计划任务与漏注册风险）。

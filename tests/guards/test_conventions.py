@@ -171,10 +171,10 @@ def test_load_context_warmup_extends_before_window():
 
     # 双机数据分布：ens_h1h5 的信号面板不在本机时跳过（本测试读真实面板，
     # 其余 caliber 用例均走 mock；面板缺失 ≠ 代码缺陷）。2026-11-20 加守卫。
-    panel = Path(__file__).resolve().parents[2] / "reports/alla_rolling_ortho/pred/ens_h1h5__h1.parquet"
+    panel = Path(__file__).resolve().parents[2] / "reports/alla_rolling_p2_online/pred/p2_defv__h1.parquet"
     if not panel.exists():
         pytest.skip(f"信号面板不在本机：{panel}")
-    ctx = load_context(signal="ens_h1h5", window="prod", begin=20240101, end=20241231)
+    ctx = load_context(signal="p2_defv", window="prod", begin=20240101, end=20241231)
     assert ctx.ret_hist.index.min() < ctx.pred.index.min()
     assert len(ctx.ret_hist) > len(ctx.pred)
     # 窗口内 fwd 与 ret_hist 是**两个**面板：fwd 从窗口起点算、ret_hist 更早
@@ -282,7 +282,6 @@ def test_composite_signals_are_declared_without_path():
     from evaluation.caliber import SIGNALS
 
     comps = {k: v for k, v in SIGNALS.items() if v.get("components")}
-    assert comps, "至少应有 gbdt_avg4 / gbdt_mid13 两条复合信号"
     for name, spec in comps.items():
         assert "path" not in spec, f"{name} 是复合信号，不该有 path"
         assert spec["components"], name

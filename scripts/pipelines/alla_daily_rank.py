@@ -95,12 +95,12 @@ DEFAULT_PREPROC = "ortho"
 SELECTION_DIR = ROOT / "reports" / "alla_rolling" / "selection"
 ORTHO_SELECTION_DIR = ROOT / "reports" / "alla_rolling_ortho" / "selection"
 FUNDIND_SELECTION_DIR = ROOT / "reports" / "alla_rolling_ortho920fundind" / "selection"
-P2_SELECTION_DIR = ROOT / "reports" / "alla_rolling_p2_aligned" / "selection"
+P2_SELECTION_DIR = ROOT / "reports" / "alla_rolling_p2_online" / "selection"
 OUT_DIR = ROOT / "reports" / "alla_daily"
 MARKET_FEATURE_INDICES: tuple[str, ...] = ("000001_SH", "399317_SZ")
 
 PRESETS: dict[str, dict] = {
-    # 2026-12-04 升级 p2_aligned：训练对齐选特征 + GBDT 80% ⊕ Ridge 20% (2:1:1:2)
+    # 2026-12-07 升级 p2_online：全在线 1083 因子 + 8 维 meta_ridge_3e-3
     # ⊕ 干净慢信号 s0.5（无 limit_pos/ln_mktcap、100% st=1 合并财报、tradable_labels=False）
     # → ``reports/alla_daily_defv``（breadth 档消费）
     "dingban": {

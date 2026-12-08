@@ -100,8 +100,8 @@ def test_solo_tier_params():
     # 值来自登记表（下面有专测「改登记表就跟着变」），此处钉**键集**：
     # 缺一个就会悄悄落回构造器缺省值（k 缺省 45、exit_mult 缺省 1.5）。
     assert set(t.params) == {"k", "exit_mult", "max_per_sector", "min_sectors",
-                             "gross_exposure"}
-    assert t.params["max_per_sector"] == 1 and t.params["min_sectors"] == 3
+                             "exclude_boards", "gross_exposure"}
+    assert t.params["max_per_sector"] == 2 and t.params["min_sectors"] == 3
     assert (t.panel, t.panel_arg) == ("industry", "sectors")
 
 
@@ -111,7 +111,7 @@ def test_solo_requires_explicit_panel():
         build("yqcore-focus-k8")
     sig, st = build("yqcore-focus-k8", industry=pd.DataFrame({"a": ["x"]}))
     assert sig == "p2_focus_a15"
-    assert st.k == 8 and st.max_per_sector == 1
+    assert st.k == 8 and st.max_per_sector == 2
     # 面板名会被映射到构造器参数 sectors
     assert st.sectors.shape == (1, 1)
 
@@ -246,6 +246,25 @@ def test_registry_entries_are_production_and_complete():
             # 小资金档是 1e5 + 整手口径，必须显式登记（否则会被当成 1e6 读）
             assert b["caliber"]["lot_size"] == 100
             assert b["caliber"]["capital"] == 1.0e5
+
+
+def test_k8_excludes_star_and_bj_boards():
+    """K8 剔除科创板(688/689)与北交所(.BJ)，保留主板与创业板(300/301)。"""
+    import pandas as pd
+
+    spec = get_tier("yqcore-focus-k8")
+    assert list(spec.params["exclude_boards"]) == ["star", "bj"]
+
+    dt = pd.Timestamp("2026-12-01")
+    codes = ["688080.SH", "689009.SH", "830799.BJ", "920001.BJ",
+             "300074.SZ", "301234.SZ", "600375.SH", "000809.SZ"]
+    sectors = pd.DataFrame([["通信", "电子", "机械", "汽车", "计算机", "医药", "汽车", "电力"]],
+                           index=[dt], columns=codes)
+    _, strat = build("yqcore-focus-k8", sectors=sectors, k=4, max_per_sector=2, min_sectors=2)
+    scores = pd.Series([10.0, 9.5, 9.0, 8.5, 5.0, 4.0, 3.0, 2.0], index=codes)
+    w = strat.get_weights_at(dt, scores)
+    assert set(w.index) == {"300074.SZ", "301234.SZ", "600375.SH", "000809.SZ"}
+
 
 
 def test_metrics_present_and_plausible():

@@ -107,220 +107,69 @@ DEFAULT_WINDOW = "prod"
 #: 信号源登记。``path`` 为**本机** predict 宽表面板（date × code）。
 #: ``reproducible`` = 本机是否已具备该面板实体。
 #: 🚨 2026-11-29 起 **882 臂全组（ens_* / gbdt_h* / gbdt_avg4 / gbdt_mid13）为退役对照锚**
-#: （莉酱拍板：对照锚迁 f50，登记表 v1w-ortho882* 同日 superseded）。键**不删**：
-#: 历史结论复算、`test_conventions` 复合信号守卫与 superseded 条目的 signal_key 都还引用它们；
-#: 现役定版锚 = ``p2_defv``（breadth）与 ``p2_focus_a15``（focus）；f50 两臂
-#: （``dingban_f50`` / ``gbdt_mid13_f50``）自 2026-12-04 起同样是历史臂。
+#: 现役定版信号注册表（p2_online 族：1083 在线可日更因子含 5 分钟线 + meta_ridge_3e-3 + d3+s30 纯 alpha）。
 SIGNALS: dict[str, dict] = {
-    "ens_h1h5": {
-        "path": "reports/alla_rolling_ortho/pred/ens_h1h5__h1.parquet",
-        "desc": "882 ortho · gbdt h1+h5 截面秩平均（**退役对照锚**，2026-11-29 起"
-                "对照锚 = dingban_f50；登记表 v1w-ortho882* 已 superseded，键保留供历史臂复算）",
-        "reproducible": True,
-    },
-    "gbdt_h1": {
-        "path": "reports/alla_rolling_ortho/pred/gbdt__h1.parquet",
-        "desc": "882 ortho · gbdt 单周期 h1（主基线单模型）",
-        "reproducible": True,
-    },
-    # 单周期分量：2026-11-10 起作为复合信号（gbdt_avg4 / gbdt_mid13）的基座登记。
-    # 它们本身就是落盘实体（非复合），单独引用时注意 h1 单用的 K 曲线是灾难性的
-    # （`yqcore-focus-k15` 升级研究：h1 权重 1/3 是过滤器、1/2 就开始亏）。
-    "gbdt_h5": {
-        "path": "reports/alla_rolling_ortho/pred/gbdt__h5.parquet",
-        "desc": "882 ortho · gbdt 单周期 h5",
-        "reproducible": True,
-    },
-    "gbdt_h10": {
-        "path": "reports/alla_rolling_ortho/pred/gbdt__h10.parquet",
-        "desc": "882 ortho · gbdt 单周期 h10",
-        "reproducible": True,
-    },
-    "gbdt_h20": {
-        "path": "reports/alla_rolling_ortho/pred/gbdt__h20.parquet",
-        "desc": "882 ortho · gbdt 单周期 h20（长周期选择器；单用 K≤30 都只有 ~23%）",
-        "reproducible": True,
-    },
-    # f50 臂（feature budget 50）四周期：2026-11-25 focus 集中档迁 f50 后登记的基座。
-    # 与 882 臂同选择器/同 gbdt 超参，只换特征预算与数据态 ⇒ 两臂可做同口径对照。
-    "gbdt_h1_f50": {
-        "path": "reports/alla_rolling_ab_f50/pred/gbdt__h1.parquet",
-        "desc": "ab_f50 · gbdt 单周期 h1",
-        "reproducible": True,
-    },
-    "gbdt_h5_f50": {
-        "path": "reports/alla_rolling_ab_f50/pred/gbdt__h5.parquet",
-        "desc": "ab_f50 · gbdt 单周期 h5",
-        "reproducible": True,
-    },
-    "gbdt_h10_f50": {
-        "path": "reports/alla_rolling_ab_f50/pred/gbdt__h10.parquet",
-        "desc": "ab_f50 · gbdt 单周期 h10",
-        "reproducible": True,
-    },
-    "gbdt_h20_f50": {
-        "path": "reports/alla_rolling_ab_f50/pred/gbdt__h20.parquet",
-        "desc": "ab_f50 · gbdt 单周期 h20",
-        "reproducible": True,
-    },
-    "ens_all": {
-        "path": "reports/alla_rolling_ortho/pred/ens_all__h1.parquet",
-        "desc": "882 ortho · 全模型族集成",
-        "reproducible": True,
-    },
-    # 生产定版信号（fundind 快信号 h1020 ⊕ 慢信号 s0.5）。
-    # 🚨 2026-12-04 起已退役：现役定版 = ``p2_defv``（breadth）/ ``p2_focus_a15``（focus），
-    # 本键只作历史复算（登记表 v1/v2 两条 superseded 条目仍引用它）。
-
-    # 🚨 2026-10-14 更正：该信号**不是** ``stage_ensemble`` 的产物 —— 该阶段只写
-    # ``ens_rgr`` / ``ens_h1h5`` / ``ens_all``（源码 ``rolling_grid_alla.py:1588-1596``），
-    # **没有** ``ens_h1020``。它由 ``evaluation/signal_ensemble.py
-    # --variant defv`` **现场构造**：``_rank_average([gbdt__h1, h5, h10, h20])``
-    # ⊕ ``0.5·rank(slow)``（slow 来自 ``fundamental_blend.build_slow_panel``）。
-    # ✅ 2026-10-21（批次 12/13）：pred 四件套已随 920 产物同步到本机，defv 面板
-    # 已构造落盘（同 signal_ensemble defv 逐口径，72 因子慢信号当前数据态），
-    # 登记转 ``reproducible=True``；数字属 income 补齐后数据态（≠ 登记表 18.07
-    # 旧数据态，见 baselines.yaml data_state）。
-    "dingban_fundind": {
-        "path": "reports/frontier_audit_920_reval/defv_sig__h1.parquet",
-        "desc": "920 fundind · h1/5/10/20 秩平均 ⊕ 慢信号 s0.5"
-                "（**历史臂，2026-12-04 起由 p2_defv 接替，仅供复算**）",
-        "reproducible": True,
-        "construct": "evaluation/signal_ensemble.py --variant defv",
-        "regen_inputs": ("reports/alla_rolling_ortho920fundind/pred/"
-                         "gbdt__h{1,5,10,20}.parquet"),
-    },
-    # 本机代理：2026-11-09 用当前数据态重跑 select+predict 后现场构造的 defv，
-    # 落在滚动产物目录里（登记路径 reports/frontier_audit_920_reval/ 在本机已不存在）。
-    # 🚨 **不是**登记指纹 2bc26c866512 那份：窗口止 2026-11-04（1900 日）、
-    #    特征清单全部重选。v2-dingban（21.57%、36bp 旧基数、1876 日）已于
-    #    2026-11-12 并入 yqcore-breadth ⇒ 本键就是定版基线的唯一信号源。
-    #    `yqcore` 族的报数用本键并显式截到 2026-09-07（与 882 同末日）。
-    "dingban_fundind_local": {
-        "path": "reports/alla_rolling_ortho920fundind/pred/defv__h1.parquet",
-        "desc": "920 fundind defv（**本机重建代理**，非登记指纹）",
-        "reproducible": True,
-        "construct": "evaluation/signal_ensemble.py --variant defv --sig-only",
-        "regen_inputs": ("reports/alla_rolling_ortho920fundind/pred/"
-                         "gbdt__h{1,5,10,20}.parquet"),
-    },
-    # 2026-11-25 定版（f50 特征预算臂）。面板全链重建后 panels / panels_neu /
-    # panels_neu_fundind 全部到 2026-11-20（fundind 覆盖层此前止 2025-12-31，
-    # 是旧信号 2026 年基本面因子整段 NaN 的根因），selection 按新面板重选。
-    "dingban_f50": {
-        "path": "reports/alla_rolling_ab_f50/pred/defv__h1.parquet",
-        "desc": "ab_f50 · h1/5/10/20 秩平均 ⊕ 慢信号 s0.5"
-                "（**历史臂，2026-12-04 起由 p2_defv / p2_focus_a15 接替，仅供复算**）",
-        "reproducible": True,
-        "construct": ("evaluation/signal_ensemble.py --variant defv --sig-only "
-                      "--pred-dir reports/alla_rolling_ab_f50"),
-        "regen_inputs": ("reports/alla_rolling_ab_f50/pred/"
-                         "gbdt__h{1,5,10,20}.parquet"),
-    },
-    # ---- 复合信号（多份 pred 面板的加权截面秩平均；无落盘实体，`load_context` 现场构造）
-    # 2026-11-10 新增：`yqcore-focus-k15` 从 `ens_h1h5`（只用 h1+h5）升到 h1/h5/h10/h20
-    # 集成。依据见 `reports/focus_upgrade/README.md`：只用 h1+h5 时 K 曲线整体落在
-    # 22.1%（11 格均值），任何含 h20 的组合都在 28~30% ⇒ h1+h5 是**漏了长周期选择器**。
-    # 🚨 复合信号的指纹是**构造后**面板的指纹，与任一分量不同；引用必须带构造式。
-    "gbdt_avg4": {
-        "components": {"gbdt_h1": 1.0, "gbdt_h5": 1.0,
-                       "gbdt_h10": 1.0, "gbdt_h20": 1.0},
-        "desc": "882 ortho · gbdt h1/h5/h10/h20 **等权**秩平均",
-        "reproducible": True,
-    },
-    "gbdt_mid13": {
-        "components": {"gbdt_h1": 2.0, "gbdt_h5": 1.0,
-                       "gbdt_h10": 1.0, "gbdt_h20": 2.0},
-        "desc": ("882 ortho · gbdt h1:h5:h10:h20 = 2:1:1:2 秩平均"
-                 "（h1/h20 各 1/3，两个中期合计 1/3）"),
-        "reproducible": True,
-    },
-    # focus 集中档 2026-11-25 迁 f50（21 相位均值：k15 +2.14pp t 2.34、k8 +4.09pp t 3.01
-    # 胜 882；证据 reports/focus_signal_compare/README.md）。
-    "gbdt_mid13_f50": {
-        "components": {"gbdt_h1_f50": 2.0, "gbdt_h5_f50": 1.0,
-                       "gbdt_h10_f50": 1.0, "gbdt_h20_f50": 2.0},
-        "desc": "ab_f50 · gbdt h1:h5:h10:h20 = 2:1:1:2 秩平均（旧 focus 登记信号，2026-12-04 迁 p2_focus_a15）",
-        "reproducible": True,
-    },
-    # ---- p2_aligned 旗舰信号族（2026-12-04 定版：训练对齐选特征 + GBDT 80% ⊕ Ridge 20% + 无黑名单污染）----
+    # ---- p2_online 旗舰信号族（2026-12-07 定版：100% 可日更白名单 + 8维联合 meta_ridge_3e-3 + 关闭 a15）----
     "gbdt_h1_p2": {
-        "path": "reports/alla_rolling_p2_aligned/pred/gbdt__h1.parquet",
-        "desc": "p2_aligned · gbdt 单周期 h1（ic-source=fundind, alpha360_cap=6, 无黑名单）",
+        "path": "reports/alla_rolling_p2_online/pred/gbdt__h1.parquet",
+        "desc": "p2_online · gbdt 单周期 h1（ic-source=fundind, online_only allowlist_v4, alpha360_cap=18）",
         "reproducible": True,
     },
     "gbdt_h5_p2": {
-        "path": "reports/alla_rolling_p2_aligned/pred/gbdt__h5.parquet",
-        "desc": "p2_aligned · gbdt 单周期 h5",
+        "path": "reports/alla_rolling_p2_online/pred/gbdt__h5.parquet",
+        "desc": "p2_online · gbdt 单周期 h5",
         "reproducible": True,
     },
     "gbdt_h10_p2": {
-        "path": "reports/alla_rolling_p2_aligned/pred/gbdt__h10.parquet",
-        "desc": "p2_aligned · gbdt 单周期 h10",
+        "path": "reports/alla_rolling_p2_online/pred/gbdt__h10.parquet",
+        "desc": "p2_online · gbdt 单周期 h10",
         "reproducible": True,
     },
     "gbdt_h20_p2": {
-        "path": "reports/alla_rolling_p2_aligned/pred/gbdt__h20.parquet",
-        "desc": "p2_aligned · gbdt 单周期 h20",
+        "path": "reports/alla_rolling_p2_online/pred/gbdt__h20.parquet",
+        "desc": "p2_online · gbdt 单周期 h20",
         "reproducible": True,
     },
     "ridge_h1_p2": {
-        "path": "reports/alla_rolling_p2_aligned/pred/ridge__h1.parquet",
-        "desc": "p2_aligned · ridge 单周期 h1",
+        "path": "reports/alla_rolling_p2_online/pred/ridge__h1.parquet",
+        "desc": "p2_online · ridge 单周期 h1",
         "reproducible": True,
     },
     "ridge_h5_p2": {
-        "path": "reports/alla_rolling_p2_aligned/pred/ridge__h5.parquet",
-        "desc": "p2_aligned · ridge 单周期 h5",
+        "path": "reports/alla_rolling_p2_online/pred/ridge__h5.parquet",
+        "desc": "p2_online · ridge 单周期 h5",
         "reproducible": True,
     },
     "ridge_h10_p2": {
-        "path": "reports/alla_rolling_p2_aligned/pred/ridge__h10.parquet",
-        "desc": "p2_aligned · ridge 单周期 h10",
+        "path": "reports/alla_rolling_p2_online/pred/ridge__h10.parquet",
+        "desc": "p2_online · ridge 单周期 h10",
         "reproducible": True,
     },
     "ridge_h20_p2": {
-        "path": "reports/alla_rolling_p2_aligned/pred/ridge__h20.parquet",
-        "desc": "p2_aligned · ridge 单周期 h20",
+        "path": "reports/alla_rolling_p2_online/pred/ridge__h20.parquet",
+        "desc": "p2_online · ridge 单周期 h20",
         "reproducible": True,
     },
     "p2_g80r20": {
-        "path": "reports/alla_rolling_p2_aligned/pred/p2_g80r20__h1.parquet",
-        "desc": "p2_aligned · GBDT 80% ⊕ Ridge 20%（h1:5:10:20 = 2:1:1:2 异构秩融合基座）",
+        "path": "reports/alla_rolling_p2_online/pred/p2_g80r20__h1.parquet",
+        "desc": "p2_online · 8 维联合 meta_ridge_3e-3（季度滚动 500d，对齐 T+1 open 20日收益）",
         "reproducible": True,
-        "construct": "python -m research.focus_portfolio --pred-dir reports/alla_rolling_p2_aligned",
-        "regen_inputs": "reports/alla_rolling_p2_aligned/pred/{gbdt,ridge}__h{1,5,10,20}.parquet",
+        "construct": "python -m research.focus_portfolio --pred-dir reports/alla_rolling_p2_online",
+        "regen_inputs": "reports/alla_rolling_p2_online/pred/{gbdt,ridge}__h{1,5,10,20}.parquet",
     },
     "p2_focus_a15": {
-        "path": "reports/alla_rolling_p2_aligned/pred/p2_focus_a15__h1.parquet",
-        "desc": "p2_aligned · GBDT 80% ⊕ Ridge 20% + d3(壳股地板) + s30(干净基本面底线) + a15(显式市值旋钮)（**当前 focus 定版**）",
+        "path": "reports/alla_rolling_p2_online/pred/p2_focus_a15__h1.parquet",
+        "desc": "p2_online · meta_ridge_3e-3 + d3+s30 + Top150 二阶段 8维 Ridge 50/50 精排（**当前 focus 定版**）",
         "reproducible": True,
-        "construct": "python -m research.focus_portfolio --pred-dir reports/alla_rolling_p2_aligned",
-        "regen_inputs": "reports/alla_rolling_p2_aligned/pred/{gbdt,ridge}__h{1,5,10,20}.parquet",
+        "construct": "python -m research.focus_portfolio --pred-dir reports/alla_rolling_p2_online",
+        "regen_inputs": "reports/alla_rolling_p2_online/pred/{gbdt,ridge}__h{1,5,10,20}.parquet",
     },
     "p2_defv": {
-        "path": "reports/alla_rolling_p2_aligned/pred/p2_defv__h1.parquet",
-        "desc": "p2_aligned · 0.5·rank(p2_g80r20) + 0.5·rank(clean_slow)（**当前 breadth 定版**）",
+        "path": "reports/alla_rolling_p2_online/pred/p2_defv__h1.parquet",
+        "desc": "p2_online · 0.5·rank(meta_ridge_3e-3) + 0.5·rank(clean_slow_neu)（**当前 breadth 定版**）",
         "reproducible": True,
-        "construct": "python -m research.focus_portfolio --pred-dir reports/alla_rolling_p2_aligned",
-        "regen_inputs": "reports/alla_rolling_p2_aligned/pred/{gbdt,ridge}__h{1,5,10,20}.parquet",
-    },
-    # ---- 行业轮动线合法基线（2026-11-29，P0②，baselines.yaml `ind-*` 条目）----
-    # ⚠️ **行业层信号（date × 申万一级行业代码），不是个股 pred**：
-    # `load_context` 的个股 close/fwd/mask 面板对行业代码无意义 ⇒ **禁止**
-    # `caliber --signal ind_*` 出数（会得到无意义回测）。metrics 口径：月频
-    # T→T+1 收盘、Top5、13.5bp 单边、2018 起；再生脚本已清理，面板与登记值见
-    # `reports/industry_rotation/`。登记进 SIGNALS 只为满足登记表 schema
-    # （signal_key 可解析）与统一指纹出口。
-    "ind_eqw_hold": {
-        "path": "reports/industry_rotation/panels/eqw_hold.parquet",
-        "desc": "行业基线 · 31 行业等权买入持有分期收益（非个股信号，勿走引擎）",
-        "reproducible": True,
-    },
-    "ind_mom12_1": {
-        "path": "reports/industry_rotation/panels/mom12_1.parquet",
-        "desc": "行业基线 · 31 行业 mom12_1 信号面板（非个股信号，勿走引擎）",
-        "reproducible": True,
+        "construct": "python -m research.focus_portfolio --pred-dir reports/alla_rolling_p2_online",
+        "regen_inputs": "reports/alla_rolling_p2_online/pred/{gbdt,ridge}__h{1,5,10,20}.parquet",
     },
 }
 
@@ -522,7 +371,7 @@ def _composite_panel(signal: str) -> pd.DataFrame:
     return weighted_rank_average(panels, weights)
 
 
-def load_context(signal: str = "ens_h1h5", window: str = DEFAULT_WINDOW,
+def load_context(signal: str = "p2_defv", window: str = DEFAULT_WINDOW,
                  begin: int | None = None, end: int | None = None,
                  pred_path: str | Path | None = None,
                  execution: str = "close") -> CaliberContext:
@@ -756,7 +605,7 @@ def run_once(bt: VectorBacktest, ctx: CaliberContext, execution: str,
     # ST 从**候选池**剔除（不是成交约束）：已持有但变 ST 的票必须能在下个调仓日
     # 正常卖出，而引擎的「已持有不因掩码被剔除」铁律会让它永远留在 TopK 里。
     if ctx.st is not None:
-        st_used = ctx.st.reindex(index=panel.index, columns=panel.columns).fillna(False)
+        st_used = ctx.st.reindex(index=panel.index, columns=panel.columns).fillna(False).astype(bool)
         panel = panel.where(~st_used)
     buy_m = ctx.buyable_same_day
     sell_m = ctx.sellable_same_day

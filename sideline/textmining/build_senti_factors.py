@@ -19,7 +19,7 @@ AI 41 研报情感四因子构建（senti / senti_adj / report_num / report_scor
    信息可被评级/数量解释，senti_adj 残差才是增量）。
 
 用法：
-    python -m scripts.textmining.build_senti_factors --pool zz1000
+    python -m sideline.textmining.build_senti_factors --pool zz1000
 
 产出（reports/textmining/senti/features/）：
     senti_factor_{name}_{pool}.parquet   name ∈ senti/senti_adj/report_num/
@@ -43,7 +43,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from data.atomic_io import write_parquet_atomic  # noqa: E402
 from scripts.common.cli_common import setup_logging  # noqa: E402
-from scripts.textmining._paths import Out  # noqa: E402
+from sideline.textmining._paths import Out  # noqa: E402
 
 OUT_DIR = Out("senti")
 log = setup_logging("senti_factors")
@@ -195,7 +195,7 @@ def validate_sentence_agreement(pool: str, n_reports: int = 300) -> str:
     sp = OUT_DIR / f"senti_scores_{pool}.parquet"
     sc = pd.read_parquet(sp)
     from config import Config as C
-    from scripts.textmining.build_senti_scores import clean_text
+    from sideline.textmining.build_senti_scores import clean_text
     cache_root = Path(str(C.cache()["root"]).replace("//", "/"))
     rep = pd.read_parquet(cache_root / "text_ths_report.parquet")
     rep["title_head"] = rep["title"].fillna("").str.slice(0, 60)

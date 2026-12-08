@@ -371,14 +371,16 @@ def build_overview_payload(
     })
 
 
-def _snapshot_history(live_dir: Path, limit: int = 60) -> list[dict[str, Any]]:
-    """扫描持久化纸面账本快照（``paper/paper_<tier>_<ds>.json``），供前端历史期切换。
+def _snapshot_history(paper_dir: Path, tier: str | None = None, limit: int = 60) -> list[dict[str, Any]]:
+    """扫描持久化纸面账本快照（``paper_<tier>_<ds>.json``），供前端历史期切换。
 
     若目录内已有新版 ``PaperLedger`` 快照，自动过滤掉改造前旧全历史重放
     （``run_tier_backtest``）遗留的快照，避免口径混杂。
     """
-    paper_dir = live_dir / "paper"
-    paper = sorted(paper_dir.glob("paper_*.json"))
+    if not paper_dir.exists():
+        return []
+    pattern = f"paper_{tier}_*.json" if tier else "paper_*.json"
+    paper = sorted(paper_dir.glob(pattern))
     raw_items: list[tuple[str, dict[str, Any]]] = [
         (pf.stem.rsplit("_", 1)[-1], _read_json(pf) or {}) for pf in paper
     ]
@@ -447,81 +449,85 @@ def _ledger_trade_history(trades_csv: Path, limit: int = 120) -> list[dict[str, 
     return [{"date": d, "rows": by_date[d]} for d in reversed(dates)]
 
 
+def _build_yqcore_paper_account(
+    tier: str,
+    label: str,
+    paper_dir: Path,
+) -> dict[str, Any] | None:
+    """读取单个 yqcore 档位的 PaperLedger 持久化账本产物。"""
+    pmeta_file = _latest_file(paper_dir, f"paper_{tier}_*.json")
+    if pmeta_file is None:
+        return None
+    pm = _read_json(pmeta_file) or {}
+    ds = str(pm.get("asof", "")).replace("-", "")
+    eq_rows = [
+        r for r in _read_csv_records(paper_dir / f"equity_{tier}.csv")
+        if str(r.get("date", "")) >= str(pm.get("since", ""))
+    ]
+    paper_trades = _ledger_trade_history(paper_dir / f"trades_{tier}.csv")
+    return {
+        "key": tier,
+        "label": label,
+        "kind": "alpha",
+        "meta": {
+            "signal_date": pm.get("signal_date"),
+            "exec_date": pm.get("exec_date"),
+            "mark_date": pm.get("mark_date"),
+            "capital": pm.get("capital"),
+            "equity": pm.get("equity"),
+            "cash": pm.get("cash"),
+            "n_holdings": pm.get("n_holdings"),
+            "cash_ratio": pm.get("cash_ratio"),
+            "portfolio_ret": pm.get("portfolio_ret"),
+            "overlay": pm.get("overlay"),
+            "overlay_weight": pm.get("overlay_weight"),
+            "has_pending_orders": pm.get("has_pending_orders"),
+            "pending_signal_date": pm.get("pending_signal_date"),
+            "signal_panel_date": pm.get("signal_panel_date"),
+            "price_last_date": pm.get("price_last_date"),
+            "signal_lag_days": pm.get("signal_lag_days"),
+            "signal_missing_n": pm.get("signal_missing_n"),
+            "signal_missing_dates": pm.get("signal_missing_dates"),
+            "since": pm.get("since"),
+            "ann": pm.get("ann"),
+            "vol": pm.get("vol"),
+            "sharpe": pm.get("sharpe"),
+            "max_dd": pm.get("max_dd"),
+            "source": pm.get("source"),
+        },
+        "holdings": _read_csv_records(paper_dir / f"holdings_{ds}.csv"),
+        "orders": _read_csv_records(paper_dir / f"orders_{ds}.csv"),
+        "pending_orders": (
+            _read_csv_records(paper_dir / f"pending_orders_{ds}.csv")
+            if pm.get("has_pending_orders") else []
+        ),
+        "trades": paper_trades,
+        "equity": {
+            "dates": [r["date"] for r in eq_rows],
+            "values": [r["nav"] for r in eq_rows],
+            "dd": [r["dd"] for r in eq_rows],
+        },
+        "history": _snapshot_history(paper_dir, tier=tier),
+    }
+
+
 def build_live_payload() -> dict[str, Any]:
-    """纸面模拟持仓账户（yqcore K8 / ETF / inc_pure）。"""
+    """纸面模拟持仓账户（yqcore 三档 + ETF 共用 PaperLedger 导出；inc_pure 为事件到期队列）。"""
     accounts: list[dict[str, Any]] = []
 
-    # 1. yqcore-focus-k8：优先读 paper_run 的持久化增量账本产物
-    live_dir = REPORTS / "yqcore" / "live"
-    paper_dir = live_dir / "paper"
-    pmeta_file = _latest_file(paper_dir, "paper_*.json")
-    if pmeta_file is not None:
-        pm = _read_json(pmeta_file) or {}
-        tier = str(pm.get("tier", "yqcore-focus-k8"))
-        ds = str(pm.get("asof", "")).replace("-", "")
-        eq_rows = [
-            r for r in _read_csv_records(paper_dir / f"equity_{tier}.csv")
-            if str(r.get("date", "")) >= str(pm.get("since", ""))
-        ]
-        paper_trades = _ledger_trade_history(paper_dir / f"trades_{tier}.csv")
-        accounts.append({
-            "key": "yqcore-focus-k8",
-            "label": "股票多因子 · K8 纸面账户",
-            "kind": "alpha",
-            "meta": {
-                "signal_date": pm.get("signal_date"),
-                "exec_date": pm.get("exec_date"),
-                "mark_date": pm.get("mark_date"),
-                "capital": pm.get("capital"),
-                "equity": pm.get("equity"),
-                "cash": pm.get("cash"),
-                "n_holdings": pm.get("n_holdings"),
-                "cash_ratio": pm.get("cash_ratio"),
-                "portfolio_ret": pm.get("portfolio_ret"),
-                "overlay": pm.get("overlay"),
-                "overlay_weight": pm.get("overlay_weight"),
-                "has_pending_orders": pm.get("has_pending_orders"),
-                "pending_signal_date": pm.get("pending_signal_date"),
-                "signal_panel_date": pm.get("signal_panel_date"),
-                "price_last_date": pm.get("price_last_date"),
-                "signal_lag_days": pm.get("signal_lag_days"),
-                "signal_missing_n": pm.get("signal_missing_n"),
-                "signal_missing_dates": pm.get("signal_missing_dates"),
-                "since": pm.get("since"),
-                "ann": pm.get("ann"),
-                "vol": pm.get("vol"),
-                "sharpe": pm.get("sharpe"),
-                "max_dd": pm.get("max_dd"),
-                "source": pm.get("source"),
-            },
-            "holdings": _read_csv_records(paper_dir / f"holdings_{ds}.csv"),
-            "orders": _read_csv_records(paper_dir / f"orders_{ds}.csv"),
-            "pending_orders": (
-                _read_csv_records(paper_dir / f"pending_orders_{ds}.csv")
-                if pm.get("has_pending_orders") else []
-            ),
-            "trades": paper_trades,
-            "equity": {
-                "dates": [r["date"] for r in eq_rows],
-                "values": [r["nav"] for r in eq_rows],
-                "dd": [r["dd"] for r in eq_rows],
-            },
-            "history": _snapshot_history(live_dir),
-        })
+    # 1. 定期再平衡策略（yqcore 三档 + ETF monthly 全部共用 PaperLedger 产物与导出器）
+    paper_root = REPORTS / "yqcore" / "live" / "paper"
+    for tier, label, pdir in (
+        ("yqcore-focus-k8", "股票多因子 · K8 纸面账户", paper_root),
+        ("yqcore-focus-k15", "股票多因子 · K15 纸面账户", paper_root / "yqcore-focus-k15"),
+        ("yqcore-breadth", "股票多因子 · 广度档纸面账户", paper_root / "yqcore-breadth"),
+        ("etf_monthly", "ETF 多资产轮动 · 纸面账户", REPORTS / "etf_champ" / "live"),
+    ):
+        acc = _build_yqcore_paper_account(tier, label, pdir)
+        if acc is not None:
+            accounts.append(acc)
 
-    # 2. ETF monthly
-    etf_meta = _read_json(REPORTS / "etf_champ" / "meta.json")
-    if etf_meta is not None:
-        accounts.append({
-            "key": "etf_monthly",
-            "label": "ETF 多资产轮动 · 信号板",
-            "kind": "etf",
-            "meta": etf_meta,
-            "holdings": _read_csv_records(REPORTS / "etf_champ" / "signals.csv"),
-            "candidates": _read_csv_records(REPORTS / "etf_champ" / "candidates.csv"),
-        })
-
-    # 3. inc_pure
+    # 2. inc_pure（事件驱动按批次到期卖出）
     inc_state = _read_json(REPORTS / "inc_pure_live" / "state.json")
     if inc_state is not None:
         accounts.append({

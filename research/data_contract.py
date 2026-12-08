@@ -26,7 +26,9 @@ from research.alla_common import BASE_DIR, ds_root, fundind_dirs
 from research.factor_pool import (
     ALT_FAMILY_SETS,
     FUNDAMENTAL_FAMILY_SETS,
+    is_offline_only,
     pool_exclusions,
+    resolve_panel_path,
 )
 
 Status = Literal["ok", "warn", "fail"]
@@ -267,6 +269,152 @@ def check_selection_pool_hygiene(
     return ContractCheck("selection_pool_hygiene", "ok", "全部 selection 零排除因子泄漏")
 
 
+def check_selection_freshness(
+    ds: Path | None = None,
+    selection_dir: Path | None = None,
+    base_dir: Path | None = None,
+    *,
+    strict: bool = False,
+) -> ContractCheck:
+    """检查现役生产 selection（最新年份 4 视野全部入选特征）的面板末日与可日更性。
+
+    避免 ``freshness_alignment`` 只抽查单个 ``bp.parquet`` 时把 30%+ 停更/无在线路径
+    特征静默放行。缺失面板恒判 FAIL；落后于 ``panels_neu`` 基准末日或属离线专用前缀
+    默认判 WARN（``strict=True`` 时升级为 FAIL）。
+    """
+    ds_dir = Path(ds) if ds is not None else ds_root()
+    sdir = (
+        Path(selection_dir) if selection_dir is not None
+        else ROOT / "reports" / "alla_rolling_p2_online" / "selection"
+    )
+    if not sdir.is_dir():
+        return ContractCheck("selection_freshness", "warn", f"未找到生产 selection 目录: {sdir}")
+
+    # 取最新年份的 y{Y}__h*.json（排除 .fp.json）
+    by_year: dict[int, list[Path]] = {}
+    for jf in sdir.glob("y*__h*.json"):
+        if jf.name.endswith(".fp.json"):
+            continue
+        stem = jf.stem
+        try:
+            yr = int(stem[1:stem.index("__h")])
+        except (ValueError, IndexError):
+            continue
+        by_year.setdefault(yr, []).append(jf)
+    if not by_year:
+        return ContractCheck("selection_freshness", "warn", f"selection 目录无 y*__h*.json: {sdir}")
+
+    latest_yr = max(by_year)
+    feats: set[str] = set()
+    for jf in by_year[latest_yr]:
+        try:
+            feats.update(json.loads(jf.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001
+            continue
+    if not feats:
+        return ContractCheck("selection_freshness", "warn", f"y{latest_yr} selection 为空")
+
+    # 基准新鲜末日：取 panels_neu/bp.parquet（若无则退回 _base/close_adj.parquet）
+    bdir = Path(base_dir) if base_dir is not None else BASE_DIR
+    ref_fp = ds_dir / "panels_neu" / "bp.parquet"
+    if not ref_fp.exists():
+        ref_fp = bdir / "close_adj.parquet"
+    ref_end = parquet_last_date(ref_fp) if ref_fp.exists() else ""
+
+    missing: list[str] = []
+    stale: dict[str, str] = {}
+    offline_only: list[str] = []
+    for name in sorted(feats):
+        if is_offline_only(name):
+            offline_only.append(name)
+        fp = resolve_panel_path(ds_dir, name, preproc="fundind")
+        if fp is None or not fp.exists():
+            missing.append(name)
+            continue
+        end = parquet_last_date(fp)
+        if ref_end and end < ref_end:
+            stale[name] = end
+
+    metrics = {
+        "year": latest_yr,
+        "n_features": len(feats),
+        "ref_end": ref_end,
+        "n_missing": len(missing),
+        "n_stale": len(stale),
+        "n_offline_only": len(offline_only),
+        "stale_sample": sorted(stale.items(), key=lambda kv: kv[1])[:8],
+    }
+    if missing:
+        return ContractCheck(
+            "selection_freshness", "fail",
+            f"y{latest_yr} 有 {len(missing)}/{len(feats)} 个入选特征面板缺失: {missing[:5]}",
+            metrics,
+        )
+    if stale or offline_only:
+        st: Status = "fail" if strict else "warn"
+        by_end: dict[str, int] = {}
+        for d in stale.values():
+            by_end[d] = by_end.get(d, 0) + 1
+        dist = ", ".join(f"{d}×{cnt}" for d, cnt in sorted(by_end.items()))
+        return ContractCheck(
+            "selection_freshness", st,
+            f"y{latest_yr} 共 {len(stale)}/{len(feats)} 入选特征落后于基准({ref_end})"
+            f"（{dist or '仅无在线路径'}；无日更路径 {len(offline_only)} 个）",
+            metrics,
+        )
+    return ContractCheck(
+        "selection_freshness", "ok",
+        f"y{latest_yr} 全部 {len(feats)} 个入选特征均覆盖至 {ref_end} 且可日更",
+        metrics,
+    )
+
+
+_EVENT_CACHE_TABLES: tuple[str, ...] = (
+    "margin_detail",
+    "long_hu_bang",
+    "block_trading",
+    "equity_pledge_freeze",
+    "profit_notice",
+    "profit_express",
+    "equity_restricted",
+)
+
+
+def check_event_cache_code_integrity(cache_root: Path | None = None) -> ContractCheck:
+    """检查 7 张 SDK 事件缓存表尾段无 code=NaN 脏写入（毫秒级尾 row-group 抽检）。"""
+    import pyarrow.parquet as pq
+
+    root = Path(cache_root) if cache_root is not None else Path(str(Config.cache()["root"]))
+    corrupt: dict[str, int] = {}
+    checked = 0
+    for name in _EVENT_CACHE_TABLES:
+        fp = root / f"{name}.parquet"
+        if not fp.exists():
+            continue
+        checked += 1
+        pf = pq.ParquetFile(fp)
+        if pf.num_row_groups == 0 or "code" not in pf.schema.names:
+            continue
+        rg = pf.read_row_group(pf.num_row_groups - 1, columns=["code"])
+        s = rg.column("code").to_pandas().tail(1000)
+        na = int(s.isna().sum())
+        if na > 0:
+            corrupt[name] = na
+    metrics = {"checked": checked, "corrupt": corrupt}
+    if corrupt:
+        detail = ", ".join(f"{k}(tail_na={v})" for k, v in sorted(corrupt.items()))
+        return ContractCheck(
+            "event_cache_code_integrity", "fail",
+            f"SDK 事件缓存尾段出现 code=NaN 脏行: {detail}",
+            metrics,
+        )
+    return ContractCheck(
+        "event_cache_code_integrity", "ok",
+        f"{checked} 张 SDK 事件表尾段 code 完整无缺失",
+        metrics,
+    )
+
+
 def run_data_contract(
     *,
     mode: Literal["quick", "full"] = "full",
@@ -277,9 +425,11 @@ def run_data_contract(
     """执行全套数据契约体检。quick 模式适合日更（跳过慢项/仅告警滞后），full 适合月度重建收尾。"""
     checks = [
         check_financial_st1_coverage(cache_root=cache_root),
+        check_event_cache_code_integrity(cache_root=cache_root),
         check_ic_registry_parity(ds=ds, require_fundind=(mode == "full")),
         check_fundind_overlay_hygiene(ds=ds),
         check_freshness_alignment(ds=ds, warn_only=(mode == "quick")),
+        check_selection_freshness(ds=ds, strict=strict_selection),
     ]
     if mode == "full":
         checks.append(check_selection_pool_hygiene(strict_legacy=strict_selection))
@@ -289,9 +439,11 @@ def run_data_contract(
 __all__ = [
     "ContractCheck",
     "check_financial_st1_coverage",
+    "check_event_cache_code_integrity",
     "check_ic_registry_parity",
     "check_fundind_overlay_hygiene",
     "check_freshness_alignment",
+    "check_selection_freshness",
     "check_selection_pool_hygiene",
     "run_data_contract",
 ]

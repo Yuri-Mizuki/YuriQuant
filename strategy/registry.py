@@ -257,7 +257,7 @@ def tier_wiring(tier_id: str, registry: dict | None = None) -> dict:
 TIERS: dict[str, TierSpec] = {
     "yqcore-breadth": TierSpec(
         name="yqcore-breadth",
-        label="广度档（Breadth）· p2_defv 异构融合 + 干净慢信号 + buffer(15/40) · 双周 2W",
+        label="广度档（Breadth）· p2_online meta_ridge + 干净慢信号 + buffer(15/40) · 双周 2W",
         **tier_wiring("yqcore-breadth"),
         min_capital=1.5e7,
         notes=(
@@ -272,7 +272,7 @@ TIERS: dict[str, TierSpec] = {
     ),
     "yqcore-focus-k15": TierSpec(
         name="yqcore-focus-k15",
-        label="集中档 · **K15 版（默认）** · p2_focus_a15（异构融合 + d3/s30/a15）+ buffer(×2)",
+        label="集中档 · **K15 版（默认）** · p2_online meta_ridge + d3/s30（纯alpha）+ buffer(×2)",
         **tier_wiring("yqcore-focus-k15"),
         min_capital=6.0e6,
         max_capital=1.5e7,
@@ -299,7 +299,7 @@ TIERS: dict[str, TierSpec] = {
     ),
     "yqcore-focus-k8": TierSpec(
         name="yqcore-focus-k8",
-        label="集中档 · **K8 版** · p2_focus_a15（异构融合 + d3/s30/a15）+ TopK8 + 每申万一级 ≤1 只",
+        label="集中档 · **K8 版** · p2_online meta_ridge + d3/s30 + 主板创业板 + TopK8 + 每行业≤2",
         **tier_wiring("yqcore-focus-k8"),
         panel_arg="sectors",
         min_capital=5.0e4,

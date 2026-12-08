@@ -16,15 +16,15 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
-from data.textmining import fetch_docs
-from data.textmining.fetch import TextMiningCache
-from data.textmining.source_cninfo import (
+from sideline.textmining import fetch_docs
+from sideline.textmining.fetch import TextMiningCache
+from sideline.textmining.source_cninfo import (
     _CATEGORY_MAP,
     _download_pdf_text,
     _fmt,
     fetch_cninfo_announcements,
 )
-from data.textmining.source_ths import (
+from sideline.textmining.source_ths import (
     _parse_report_json,
     fetch_ths_reports,
     to_code6,
@@ -67,7 +67,7 @@ def test_parse_report_json():
 
 
 def test_fetch_ths_reports_normalizes_fields():
-    with patch("data.textmining.source_ths.requests.Session") as mk:
+    with patch("sideline.textmining.source_ths.requests.Session") as mk:
         sess = MagicMock()
         resp = MagicMock()
         resp.status_code = 200
@@ -87,7 +87,7 @@ def test_fetch_ths_reports_normalizes_fields():
 
 
 def test_fetch_ths_reports_empty_page():
-    with patch("data.textmining.source_ths.requests.Session") as mk:
+    with patch("sideline.textmining.source_ths.requests.Session") as mk:
         sess = MagicMock()
         resp = MagicMock()
         resp.status_code = 200
@@ -100,7 +100,7 @@ def test_fetch_ths_reports_empty_page():
 
 
 def test_fetch_ths_reports_retries_on_error():
-    with patch("data.textmining.source_ths.requests.Session") as mk:
+    with patch("sideline.textmining.source_ths.requests.Session") as mk:
         sess = MagicMock()
         sess.get.side_effect = RuntimeError("network down")
         mk.return_value = sess
@@ -122,7 +122,7 @@ def test_fmt_yyyymmdd():
 
 
 def test_download_pdf_text_valid_pdf():
-    with patch("data.textmining.source_cninfo.requests.get") as mget:
+    with patch("sideline.textmining.source_cninfo.requests.get") as mget:
         resp = MagicMock()
         resp.status_code = 200
         resp.content = b"%PDF-1.4 fake"  # 非真 PDF：pypdf 解析会失败，返回 None 可接受
@@ -138,7 +138,7 @@ def test_fetch_cninfo_announcements_basic():
         "announcementTime": 1673892000000,  # 2023-01-17
         "adjunctUrl": "finalpage/2023-01-17/1215626113.PDF",
     }
-    with patch("data.textmining.source_cninfo._query_announcements",
+    with patch("sideline.textmining.source_cninfo._query_announcements",
                return_value=[ann]):
         df = fetch_cninfo_announcements(
             codes=["000001.SZ"], begin_date=20230101, end_date=20231231,
@@ -187,7 +187,7 @@ def test_cache_incremental_skips_existing_codes(tmp_path: Path):
     })
     existing.to_parquet(tmp_path / "text_ths_report.parquet")
 
-    with patch("data.textmining.fetch.fetch_ths_reports") as mfetch:
+    with patch("sideline.textmining.fetch.fetch_ths_reports") as mfetch:
         cache.get_ths_reports(["600519.SH", "000001.SZ"])
         # 600519 已缓存 → 跳过；只拉 000001
         mfetch.assert_called_once()
@@ -212,7 +212,7 @@ def test_cninfo_cache_short_circuit_when_covered(tmp_path: Path):
     })
     rows.to_parquet(tmp_path / "text_cninfo_ann_cat_yjygjxz.parquet")
 
-    with patch("data.textmining.fetch.fetch_cninfo_announcements") as mfetch:
+    with patch("sideline.textmining.fetch.fetch_cninfo_announcements") as mfetch:
         # 缓存最早 2023-01-17，请求从 2023-02-01 起 → 已覆盖，短路
         df = cache.get_cninfo_announcements(
             ["000001.SZ"], begin_date=20230201, end_date=20231231,
@@ -220,7 +220,7 @@ def test_cninfo_cache_short_circuit_when_covered(tmp_path: Path):
         mfetch.assert_not_called()
         assert len(df) == 1
 
-    with patch("data.textmining.fetch.fetch_cninfo_announcements",
+    with patch("sideline.textmining.fetch.fetch_cninfo_announcements",
                return_value=pd.DataFrame()) as mfetch2:
         # 请求从 2022-12 起 < 缓存最早 2023-01 → 需回补，不短路
         cache.get_cninfo_announcements(
@@ -239,7 +239,7 @@ def test_cninfo_cache_fetch_new_codes_even_when_dates_covered(tmp_path: Path):
     })
     rows.to_parquet(tmp_path / "text_cninfo_ann_cat_yjygjxz.parquet")
 
-    with patch("data.textmining.fetch.fetch_cninfo_announcements",
+    with patch("sideline.textmining.fetch.fetch_cninfo_announcements",
                return_value=pd.DataFrame()) as mfetch:
         # 请求含 000002.SZ（未缓存）→ 必须拉，即使日期已覆盖
         cache.get_cninfo_announcements(
@@ -262,7 +262,7 @@ def test_cninfo_cache_returns_only_requested_codes(tmp_path: Path):
     })
     rows.to_parquet(tmp_path / "text_cninfo_ann_cat_yjygjxz.parquet")
 
-    with patch("data.textmining.fetch.fetch_cninfo_announcements") as mfetch:
+    with patch("sideline.textmining.fetch.fetch_cninfo_announcements") as mfetch:
         df = cache.get_cninfo_announcements(
             ["000001.SZ"], begin_date=20230201, end_date=20231231,
             categories=["业绩预告"])

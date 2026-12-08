@@ -5,7 +5,7 @@ export interface MetricItem {
   label: string;
   value: string;
   sub?: string;
-  tone?: "up" | "down" | "";
+  tone?: "up" | "down" | "warn" | "";
 }
 
 export interface StrategyPerf {

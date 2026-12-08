@@ -294,10 +294,10 @@ _TESTS_ONLY_PRIVATE: set[tuple[str, str]] = {
     # 实现细节，白盒单测直连验证「零方差保护」与「等权点梯度平衡」两条不变量。
     ("sideline.optimizer.solver", "_standardize_score"),
     ("sideline.optimizer.solver", "_auto_alpha_scale"),
-    ("data.textmining.source_cninfo", "_fmt"),
-    ("data.textmining.source_cninfo", "_CATEGORY_MAP"),
-    ("data.textmining.source_cninfo", "_download_pdf_text"),
-    ("data.textmining.source_ths", "_parse_report_json"),
+    ("sideline.textmining.source_cninfo", "_fmt"),
+    ("sideline.textmining.source_cninfo", "_CATEGORY_MAP"),
+    ("sideline.textmining.source_cninfo", "_download_pdf_text"),
+    ("sideline.textmining.source_ths", "_parse_report_json"),
     # 2026-09-24：altdata / holder_dyn 构建器的白盒回归（另类源字段标准化、
     # PIT 滚动窗口——tests 直连验证实现细节，非跨模块 API 消费）
     ("data.altdata.source_akshare", "_code"),

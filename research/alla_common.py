@@ -149,10 +149,12 @@ class FeatureStore:
     """
 
     def __init__(self, panels_dir: Path, cap: int = 130,
-                 name_dir: dict[str, Path] | None = None):
+                 name_dir: dict[str, Path] | None = None,
+                 keep_index: pd.Index | None = None):
         self.dir = panels_dir
         self.name_dir = name_dir or {}   # 逐因子目录覆盖（mixed 口径）
         self.cap = cap
+        self.keep_index = keep_index     # 可选行裁剪（如 stage_select 只留采样日，降内存防 LRU 抖动）
         self._cache: dict[str, pd.DataFrame] = {}
         self._order: list[str] = []
 
@@ -168,6 +170,8 @@ class FeatureStore:
         from factor.preprocessing import standardize_zscore
         src = self.name_dir.get(name, self.dir)
         p = pd.read_parquet(src / f"{name}.parquet")
+        if self.keep_index is not None:
+            p = p.loc[p.index.intersection(self.keep_index)]
         p = standardize_zscore(p).clip(-10.0, 10.0).astype(np.float32)
         self._cache[name] = p
         self._order.append(name)

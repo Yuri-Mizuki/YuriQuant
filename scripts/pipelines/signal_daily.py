@@ -35,7 +35,13 @@ if str(ROOT) not in sys.path:
 from config import Config  # noqa: E402
 from data.atomic_io import parquet_last_timestamp, parquet_unique_dates  # noqa: E402
 from research.focus_portfolio import DEFAULT_PRED_DIR, upsert_daily_panel  # noqa: E402
-from research.signal_daily import PANELS, build_focus_row, build_p2_g80r20_row, pred_dir_of  # noqa: E402
+from research.signal_daily import (  # noqa: E402
+    PANELS,
+    build_defv_row,
+    build_focus_row,
+    build_p2_g80r20_row,
+    pred_dir_of,
+)
 
 log = logging.getLogger("signal_daily")
 
@@ -55,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     pdir = pred_dir_of(a.pred_dir)
     focus_fp = pdir / PANELS["p2_focus_a15"]
     g80_fp = pdir / PANELS["p2_g80r20"]
+    defv_fp = pdir / PANELS["p2_defv"]
 
     asof = pd.Timestamp(a.date) if a.date else None
     daily_fp = Path(str(Config.cache()["root"])) / "daily_all_a.parquet"
@@ -70,7 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         last_focus = parquet_last_timestamp(focus_fp)
         last_g80 = parquet_last_timestamp(g80_fp)
-        last_common = min(d for d in (last_focus, last_g80) if d is not None) if (last_focus or last_g80) else None
+        last_defv = parquet_last_timestamp(defv_fp)
+        existing_last = [d for d in (last_focus, last_g80, last_defv) if d is not None]
+        last_common = min(existing_last) if existing_last else None
         if last_common is None:
             dates_to_write = pd.DatetimeIndex([target])
         else:
@@ -79,13 +88,14 @@ def main(argv: list[str] | None = None) -> int:
                 dates_to_write = pd.DatetimeIndex([target])
 
     if len(dates_to_write) == 0:
-        log.info("p2_focus_a15 / p2_g80r20 已覆盖至 %s，跳过", target.date())
+        log.info("p2_focus_a15 / p2_g80r20 / p2_defv 已覆盖至 %s，跳过", target.date())
         return 0
 
     for ts in dates_to_write:
         ts = pd.Timestamp(ts)
         g80_row, g80_meta = build_p2_g80r20_row(ts, a.pred_dir)
         focus_row, meta = build_focus_row(ts, a.pred_dir)
+        defv_row, defv_meta = build_defv_row(ts, a.pred_dir, base_row=g80_row)
 
         n = int(focus_row.notna().sum())
         if n == 0:
@@ -103,14 +113,15 @@ def main(argv: list[str] | None = None) -> int:
             log.warning("⚠️ %s（已按 --allow-stale 放行）", msg)
 
         if a.dry_run:
-            log.info("[dry-run] %s: n_g80r20=%d n_focus=%d（未写盘）",
-                     ts.date(), int(g80_row.notna().sum()), n)
+            log.info("[dry-run] %s: n_g80r20=%d n_focus=%d n_defv=%d（未写盘）",
+                     ts.date(), int(g80_row.notna().sum()), n, int(defv_row.notna().sum()))
         else:
             upsert_daily_panel(ts, g80_row.astype("float32"), path=g80_fp)
             path = upsert_daily_panel(ts, focus_row, path=focus_fp)
-            log.info("信号写入 %s | n_g80r20=%d | n_focus=%d | 模型面板日 %s → %s",
-                     ts.date(), int(g80_row.notna().sum()), n,
-                     g80_meta.get("panel_date"), path)
+            upsert_daily_panel(ts, defv_row, path=defv_fp)
+            log.info("信号写入 %s | n_g80r20=%d | n_focus=%d | n_defv=%d(%s) | 模型面板日 %s → %s",
+                     ts.date(), int(g80_row.notna().sum()), n, int(defv_row.notna().sum()),
+                     defv_meta.get("slow_neu_source"), g80_meta.get("panel_date"), path)
     return 0
 
 

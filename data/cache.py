@@ -110,6 +110,34 @@ class DataCache:
         self._root.mkdir(parents=True, exist_ok=True)
         self._meta_path = self._root / "_meta.json"
         self._meta: dict = self._load_meta()
+        self._aborted_tables: dict[str, str] = {}
+
+    @property
+    def aborted_tables(self) -> dict[str, str]:
+        """本进程内触发分批熔断、回退本地旧缓存的表及其最后异常摘要。"""
+        return dict(self._aborted_tables)
+
+    def _maybe_repair_corrupt_sdk_h5(self, filename: str, exc: Exception) -> bool:
+        """检测到 SDK 本地 HDF5 缓存损坏时自动删坏文件，让下一次重试自愈重拉。"""
+        msg = str(exc)
+        markers = ("HDF5 error", "bad object header", "does not exist in node:")
+        if not any(m in msg for m in markers):
+            return False
+        sdk_root = str(Config.paths().get("sdk_local_path") or "").strip()
+        if not sdk_root:
+            return False
+        stem = Path(filename).stem
+        h5_path = Path(sdk_root.replace("//", "/")) / "infodata" / stem / f"{stem}.h5"
+        if not h5_path.is_file():
+            return False
+        try:
+            h5_path.unlink()
+            log.error("检测到 SDK 缓存损坏（%s），已自动删除坏文件 %s 以便重试重建",
+                      filename, h5_path)
+            return True
+        except OSError as rm_err:
+            log.error("检测到 SDK 缓存损坏但删除 %s 失败: %s", h5_path, rm_err)
+            return False
 
     # ---- 元数据 ----
     def _load_meta(self) -> dict:
@@ -948,12 +976,15 @@ class DataCache:
         ``parts`` 只含真正取到的批次；``failed`` 是重试耗尽仍失败的批次；
         熔断触发后剩余批次直接不再尝试（省掉在坏表上的等待）。
         """
+        self._aborted_tables.pop(filename, None)
         batches = [codes[i:i + self._FINANCIAL_BATCH]
                    for i in range(0, len(codes), self._FINANCIAL_BATCH)]
         parts: list[pd.DataFrame] = []
         failed: list[list[str]] = []
         consecutive_fail = 0
         aborted = False
+        last_err = ""
+        repaired_h5 = False
 
         for bi, sub in enumerate(batches):
             part: pd.DataFrame | None = None
@@ -963,6 +994,9 @@ class DataCache:
                             if (begin_date or end_date) else fetch_fn(sub))
                     break
                 except Exception as exc:  # noqa: BLE001 - 服务端偶发，重试后再定论
+                    last_err = str(exc).splitlines()[0][:120]
+                    if not repaired_h5 and self._maybe_repair_corrupt_sdk_h5(filename, exc):
+                        repaired_h5 = True
                     if attempt == self._FINANCIAL_ATTEMPTS:
                         log.warning("财务表 %s 批次 %d/%d（%d 只）%d 次重试仍失败，跳过: %s",
                                     filename, bi + 1, len(batches), len(sub), attempt, exc)
@@ -983,6 +1017,7 @@ class DataCache:
                                     filename, consecutive_fail, rest,
                                     sum(len(b) for b in batches[bi + 1:]))
                     aborted = True
+                    self._aborted_tables[filename] = last_err or "consecutive_batch_failures"
                     break
                 continue
             consecutive_fail = 0
