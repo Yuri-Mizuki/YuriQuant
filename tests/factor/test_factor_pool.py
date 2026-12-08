@@ -85,3 +85,33 @@ def test_pool_excludes_interaction_term_not_in_list():
 def test_pool_is_cached():
     first = rga.pool_exclusions()
     assert rga.pool_exclusions() is first
+
+
+def test_utr_panel_neutralizes_market_cap_residual():
+    """utr_panel 必须对 log(市值) 取残差而非返回拟合值。
+
+    构造与 log(市值) 正交的换手率差异：若退化为拟合值，两组换手率截然不同的
+    股票在相同市值下得分会完全相同；正确取残差时 UTR 必须显著区分换手稳定性。
+    """
+    import numpy as np
+    import pandas as pd
+    from factor.factor_dict_factors import utr_panel
+
+    rng = np.random.default_rng(11)
+    idx = pd.bdate_range("2024-01-02", periods=30)
+    cols = [f"{i:06d}.SZ" for i in range(60)]
+    cap = pd.DataFrame(
+        np.tile(np.exp(np.linspace(21.0, 25.0, len(cols))), (len(idx), 1)),
+        index=idx, columns=cols,
+    )
+    # 偶数列低波动低换手、奇数列高波动高换手，与单调递增的 log(市值) 完全正交
+    base = np.full((len(idx), len(cols)), 0.02)
+    base[:, 0::2] += rng.normal(0.0, 0.001, size=(len(idx), 30))
+    base[:, 1::2] += 0.05 + rng.normal(0.0, 0.02, size=(len(idx), 30))
+    turnover = pd.DataFrame(np.clip(base, 1e-4, None), index=idx, columns=cols)
+
+    utr = utr_panel(turnover, cap, window=20)
+    last = utr.iloc[-1].dropna()
+    assert len(last) == len(cols)
+    # 若误返回 X @ beta，偶奇相邻列得分几乎无差（≈0）；正确取残差时偶奇两组得分显著分离
+    assert abs(last.iloc[0::2].mean() - last.iloc[1::2].mean()) > 0.25

@@ -1,16 +1,6 @@
 import type { ReactNode } from "react";
 import type { MetricItem } from "../utils/metrics";
 
-export function Kpi({ label, value, sub, cls = "" }: { label: string; value: ReactNode; sub?: ReactNode; cls?: string }) {
-  return (
-    <div className="kpi">
-      <div className="kpi-label">{label}</div>
-      <div className={`kpi-val num ${cls}`}>{value}</div>
-      {sub != null && <div className="kpi-sub num">{sub}</div>}
-    </div>
-  );
-}
-
 /** 统一指标条：固定槽位、固定顺序、统一格式；支持卡片(card)与聚宽风格紧凑扁平栏(flat)。 */
 export function MetricStrip({
   items,

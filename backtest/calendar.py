@@ -74,7 +74,13 @@ def rebalance_days(idx: pd.DatetimeIndex, freq: str = "M",
         return month_firsts(idx)[phase::per_len]
 
     out = _nth_of_period(idx, freq, phase)
-    return out[::2] if freq == "2W" else out
+    if freq == "2W":
+        # 锚定在固定绝对周历元（与 2019-01-02 同奇偶），消除输入起点或春节/国庆
+        # 整周休市导致的双周奇偶漂移，保证离线回测与实盘日历严格对齐。
+        epoch_ord = pd.Timestamp("2019-01-02").to_period("W-FRI").ordinal
+        keep = ((out.to_period("W-FRI").asi8 - epoch_ord) % 2) == 0
+        return out[keep]
+    return out
 
 
 def period_anchor(tdays, asof, freq: str = "M", phase: int = 0) -> pd.Timestamp:

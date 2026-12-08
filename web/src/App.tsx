@@ -31,12 +31,18 @@ const NAV: { key: Tab; label: string; icon: typeof BarChart3 }[] = [
 
 const STRATEGY_TABS: Tab[] = ["list", "backtest", "sim"];
 
+function fetchJson<T>(url: string): Promise<T> {
+  return fetch(url).then((r) => {
+    if (!r.ok) throw new Error(`HTTP ${r.status}: ${url}`);
+    return r.json();
+  });
+}
+
 function useLazy<T>(url: string, active: boolean, onErr: (e: string) => void) {
   const [data, setData] = useState<T | null>(null);
   useEffect(() => {
     if (active && !data) {
-      fetch(url)
-        .then((r) => r.json())
+      fetchJson<T>(url)
         .then(setData)
         .catch((e) => onErr(String(e)));
     }
@@ -68,13 +74,13 @@ export function App() {
 
   useEffect(() => {
     Promise.all(
-      ["overview", "strategies", "live", "picks"].map((n) => fetch(`/data/${n}.json`).then((r) => r.json())),
+      ["overview", "strategies", "live", "picks"].map((n) => fetchJson<unknown>(`/data/${n}.json`)),
     )
       .then(([ov, st, lv, pk]) => {
-        setOverview(ov);
-        setStrategies(st);
-        setLive(lv);
-        setPicks(pk);
+        setOverview(ov as OverviewData);
+        setStrategies(st as StrategiesData);
+        setLive(lv as LiveData);
+        setPicks(pk as PicksData);
       })
       .catch((e) => setErr(String(e)));
   }, []);
@@ -154,16 +160,20 @@ export function App() {
                 onBack={() => setTab("list")}
               />
             )}
-            {tab === "sim" && overview && live && account && (
-              <SimTradingPage
-                key={`${selectedStrategy}-sim`}
-                strategyKey={selectedStrategy}
-                account={account}
-                overview={overview}
-                dark={dark}
-                onMode={switchMode}
-                onBack={() => setTab("list")}
-              />
+            {tab === "sim" && overview && live && (
+              account ? (
+                <SimTradingPage
+                  key={`${selectedStrategy}-sim`}
+                  strategyKey={selectedStrategy}
+                  account={account}
+                  overview={overview}
+                  dark={dark}
+                  onMode={switchMode}
+                  onBack={() => setTab("list")}
+                />
+              ) : (
+                <div className="empty">该策略暂无模拟交易账本快照，请先运行对应纸面脚本。</div>
+              )
             )}
             {tab === "picks" && picks && <PicksPage picks={picks} dark={dark} />}
             {tab === "factors" && (

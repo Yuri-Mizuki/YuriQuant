@@ -389,9 +389,11 @@ def fit_focus_rerank_weights(
     open_adj: pd.DataFrame | None = None,
     top_n: int = P2_RERANK_TOP_N,
     lam: float = P2_RERANK_LAM,
+    blend_s1: float = P2_RERANK_BLEND_S1,
     window: int = P2_META_WINDOW,
     embargo: int = P2_META_EMBARGO,
     min_days: int = P2_META_MIN_DAYS,
+    target_date: pd.Timestamp | str | None = None,
     save: bool = True,
 ) -> dict[str, list[float]]:
     """严格 PIT 按季拟合集中档 Top-N 池内 8 维岭回归权重（目标 ``open_{T+1} → open_{T+21}``）。"""
@@ -469,12 +471,31 @@ def fit_focus_rerank_weights(
             w = w / l1
             weights[qk] = [round(float(x), 8) for x in w]
 
+    # 跨季首日实盘增量场景：当日尚未写入 focus_s1，但历史窗 [0..n_days - embargo) 已完备；
+    # 显式补算 target_date 所在季度的 PIT 权重，与离线整段构建逐位一致。
+    if target_date is not None:
+        t_qk = quarter_key(pd.Timestamp(target_date))
+        if t_qk not in seen_q:
+            end = n_days - int(embargo)
+            start = max(0, end - int(window))
+            if end > start:
+                ok = has_day[start:end]
+                if int(ok.sum()) >= int(min_days):
+                    w = np.linalg.solve(
+                        xtx[start:end][ok].mean(axis=0) + eye,
+                        xty[start:end][ok].mean(axis=0),
+                    )
+                    l1 = float(np.sum(np.abs(w)))
+                    if l1 > 1e-12:
+                        w = w / l1
+                        weights[t_qk] = [round(float(x), 8) for x in w]
+
     if save and weights:
         payload = {
             "method": "focus_rerank_r8_open",
             "top_n": int(top_n),
             "lam": float(lam),
-            "blend_s1": float(P2_RERANK_BLEND_S1),
+            "blend_s1": float(blend_s1),
             "window": int(window),
             "embargo": int(embargo),
             "min_days": int(min_days),

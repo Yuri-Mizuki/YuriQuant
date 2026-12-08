@@ -167,3 +167,41 @@ def test_focus_rerank_single_day_matches_full_panel_bit_for_bit(tmp_path):
     row = apply_focus_rerank_day(focus_s1.loc[d], raw_rows, w_vec)
     ref = panel.loc[d]
     assert float((ref - row).abs().max()) < 1e-6
+
+
+def test_focus_rerank_cross_quarter_first_day_auto_fits(tmp_path):
+    """跨季首日（月频调仓日）：旧面板尚无新季行时，fit_focus_rerank_weights(target_date=ts)
+    必须自动拟合出新季 PIT 权重，并与离线整段面板逐位一致（绝不静默退化为 off）。
+    """
+    from research.focus_portfolio import fit_focus_rerank_weights
+
+    rng = np.random.default_rng(73)
+    # 跨越 2024Q2 → 2024Q3 首日（2024-07-01）
+    idx = pd.bdate_range("2024-01-02", "2024-07-05")
+    cols = [f"{i:06d}.SZ" for i in range(200)]
+    pdir = tmp_path / "pred"
+    pdir.mkdir(parents=True)
+    for mdl in P2_MODEL_WEIGHTS:
+        for h in P2_HORIZONS:
+            df = pd.DataFrame(rng.normal(size=(len(idx), len(cols))), index=idx, columns=cols, dtype=np.float32)
+            df.to_parquet(pdir / f"{mdl}__h{h}.parquet")
+    open_adj = pd.DataFrame(
+        10.0 * np.exp(np.cumsum(rng.normal(0, 0.01, size=(len(idx), len(cols))), axis=0)),
+        index=idx, columns=cols, dtype=np.float32,
+    )
+    focus_s1 = build_p2_g80r20_panel(tmp_path, open_adj=open_adj, save_weights=False)
+
+    # 离线全量拟合（含 2024Q3 首日）
+    full_w = fit_focus_rerank_weights(
+        focus_s1, tmp_path, open_adj=open_adj, min_days=40, save=False,
+    )
+    q3_first = idx[idx >= pd.Timestamp("2024-07-01")][0]
+    assert "2024Q3" in full_w
+
+    # 实盘跨季首日场景：磁盘面板只到 Q2 末日（< q3_first），但传入 target_date=q3_first
+    hist_s1 = focus_s1.loc[focus_s1.index < q3_first]
+    live_w = fit_focus_rerank_weights(
+        hist_s1, tmp_path, open_adj=open_adj, min_days=40, target_date=q3_first, save=False,
+    )
+    assert "2024Q3" in live_w
+    np.testing.assert_allclose(live_w["2024Q3"], full_w["2024Q3"], atol=1e-7)

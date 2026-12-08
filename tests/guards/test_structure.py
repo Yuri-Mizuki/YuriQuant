@@ -66,14 +66,22 @@ def test_factor_does_not_import_model():
             offenders.append(f"{f.relative_to(ROOT)} -> {sorted(bad)}")
     assert not offenders, "factor -> model 违规:\n" + "\n".join(offenders)
 
-def test_research_does_not_import_sideline():
-    """research 层不得依赖支线（monitor 统计已下沉 stats/monitor.py）。"""
+def test_mainline_packages_do_not_import_sideline():
+    """全主链包（库层 + 入口层）均不得依赖支线 sideline（支线整区可删，主链必须照跑）。"""
+    mainline_pkgs = (
+        "config", "data", "factor", "model", "backtest",
+        "evaluation", "monitoring", "research", "strategy", "stats", "scripts",
+    )
     offenders = []
-    for f in (ROOT / "research").rglob("*.py"):
-        bad = _imports_of(f) & {"sideline"}
-        if bad:
-            offenders.append(f"{f.relative_to(ROOT)} -> {sorted(bad)}")
-    assert not offenders, "research -> sideline 违规:\n" + "\n".join(offenders)
+    for pkg in mainline_pkgs:
+        p = ROOT / pkg
+        if not p.exists():
+            continue
+        for f in p.rglob("*.py"):
+            bad = _imports_of(f) & {"sideline"}
+            if bad:
+                offenders.append(f"{f.relative_to(ROOT)} -> {sorted(bad)}")
+    assert not offenders, "主链反向 import 了支线 sideline:\n" + "\n".join(offenders)
 
 def test_research_does_not_import_evaluation():
     """research 层不得反向依赖 evaluation（evaluation 消费 research，库层保持严格 DAG）。"""
@@ -83,20 +91,6 @@ def test_research_does_not_import_evaluation():
         if bad:
             offenders.append(f"{f.relative_to(ROOT)} -> {sorted(bad)}")
     assert not offenders, "research -> evaluation 反向循环违规:\n" + "\n".join(offenders)
-
-def test_scripts_do_not_import_sideline():
-    """入口层不得依赖支线（支线整区可删，主链必须照跑）。
-
-    GP / GFlowNet / LLM-MCTS / AlphaPool RL / QP 族的 CLI 全部自带在
-    ``sideline/runners/``，方向只有「支线 → 主线」；2026-12-06 把最后一条
-    ``scripts.factors.mine_factors --gp`` 反向 import 拆走后加此守卫。
-    """
-    offenders = []
-    for f in (ROOT / "scripts").rglob("*.py"):
-        bad = _imports_of(f) & {"sideline"}
-        if bad:
-            offenders.append(f"{f.relative_to(ROOT)} -> {sorted(bad)}")
-    assert not offenders, "入口层反向 import 了支线 sideline://n" + "\n".join(offenders)
 
 def test_schedule_tasks_do_not_point_to_sideline():
     """计划任务不得指向支线（支线不参与调度，见 ``sideline/README.md``）。"""
@@ -255,12 +249,7 @@ _PRIV_GUARD_PKGS = {"config", "data", "evaluation", "factor", "model", "research
                     "stats", "strategy", "backtest", "monitoring", "scripts"}
 
 _TESTS_ONLY_PRIVATE: set[tuple[str, str]] = {
-    # 私有名前两批收口时保留的"仅测试白盒"用例
-    ("sideline.genetic_mining", "_adjust_crowding"),
-    ("sideline.genetic_mining", "_restore_crowding"),
-    ("sideline.genetic_mining", "_dedup_hof_by_correlation"),
-    ("sideline.genetic_mining", "_ensure_creator"),
-    ("sideline.genetic_mining", "_seg_ic_stats"),
+    # 私有名前两批收口时保留的"仅测试白盒"用例（仅登记 _PRIV_GUARD_PKGS 主链包）
     ("scripts.pipelines.rolling_grid_alla", "_rebalance_days_validated"),
     ("scripts.pipelines.alla_daily_rank", "_ALPHA_PREFIXES"),
     ("scripts.pipelines.alla_daily_rank", "_CONSTRUCTED_KEYS"),
@@ -288,16 +277,6 @@ _TESTS_ONLY_PRIVATE: set[tuple[str, str]] = {
     # 2026-09-15 逐年指标重构：_yearly_rows 是「度量列逐年重算」的唯一实现，
     # 测试直连以验证逐年表不再从整体行继承 excess/ir/turnover。
     ("scripts.pipelines.rolling_grid_alla", "_yearly_rows"),
-    ("sideline.optimizer.multi_period", "_rebalance_days"),
-    ("sideline.optimizer.solver", "_risk_parity_ccd"),
-    # 2026-10-13 α 尺度标定（修 mvo 目标量级失配）：标准化与自动标定是求解器内部
-    # 实现细节，白盒单测直连验证「零方差保护」与「等权点梯度平衡」两条不变量。
-    ("sideline.optimizer.solver", "_standardize_score"),
-    ("sideline.optimizer.solver", "_auto_alpha_scale"),
-    ("sideline.textmining.source_cninfo", "_fmt"),
-    ("sideline.textmining.source_cninfo", "_CATEGORY_MAP"),
-    ("sideline.textmining.source_cninfo", "_download_pdf_text"),
-    ("sideline.textmining.source_ths", "_parse_report_json"),
     # 2026-09-24：altdata / holder_dyn 构建器的白盒回归（另类源字段标准化、
     # PIT 滚动窗口——tests 直连验证实现细节，非跨模块 API 消费）
     ("data.altdata.source_akshare", "_code"),
@@ -510,6 +489,48 @@ def test_yqcore_constants_single_source_of_truth():
         f"{reg.YQCORE_END_ALIGN % 100:02d}"
     )
     assert sa.END_ALIGN == expect_iso
+
+
+def test_daily_rank_export_site_paths_match():
+    """跨层路径契约：alla_daily_rank 产出的出榜目录必须与 export_site_data 扫描目录一致。"""
+    from scripts.pipelines import alla_daily_rank as adr
+    from scripts.reporting import export_site_data as esd
+
+    produced = {adr.preset_out_dir(name).name for name in adr.PRODUCTION_PRESETS}
+    consumed = {dirname for _, _, dirname in esd.PICK_TRACKS}
+    assert produced == consumed, f"出榜产出 {produced} != 站点导出 {consumed}"
+
+
+def test_paper_run_yqcore_cli_paths_match():
+    """跨层路径契约：paper_run 落盘目录必须与 yqcore 只读查询目录逐档一致。"""
+    from scripts.live import paper_run as pr
+    from scripts.live import yqcore as yq
+
+    base = yq.PAPER_DIR
+    for tier in pr.ALL_YQCORE_TIERS:
+        assert pr.tier_out_dir(base, tier) == yq.tier_paper_dir(tier, base), tier
+
+
+def test_online_factor_whitelist_excludes_stopped_sdk_tables():
+    """跨层契约：daily_close 停拉的 SDK 事件表，其下游因子不得留在 ONLINE_EXPLICIT_KEYS。"""
+    from research.factor_pool import ONLINE_EXPLICIT_KEYS
+    from scripts.pipelines import daily_close as dc
+
+    sdk_step = next(s for s in dc.STEPS if s.key == "sdk_events")
+    tables_idx = sdk_step.args.index("--tables") + 1
+    active_tables = set(sdk_step.args[tables_idx].split(","))
+
+    table_to_factors = {
+        "equity_restricted": {"unlock_ratio_20d"},
+        "block_trading": {
+            "block_amt_20d", "block_vol_20d",
+            "block_disc_1d", "block_disc_20d", "block_prem_20d",
+        },
+    }
+    for tbl, fkeys in table_to_factors.items():
+        if tbl not in active_tables:
+            leaked = sorted(fkeys & ONLINE_EXPLICIT_KEYS)
+            assert not leaked, f"daily_close 已停拉 {tbl}，但下游因子仍在 ONLINE_EXPLICIT_KEYS: {leaked}"
 
 
 if __name__ == "__main__":

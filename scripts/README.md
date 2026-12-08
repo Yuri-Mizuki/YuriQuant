@@ -1,6 +1,6 @@
 # scripts 入口索引
 
-> 自动生成（78 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
+> 自动生成（80 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
 
 约定：`python -m scripts.<目录>.<文件名>` 运行；`scripts/archive/` 已于 2026-11-18 整体下线（活代码已上移，其余删除）；实验结论查 `reports/README.md` §一「结论速查」，产物落盘规则见其 §1.6。
 
@@ -18,6 +18,7 @@
 | `builders/build_alla_event_factors.py` | 全A事件驱动短周期因子面板（evt 族）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_factor_neutralized.py` | 预计算全注册因子的因子层中性化面板（#3 优化）。 |
 | `builders/build_alla_factor_neutralized_fundind.py` | E5 变体：基本面族「只对行业中性化」的面板变体。 |
+| `builders/build_alla_fd_daily_factors.py` | 全A纯日线《因子字典》因子族（fd_daily，18 个）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_fundamental_factors.py` | 全A财务报表基本面因子面板（B族）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_holder_dyn_factors.py` | 全A 股东/内部人**动态持股**因子面板（holder_dyn 族）→ 并入 all_a_2018_2026。 |
 | `builders/build_alla_holder_factors.py` | 全A股东结构行为因子面板 → 并入 all_a_2018_2026 数据集。 |
@@ -26,6 +27,7 @@
 | `builders/build_alla_intraday_factors.py` | 全A 5 分钟高频微结构因子面板（intraday 族，22 个）→ 并入 all_a_2018_2026。 |
 | `builders/build_alla_lhb_seat_factors.py` | 全A龙虎榜席位拆解因子面板（lhb_seat 族）→ 并入 all_a_2018_2026。 |
 | `builders/build_alla_margin_factors.py` | 全A两融资金流因子面板（margin 族）→ 并入 all_a_2018_2026 数据集。 |
+| `builders/build_alla_minute_factors.py` | 全A 5分钟高频因子族统一构建器（im_stat 94 + im_micro 22 + fd_minute 28 = 144 个）。 |
 | `builders/build_alla_moneyflow_factors.py` | 全A机构资金流因子面板（moneyflow 族）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_p5_factors.py` | P5 补缺基本面因子族（B5）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_pledge_factors.py` | B+ 基本面族因子面板 → 并入 all_a_2018_2026 数据集。 |
@@ -87,7 +89,7 @@
 
 | 脚本 | 说明 |
 |---|---|
-| `live/etf_live.py` | ETF 多资产轮动 · 纸面账户（Top3，2026-11-28） |
+| `live/etf_live.py` | ETF 多资产轮动 · 持久化模拟盘账本（共享 ``backtest.paper_ledger.PaperLedger``）。 |
 | `live/inc_pure_live.py` | `inc_pure` 实盘出单器：董监高主动增持 → T+1 开盘集合竞价买入，持 20 个交易日 |
 | `live/paper_run.py` | 纸面模拟交易账户 —— 共享回测执行规则的「持久化增量账本」（Append-Only）。 |
 | `live/yqcore.py` | yqcore-focus-k8 生产入口：出榜 / 看持仓，两个独立子命令 |
@@ -102,7 +104,7 @@
 | `pipelines/daily_close.py` | 统一盘后日更流水线（替代原 7 个傍晚碎片计划任务，单一入口串行编排）。 |
 | `pipelines/data_contract.py` | 数据湖与因子库契约体检 CLI（``daily_close`` 与 ``rebuild_panel_library`` 门禁）。 |
 | `pipelines/fetch_altdata_daily.py` | 另类数据每日抓取/存档入口（P0 Step 1a + Step 3） |
-| `pipelines/predict_daily.py` | 日频增量模型预测步骤：续算 ``p2_aligned`` 8 份模型预测面板（GBDT + Ridge × h1/5/10/20）。 |
+| `pipelines/predict_daily.py` | 日频增量模型预测步骤：续算 ``p2_online`` 8 份模型预测面板（GBDT + Ridge × h1/5/10/20）。 |
 | `pipelines/rebuild_panel_library.py` | 因子库面板月度重建（守卫式入口，计划任务用）。 |
 | `pipelines/refresh_style_returns.py` | Barra 风格收益周/月频守卫刷新（供 ``topping-guard`` 过热降仓使用）。 |
 | `pipelines/rolling_grid_alla.py` | 全A多年度滚动训练实验：horizon × 调仓频率 × 模型/超参 × 年份（2018~now）。 |

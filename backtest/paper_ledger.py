@@ -453,6 +453,7 @@ class PaperLedger:
         overlay_weight: float = 1.0,
         signal_row: pd.Series | None = None,
         st_row: pd.Series | None = None,
+        suspended_row: pd.Series | None = None,
         strategy=None,
         target_weights_override: dict[str, float] | None = None,
         next_trading_day=None,
@@ -481,10 +482,13 @@ class PaperLedger:
             if st_row is not None and not st_row.empty:
                 st_flag = st_row.reindex(clean_signal.index).fillna(False).astype(bool)
                 clean_signal = clean_signal.where(~st_flag)
+            if suspended_row is not None and not suspended_row.empty:
+                susp_flag = suspended_row.reindex(clean_signal.index).fillna(False).astype(bool)
+                clean_signal = clean_signal.where(~susp_flag)
             clean_signal = clean_signal.dropna()
             if clean_signal.empty:
                 raise MissingSignalError(
-                    f"调仓信号日 {ds} 剔除 ST 后无有效信号，账本未推进"
+                    f"调仓信号日 {ds} 剔除 ST/停牌后无有效信号，账本未推进"
                 )
 
         # 1) 盘前除权除息

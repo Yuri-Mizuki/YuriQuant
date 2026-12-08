@@ -153,7 +153,13 @@ export function StrategyListPage({ overview, strategies, live, dark, onOpen }: P
             <div className="strat-card-foot">
               <span className="num">{c.metrics?.window || "—"}</span>
               <span className="strat-card-actions">
-                <span className="strat-card-go" onClick={() => onOpen(c.key, "backtest")}>
+                <span
+                  className="strat-card-go"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpen(c.key, "backtest");
+                  }}
+                >
                   回测 →
                 </span>
                 {hasAccount(c.key) && (

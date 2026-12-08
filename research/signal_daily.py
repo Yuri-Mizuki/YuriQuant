@@ -177,10 +177,10 @@ def build_focus_row(
     drop_slow_pct: float | None = None,
     size_tilt: float | None = None,
 ) -> tuple[pd.Series, dict]:
-    """当日 ``p2_focus_a15`` 截面 = ``p2_g80r20`` 当日行 再过 ``d3 + s30 + a15``。
+    """当日 ``p2_focus_a15`` 截面 = 8 维 ``meta_ridge`` → 门控（``d3+s30``）→ Top-150 ``s2_blend50_r8`` 精排。
 
-    门控参数缺省即 :mod:`research.focus_portfolio` 的定版值（3% / 30% / 0.15）；
-    市值取当日（缺则最近可得）、慢分取物化面板最新行，保证与全历史面板同源。
+    门控与精排参数缺省即 :mod:`research.focus_portfolio` 的定版值；
+    市值取当日（缺则最近可得）、慢分取物化面板最新行，保证与全历史面板逐位同源。
     """
     ts = pd.Timestamp(date)
     base_row, meta = build_p2_g80r20_row(ts, pred_dir, on_lag=log.warning)
@@ -209,7 +209,9 @@ def build_focus_row(
     if w_rr is None and (pdir / P2_RERANK_WEIGHTS_FILE).exists():
         fp_focus = pdir / PANELS["p2_focus_a15"]
         if fp_focus.exists():
-            rr_map = fit_focus_rerank_weights(pd.read_parquet(fp_focus), pdir, save=True)
+            rr_map = fit_focus_rerank_weights(
+                pd.read_parquet(fp_focus), pdir, target_date=ts, save=True,
+            )
             w_rr = rr_map.get(qk)
 
     if w_rr is not None:

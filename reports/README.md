@@ -79,6 +79,7 @@
 | `factor_pool_composition` | 量价占 86%；非量价 28% 席位只贡献 9.5% gain | 归档 |
 | `factor_half_life` | 周频方向从因子层封死：944 个中性化因子无短周期原料，因子越强周频越吃亏 | 判负 |
 | `focus_holding` | 持仓数 K∈[5,25] 年化无显著差异，等权近最优 | 采纳 |
+| `focus_stagger_probe` | 集中档(k15/k8 rev5) 错峰调仓可行：`indep` 虚拟子账本全档压过 `merged`；须守单份整手门槛（k8 ≥10w/份→20w起`2-sub`甜点；k15 ≥25w/份→50w`2-sub`/100w`4-sub`） | 归档 | 2026-12-08 |
 | `focus_upgrade` | 集中档换信号 `ens_h1h5`→`gbdt_mid13`，9 臂 × 12 K 同层对照 | 采纳 |
 | `buffer_exit_scan` | 缓冲带 `exit_mult` × K：成本维度无余量 | 判负 |
 | `focus_riskbudget` | focus 内部风险预算（个股配权 vs 整仓缩放）无空间 | 判负 |

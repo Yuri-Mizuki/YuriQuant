@@ -498,12 +498,15 @@ def run_predict_daily(
         return {"target": str(target.date()), "updated": 0, "dry_run": True}
 
     excl = tuple(sorted(pool_exclusions()))
-    sel_by_h: dict[int, list[str]] = {}
+    missing_years = sorted({pd.Timestamp(d).year for d in all_missing})
+    sel_by_yr_h: dict[tuple[int, int], list[str]] = {}
     all_feat_names: set[str] = set()
-    for h in horizons:
-        names_h, _yr = load_selection(target, sdir, horizon=h, exclude=excl, logger=log)
-        sel_by_h[h] = names_h
-        all_feat_names.update(names_h)
+    for yr in missing_years:
+        yr_ts = max(pd.Timestamp(d) for d in all_missing if pd.Timestamp(d).year == yr)
+        for h in horizons:
+            names_h, _yr = load_selection(yr_ts, sdir, horizon=h, exclude=excl, logger=log)
+            sel_by_yr_h[(yr, h)] = names_h
+            all_feat_names.update(names_h)
 
     close_adj = pd.read_parquet(BASE_DIR / "close_adj.parquet")
     close_adj.index = pd.DatetimeIndex(close_adj.index).normalize()
@@ -511,13 +514,14 @@ def run_predict_daily(
     close_adj = close_adj.loc[close_adj.index <= target]
 
     model_dir = root / "models" if (root / "pred").is_dir() else root.parent / "models"
-    # 若全部待预测 (模型, 周期, 折) 均已命中模型缓存，则跳过加载多年历史训练特征
+    # 若全部待预测 (模型, 周期, 年份, 折) 均已命中模型缓存，则跳过加载多年历史训练特征
     need_train = refit
     if not need_train:
         for m, h, ds in todo_pairs:
-            qtags = {_fold_anchor(pd.Timestamp(d), h)[0] for d in ds}
-            for qt in qtags:
-                cp = _model_cache_path(model_dir, qt, m, h, window, sel_by_h[h])
+            for d in ds:
+                ts_d = pd.Timestamp(d)
+                qt = _fold_anchor(ts_d, h)[0]
+                cp = _model_cache_path(model_dir, qt, m, h, window, sel_by_yr_h[(ts_d.year, h)])
                 if not cp.exists():
                     need_train = True
                     break
@@ -546,12 +550,17 @@ def run_predict_daily(
     updated = 0
     cache_hits = 0
     for m, h, ds in todo_pairs:
-        feats_h = {k: feats_all[k] for k in sel_by_h[h] if k in feats_all}
-        pred_new, hits = _fit_predict_batch(
-            m, feats_h, close_adj, h, ds, window=window,
-            model_dir=model_dir, refit=refit,
-        )
-        cache_hits += hits
+        parts_new: list[pd.DataFrame] = []
+        for yr in sorted({pd.Timestamp(d).year for d in ds}):
+            ds_yr = pd.DatetimeIndex([d for d in ds if pd.Timestamp(d).year == yr])
+            feats_h = {k: feats_all[k] for k in sel_by_yr_h[(yr, h)] if k in feats_all}
+            part, hits = _fit_predict_batch(
+                m, feats_h, close_adj, h, ds_yr, window=window,
+                model_dir=model_dir, refit=refit,
+            )
+            cache_hits += hits
+            parts_new.append(part)
+        pred_new = pd.concat(parts_new).sort_index()
         n_valid = int(pred_new.iloc[-1].notna().sum())
         if n_valid == 0:
             raise RuntimeError(f"{m}__h{h} 在 {ds[-1].date()} 推理结果全 NaN，中止写盘")

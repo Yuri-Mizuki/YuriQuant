@@ -202,7 +202,13 @@ export function BacktestPage({ strategyKey, overview, strategies, attribution, d
   const isSubRange = !!custom || range !== "all";
   const yearlyOption = useMemo<EChartsOption | null>(() => {
     const t = strategies.tiers[strategyKey];
-    const fullMap = t?.yearly || (strategyKey === "etf_monthly" ? strategies.etf.yearly : strategies.inc_pure.yearly);
+    const fullMap =
+      t?.yearly ??
+      (strategyKey === "etf_monthly"
+        ? strategies.etf.yearly
+        : strategyKey === "inc_pure"
+          ? strategies.inc_pure.yearly
+          : {});
     const map = isSubRange ? rangeYearly(sliced.dates, sliced.values) : fullMap;
     const entries = Object.entries(map || {}).sort(([a], [b]) => a.localeCompare(b));
     if (!entries.length) return null;

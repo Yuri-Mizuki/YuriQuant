@@ -33,14 +33,20 @@ from backtest.calendar import next_trading_day  # noqa: E402
 from backtest.costs import TransactionCosts  # noqa: E402
 from backtest.paper_ledger import PaperLedger  # noqa: E402
 from config import Config  # noqa: E402
+from research.etf_contest_spec import FINAL as ETF_SPEC_FINAL  # noqa: E402
 
 SIGNAL_DIR = ROOT / "reports" / "etf_champ"
 LIVE = SIGNAL_DIR / "live"
 TIER = "etf_monthly"
 LOT = 100
 DEFAULT_CAPITAL = 10_000_000.0
-#: ETF 免印花税：万1佣金 + 5bp单边滑点
-ETF_COSTS = TransactionCosts(commission_rate=0.0001, commission_min=0.0, stamp_duty=0.0, slippage_bp=5.0)
+#: ETF 免印花税：佣金与滑点单点继承 research.etf_contest_spec.FINAL
+ETF_COSTS = TransactionCosts(
+    commission_rate=float(ETF_SPEC_FINAL["commission_bp"]) / 1e4,
+    commission_min=0.0,
+    stamp_duty=0.0,
+    slippage_bp=float(ETF_SPEC_FINAL["slippage_bp"]),
+)
 
 
 def _pct(s) -> float:
@@ -64,7 +70,7 @@ def _summary_metrics(eq_df: pd.DataFrame) -> dict[str, float | None]:
         return {"ret": None, "ann": None, "vol": None, "sharpe": None, "max_dd": None}
     nav = eq_df["nav"].astype(float)
     n_days = len(nav)
-    ret = float(nav.iloc[-1] / float(nav.iloc[0]) - 1.0) if n_days else None
+    ret = float(nav.iloc[-1] - 1.0) if n_days else None
     ann = (
         float((1.0 + ret) ** (252.0 / n_days) - 1.0)
         if (ret is not None and n_days > 1 and (1.0 + ret) > 0) else None

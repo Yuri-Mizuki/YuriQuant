@@ -120,14 +120,14 @@ def build_panels(
         px_sub = {k: v.loc[sub_idx] for k, v in px.items()}
         ind_sub = industry.loc[sub_idx] if industry is not None else None
         cr_sub = load_close_raw(sub_idx, cols)
+        t0 = time.time()
+        max_tail = max(int((sub_idx > old_map[n][1]).sum()) for n in need_incr)
+        new_panels = compute_daily_fd_panels(
+            need_incr, px_sub, cr_sub, balance, ind_sub, tail_days=max_tail,
+        )
         for i, name in enumerate(need_incr, 1):
-            t0 = time.time()
             old, old_last = old_map[name]
-            n_tail = int((sub_idx > old_last).sum())
-            new_pnl = compute_daily_fd_panels(
-                [name], px_sub, cr_sub, balance, ind_sub, tail_days=n_tail,
-            )[name]
-            add = new_pnl.loc[new_pnl.index > old_last]
+            add = new_panels[name].loc[new_panels[name].index > old_last]
             if is_already_zscored(old):
                 add = standardize_zscore(add)
             merged = pd.concat(
@@ -135,15 +135,15 @@ def build_panels(
             ).sort_index()
             merged = merged[~merged.index.duplicated(keep="last")].astype(np.float32)
             out[name] = merged
-            log.info("[%2d/%d] %s 增量 +%d 日 → %s（%.1fs）",
-                     i, len(need_incr), name, len(add), merged.index.max().date(), time.time() - t0)
+            log.info("[%2d/%d] %s 增量 +%d 日 → %s",
+                     i, len(need_incr), name, len(add), merged.index.max().date())
+        log.info("纯日线 FD 批量增量完成（%d 因子，%.1fs）", len(need_incr), time.time() - t0)
 
     if need_full:
+        t0 = time.time()
         cr_full = load_close_raw(cal_idx, cols)
-        for i, name in enumerate(need_full, 1):
-            t0 = time.time()
-            out.update(compute_daily_fd_panels([name], px, cr_full, balance, industry))
-            log.info("[%2d/%d] %s 全量完成（%.1fs）", i, len(need_full), name, time.time() - t0)
+        out.update(compute_daily_fd_panels(need_full, px, cr_full, balance, industry))
+        log.info("纯日线 FD 批量全量完成（%d 因子，%.1fs）", len(need_full), time.time() - t0)
 
     return out, close_adj
 

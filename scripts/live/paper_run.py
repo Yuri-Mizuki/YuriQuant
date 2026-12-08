@@ -120,7 +120,7 @@ def _name_map(asof: pd.Timestamp) -> tuple[dict[str, str], dict[str, str]]:
     return names, ind
 
 
-def _raw_px(cols: tuple[str, ...] = ("open", "close")) -> dict[str, pd.DataFrame]:
+def _raw_px(cols: tuple[str, ...] = ("open", "close", "volume")) -> dict[str, pd.DataFrame]:
     """不复权价宽表（date × code）—— 真实交易日历与实盘成交/估值真源。"""
     fp = Path(str(Config.cache()["root"])) / "daily_all_a.parquet"
     px = pd.read_parquet(fp, columns=list(cols))
@@ -157,40 +157,28 @@ def _load_dividends_by_date() -> dict[str, list[tuple[str, float, float]]]:
 
 
 def _overlay_helper(overlay_id: str, trading_days: pd.DatetimeIndex):
-    """构造 overlay 查表器与周期末日集合（只读一次风格收益表）。"""
+    """构造 overlay 查表器与周期末日集合（复用 ``topping_overlay.extended_weights`` 唯一实现）。"""
     if not overlay_id:
         return None, set(), False
-    from research.style_returns import month_last, style_monthly, style_weekly, week_last
-    from research.topping_overlay import overlay_spec, raw_target_weights
+    from research.style_returns import month_last, week_last
+    from research.topping_overlay import extended_weights
 
-    spec = overlay_spec(overlay_id)
-    is_weekly = str(spec.get("freq", "M")).upper().startswith("W")
-    if is_weekly:
-        styles = style_weekly()
-        look = int(round(float(spec.get("lookback_months", 12)) * 52 / 12))
-        min_p = int(round(float(spec.get("min_periods", 24)) * 52 / 12))
-        freq = "W-FRI"
-        period_ends = set(pd.DatetimeIndex(week_last(trading_days).to_numpy()))
-    else:
-        styles = style_monthly()
-        look = int(spec.get("lookback_months", 12))
-        min_p = int(spec.get("min_periods", 24))
-        freq = "M"
-        period_ends = set(pd.DatetimeIndex(month_last(trading_days).to_numpy()))
+    extended, freq = extended_weights(overlay_id)
+    is_weekly = freq.startswith("W")
+    period_ends = set(pd.DatetimeIndex(
+        (week_last(trading_days) if is_weekly else month_last(trading_days)).to_numpy()
+    ))
 
-    raw = raw_target_weights(styles, spec, look, min_p)
-    raw.index = raw.index.to_period(freq)
-    shifted = raw.shift(1).fillna(1.0)
-    if not raw.empty:
-        next_per = raw.index[-1] + 1
-        extended = pd.concat([shifted, pd.Series([float(raw.iloc[-1])], index=[next_per])])
-    else:
-        extended = shifted
-
-    def _weight_on(exec_date: pd.Timestamp) -> float:
+    def _weight_on(exec_date: pd.Timestamp | None, *, next_after: pd.Timestamp | None = None) -> float:
         if extended.empty:
             return 1.0
-        per = pd.Timestamp(exec_date).to_period(freq)
+        if exec_date is not None:
+            per = pd.Timestamp(exec_date).to_period(freq)
+        elif next_after is not None:
+            # 行情末日恰为周期末日时（含节前最后交易日），直接探测下一周期，避免 BDay(1) 落入假期周
+            per = pd.Timestamp(next_after).to_period(freq) + 1
+        else:
+            return float(extended.iloc[-1])
         if per in extended.index:
             return float(extended.loc[per])
         past = extended.loc[extended.index <= per]
@@ -233,7 +221,7 @@ def _summary_metrics(eq_df: pd.DataFrame) -> dict[str, float | None]:
         return {"ret": None, "ann": None, "vol": None, "sharpe": None, "max_dd": None}
     nav = eq_df["nav"].astype(float)
     n_days = len(nav)
-    ret = float(nav.iloc[-1] / float(nav.iloc[0]) - 1.0) if n_days else None
+    ret = float(nav.iloc[-1] - 1.0) if n_days else None
     ann = (
         float((1.0 + ret) ** (252.0 / n_days) - 1.0)
         if (ret is not None and n_days > 1 and (1.0 + ret) > 0) else None
@@ -308,8 +296,15 @@ def _run_one_tier(
         ts = pd.Timestamp(d)
         ds = ts.strftime("%Y-%m-%d")
         nxt = next_trading_day(tdays, ts)
-        exec_probe = nxt if nxt is not None else (ts + pd.offsets.BDay(1))
-        ow_next = ov_fn(exec_probe) if ov_fn is not None else 1.0
+        if ov_fn is not None:
+            if nxt is not None:
+                ow_next = ov_fn(nxt)
+            elif ts in period_ends:
+                ow_next = ov_fn(None, next_after=ts)
+            else:
+                ow_next = ov_fn(ts)
+        else:
+            ow_next = 1.0
 
         trig_reb = ts in rb_signal_days
         trig_ov = bool(
@@ -323,6 +318,8 @@ def _run_one_tier(
         st_row = st_m.loc[ts] if ts in st_m.index else None
         buy_row = buy_m.loc[ts] if ts in buy_m.index else None
         sell_row = sell_m.loc[ts] if ts in sell_m.index else None
+        vol_today = raw["volume"].loc[ts] if ("volume" in raw and ts in raw["volume"].index) else None
+        susp_row = (vol_today.isna() | (vol_today <= 0)) if vol_today is not None else None
 
         try:
             ledger.advance_day(
@@ -338,6 +335,7 @@ def _run_one_tier(
                 overlay_weight=ow_next,
                 signal_row=sig_row,
                 st_row=st_row,
+                suspended_row=susp_row,
                 strategy=strat,
                 next_trading_day=nxt,
             )

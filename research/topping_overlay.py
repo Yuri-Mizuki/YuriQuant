@@ -134,12 +134,11 @@ def weekly_weights(overlay_id: str = DEFAULT_ID) -> pd.Series:
     return w
 
 
-def live_weight(as_of: pd.Timestamp | str | None = None,
-                overlay_id: str = DEFAULT_ID) -> tuple[float, pd.Period | None]:
-    """实盘查询某执行日（或最新一期）对应的 PIT 仓位倍率，返回 ``(weight, period)``。
+def extended_weights(overlay_id: str = DEFAULT_ID) -> tuple[pd.Series, str]:
+    """返回 ``(shifted_plus_next, period_freq)``，供实盘与回测共用唯一权重计算。
 
-    处理周五收盘后查询下周一执行的边界：若目标期恰为风格收益表末期的下一期，
-    直接取末期收盘算出的未移位目标倍率（严格无前视）。
+    - 历史期：``raw.shift(1).fillna(1.0)``（t 期收盘判定 ⇒ t+1 期生效）；
+    - 末期后一期：``raw.iloc[-1]``（周五/月末收盘后查下周一/下月初执行，严格无前视）。
     """
     spec = overlay_spec(overlay_id)
     is_weekly = str(spec.get("freq", "M")).upper().startswith("W")
@@ -157,9 +156,22 @@ def live_weight(as_of: pd.Timestamp | str | None = None,
     raw.index = raw.index.to_period(freq)
     shifted = raw.shift(1).fillna(1.0)
     if raw.empty:
-        return 1.0, None
+        return shifted, freq
     next_per = raw.index[-1] + 1
     extended = pd.concat([shifted, pd.Series([float(raw.iloc[-1])], index=[next_per])])
+    return extended, freq
+
+
+def live_weight(as_of: pd.Timestamp | str | None = None,
+                overlay_id: str = DEFAULT_ID) -> tuple[float, pd.Period | None]:
+    """实盘查询某执行日（或最新一期）对应的 PIT 仓位倍率，返回 ``(weight, period)``。
+
+    处理周五收盘后查询下周一执行的边界：若目标期恰为风格收益表末期的下一期，
+    直接取末期收盘算出的未移位目标倍率（严格无前视）。
+    """
+    extended, freq = extended_weights(overlay_id)
+    if extended.empty:
+        return 1.0, None
     if as_of is None:
         return float(extended.iloc[-1]), extended.index[-1]
     per = pd.Timestamp(as_of).to_period(freq)
@@ -195,8 +207,17 @@ def overlay_plan(index: pd.DatetimeIndex, freq: str = "M",
 
     w = weekly_weights(overlay_id)
     chg = w[w.ne(w.shift(1))].index
-    last = week_last(idx).reindex(chg).dropna()
-    extra = pd.DatetimeIndex(last.to_numpy())
+    # w 的索引为「生效周」（已做 shift(1)）：
+    # - T+1 开盘执行（production 口径）：须在生效周的上一周 (chg - 1) 末交易日发信号，
+    #   使次一交易日 E=T+1 恰落于生效周首个交易日（与实盘 paper_run 逐日一致）；
+    #   若上一周整周休市（春节/国庆长假），ffill 回退至休市前最后交易日。
+    # - 当日收盘执行（close 口径）：直接在生效周首个交易日触发。
+    if execution == "close":
+        wf = pd.Series(idx, index=idx).groupby(idx.to_period("W-FRI")).first()
+        extra = pd.DatetimeIndex(wf.reindex(chg).dropna().to_numpy())
+    else:
+        wl = week_last(idx).sort_index()
+        extra = pd.DatetimeIndex(wl.reindex(chg - 1, method="ffill").dropna().to_numpy())
     extra = extra[(extra >= idx[0]) & (extra <= idx[-1])]
     return pd.DatetimeIndex(sorted(set(msig) | set(extra))), inner
 

@@ -14,7 +14,7 @@ interface Props {
 
 const SHORT_TRACK: Record<string, string> = {
   defv: "广度 · Breadth",
-  solo_f50: "集中 · K8 / K15",
+  solo: "集中 · K8 / K15",
 };
 
 export function PicksPage({ picks, dark }: Props) {

@@ -132,8 +132,21 @@ PRESETS: dict[str, dict] = {
     },
 }
 
+#: 生产预设与落盘信号面板的唯一映射：两档均直读 ``scripts.pipelines.signal_daily``
+#: 生产的同源面板（与离线回测 / 纸面账本逐位一致），不再在出榜环节重复融合或重算慢分。
+PRESET_SIGNAL_PANELS: dict[str, str] = {
+    "dingban": "p2_defv",
+    "focus": "p2_focus_a15",
+}
+
+
+def preset_out_dir(name: str) -> Path:
+    """返回指定预设的出榜目录（供下游导出与契约测试共用单一真源）。"""
+    return OUT_DIR.with_name(OUT_DIR.name + str(PRESETS[name].get("out_tag", "")))
+
+
 #: **生产出榜 = 一次运行产两份榜**（2026-12-05）：
-#: breadth 档吃 ``_defv``、K8 纸面账户吃 ``_solo``（配合 ``paper_run`` 账本展示）。
+#: breadth 档吃 ``_defv``、集中档吃 ``_solo``（配合 ``paper_run`` 账本展示）。
 PRODUCTION_PRESETS: tuple[str, ...] = ("dingban", "focus")
 
 #: 出榜产物的**消费方换期频率**（读登记表，单一真源）。兜底补榜与期号都用它。
@@ -583,9 +596,15 @@ def run(args, *, allow_catchup: bool = True) -> dict:
         model_weights=model_weights_map,
     )
 
-    # 慢信号只构造一次：各预设只在**混合权重**上不同（breadth 0.5 / focus 0）。
+    # 慢信号仅在存在未走落盘信号面板（或显式传了 --slow-blend-override）的预设时构造
+    slow_override = getattr(args, "slow_blend_override", None)
+    need_live_slow = any(
+        (slow_override is not None and float(slow_override) > 0)
+        or (n not in PRESET_SIGNAL_PANELS and float(s.get("slow_blend", 0.0) or 0.0) > 0)
+        for n, s in specs.items()
+    )
     slow_row, slow_meta = None, {}
-    if max(float(s.get("slow_blend", 0.0) or 0.0) for s in specs.values()) > 0:
+    if need_live_slow:
         from backtest.calendar import month_firsts
         from research import alla_common as _AC
         from research.slow_signal import build_slow_panel
@@ -636,30 +655,29 @@ def run(args, *, allow_catchup: bool = True) -> dict:
                if getattr(args, "slow_blend_override", None) is not None
                else float(spec.get("slow_blend", 0.0) or 0.0))
         scores, ens_tag, smeta = base_scores, base_tag, {}
-        if lam > 0:
-            scores = (1.0 - lam) * base_scores.rank(pct=True) + lam * slow_row.rank(pct=True)
-            ens_tag = f"{base_tag}+s{lam:.1f}"
-            smeta = {**slow_meta, "slow_blend": lam}
-
-        # 集中档：**只读**落盘面板的当日行，不再自己算门控、也不再写面板。
-        # 2026-12-06 重构：此前这里顺手 upsert p2_focus_a15（为了让「榜上分数」=
-        # 「面板当日行」），结果把「写信号」变成了出榜的副作用——出榜漏跑/换口径
-        # 会连带改变纸面账户的选股。现在信号由 ``scripts.pipelines.signal_daily``
-        # 独立生产，出榜只是下游消费者：面板缺当日行就报错，不再偷偷自算一份。
-        if name == "focus":
+        # 生产预设（dingban → p2_defv，focus → p2_focus_a15）：**只读** ``signal_daily``
+        # 落盘的同源面板，保证出榜与回测/纸面账本 100% 同源；仅在显式传
+        # ``--slow-blend-override`` 实验时走上方现场混合。
+        panel_key = PRESET_SIGNAL_PANELS.get(name) if slow_override is None else None
+        if panel_key is not None:
             from research.signal_daily import load_panel_row
             try:
-                scores, panel_d = load_panel_row(predict_date, "p2_focus_a15", pred_dir)
+                scores, panel_d = load_panel_row(predict_date, panel_key, pred_dir)
             except (FileNotFoundError, ValueError) as e:
-                log.error("集中档榜需要 p2_focus_a15 面板的当日行，但它读取失败：%s", e)
+                log.error("%s 榜需要 %s 面板的当日行，但它读取失败：%s", name, panel_key, e)
                 raise SystemExit(
                     "先跑 `python -m scripts.pipelines.signal_daily "
                     f"--date {predict_date:%Y%m%d}` 写信号面板，再出榜"
                 ) from e
             if str(panel_d.date()) != f"{predict_date:%Y-%m-%d}":
-                log.warning("集中档面板沿用 %s 的行（请求 %s）——出榜榜面与面板同源，"
-                            "但该日信号并未更新", panel_d.date(), predict_date.date())
-            ens_tag = "p2_focus_a15(panel)"
+                log.warning("%s 面板沿用 %s 的行（请求 %s）——出榜榜面与面板同源，"
+                            "但该日信号并未更新", name, panel_d.date(), predict_date.date())
+            ens_tag = f"{panel_key}(panel)"
+            smeta = {"signal_panel": panel_key, "signal_panel_date": str(panel_d.date())}
+        elif lam > 0:
+            scores = (1.0 - lam) * base_scores.rank(pct=True) + lam * slow_row.rank(pct=True)
+            ens_tag = f"{base_tag}+s{lam:.1f}"
+            smeta = {**slow_meta, "slow_blend": lam}
 
         ranking, picks = build_ranking(scores, tradable, args.frac,
                                        names=stock_names,

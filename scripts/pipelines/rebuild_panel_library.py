@@ -149,9 +149,15 @@ def _footer_max(path: Path) -> str | None:
                     idx_col = i
                     break
         if idx_col is not None:
-            st = pf.metadata.row_group(0).column(idx_col).statistics
-            if st is not None and st.max is not None:
-                return str(st.max)[:10]
+            mx = None
+            for rg in range(pf.metadata.num_row_groups):
+                st = pf.metadata.row_group(rg).column(idx_col).statistics
+                if st is not None and st.max is not None:
+                    s = str(st.max)[:10]
+                    if mx is None or s > mx:
+                        mx = s
+            if mx is not None:
+                return mx
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -332,7 +338,7 @@ def _steps(workers: int) -> list[tuple[str, list[str]]]:
     b = "scripts.builders."
     return [
         # ② 基础面板 —— 必须早于 ④⑤（panels_neu 与 _base 版本耦合）
-        ("base_prep", [py, "-m", "scripts.pipelines.rolling_grid_alla", "--stage", "prep"]),
+        ("base_prep", [py, "-m", "scripts.pipelines.base_prep"]),
         # ③ 原始面板（全历史重算；不加 --resume，避免跳过旧文件导致不刷新）
         # ⚠️ 固定 --workers 1：每个 worker 各自加载全量日线 ⇒ 6 实测 OOM（见 docstring）
         ("panels_alpha", [py, "-m", b + "build_alla_alpha_panels", "--workers", "1"]),
@@ -369,9 +375,9 @@ def _steps(workers: int) -> list[tuple[str, list[str]]]:
         # 市场级广播 ⇒ 截面中性化恒 0 ⇒ 浮点残差被放大成假面板），故由本 builder
         # 按面板形态分派覆盖写回。顺序颠倒 = 把 2026-10-10 修好的 alt 中性化打回原形。
         ("neu_altf", [py, "-m", b + "build_alla_altfactor_neu"]),
-        # ⑦ 重建与 ortho_fundind 训练同源的四周期 IC 缓存（并校验 raw 缓存缺列）
+        # ⑦ 重建与 ortho_fundind 训练同源的四周期 IC 缓存（raw 与 fundind 同步全量刷新）
         ("ic_cache_raw", [py, "-m", b + "build_alla_ic_cache",
-                          "--source", "raw", "--missing-only", "--workers", str(max(4, workers))]),
+                          "--source", "raw", "--workers", str(max(4, workers))]),
         ("ic_cache_fundind", [py, "-m", b + "build_alla_ic_cache",
                               "--source", "fundind", "--workers", str(max(4, workers))]),
         # ⑧ 数据湖契约收尾门禁（财报 st=1 / ic_h* 列数 / fundind 覆盖层 / 末日对齐）

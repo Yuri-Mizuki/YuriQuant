@@ -114,6 +114,16 @@ IM_MICRO_KEYS: frozenset[str] = frozenset({
 })
 from factor.intraday_features import FEATURE_DOCS as _IM_STAT_DOCS  # noqa: E402
 IM_STAT_KEYS: frozenset[str] = frozenset(f"im_{k}" for k in _IM_STAT_DOCS)
+
+# daily_close.py 已停拉 block_trading / equity_restricted，其下游 6 因子不再纳入
+# 在线日更白名单（避免换年重选挑中已停更数据）；保留在原子族键集与 registry 中
+# 以兼容历史年份（2022–2025）已入选模型的离线回放/补算。
+STALE_OFFLINE_KEYS: frozenset[str] = frozenset({
+    "unlock_ratio_20d",
+    "block_amt_20d", "block_vol_20d",
+    "block_disc_1d", "block_disc_20d", "block_prem_20d",
+})
+
 ONLINE_EXPLICIT_KEYS: frozenset[str] = (
     FUNDAMENTAL_KEYS
     | HOLDER_NUM_KEYS | HOLDER_TOP_KEYS
@@ -121,7 +131,7 @@ ONLINE_EXPLICIT_KEYS: frozenset[str] = (
     | EVENT_KEYS | SUE_PLEDGE_KEYS | MARGIN_KEYS
     | MONEYFLOW_KEYS | DISC_HOLDER_DYN_KEYS | STATUS_KEYS
     | FD_DAILY_KEYS | FD_MINUTE_KEYS | IM_MICRO_KEYS | IM_STAT_KEYS
-)
+) - STALE_OFFLINE_KEYS
 
 # 衍生家族清单（由上方原子键集组合推导，不再手抄第二份）
 HOLDER_SETS: frozenset[str] = HOLDER_NUM_KEYS | HOLDER_TOP_KEYS

@@ -102,28 +102,38 @@ def build_source(ds: Path, source: str, horizons: tuple[int, ...] = HORIZONS,
     t0 = time.time()
     reg = pd.read_csv(ds / "registry.csv", usecols=["name"])
     names = sorted(reg["name"].dropna().astype(str).unique())
+    close_adj = _load_close_fast()
+    idx = close_adj.index
+    latest_dt = pd.Timestamp(idx.max())
+    del close_adj
+
     sfx = "" if source == "raw" else f"_{source}"
     existing: dict[int, pd.DataFrame] = {}
     if missing_only:
         common_have: set[str] | None = None
+        stale_dates = False
         for h in horizons:
             ep = ds / f"ic_h{h}{sfx}.parquet"
             if ep.exists():
                 df_e = pd.read_parquet(ep)
+                df_e.index = pd.DatetimeIndex(df_e.index)
                 existing[h] = df_e
+                if df_e.empty or pd.Timestamp(df_e.index.max()) < latest_dt:
+                    stale_dates = True
                 cols_e = set(df_e.columns)
                 common_have = cols_e if common_have is None else (common_have & cols_e)
             else:
                 common_have = set()
-        if common_have:
+        if stale_dates:
+            log.warning("[%s] 已有 IC 缓存末日落后于 close_adj(%s)，自动关闭 --missing-only 执行全量刷新",
+                        source, latest_dt.date())
+            missing_only = False
+            existing.clear()
+        elif common_have:
             names = [n for n in names if n not in common_have]
     items = _resolve_paths(ds, names, source)
     log.info("[%s] 待算 %d 因子 × %d 周期（workers=%d, stride=%d, missing_only=%s）",
              source, len(items), len(horizons), workers, stride, missing_only)
-
-    close_adj = _load_close_fast()
-    idx = close_adj.index
-    del close_adj
 
     # 切成适量批次，兼顾负载均衡与 IPC 开销
     chunk_size = max(12, len(items) // max(1, workers * 4)) if items else 1

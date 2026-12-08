@@ -6,14 +6,13 @@ import { fmtMoney, fmtNum, fmtPct, fmtSignedPct, signClass } from "../utils/form
 
 const dateOf = (v: unknown) => (v ? String(v) : "—");
 
+const isLedgerAccount = (acc: LiveAccount) => acc.kind === "alpha" || acc.kind === "etf";
+
 /** 账户状态行：调仓/重估等状态属于「账户信息」，不占指标槽位。 */
 export function accountMetaLine(acc: LiveAccount): string {
-  const base =
-    acc.kind === "alpha"
-      ? `调仓 ${dateOf(acc.meta.exec_date)} · 重估 ${dateOf(acc.meta.mark_date)}`
-      : acc.kind === "etf"
-        ? `信号 ${dateOf(acc.meta.signal_date)} · 调仓 ${dateOf(acc.meta.asof_rebalance)}`
-        : `更新 ${dateOf(acc.meta.asof)}`;
+  const base = isLedgerAccount(acc)
+    ? `调仓 ${dateOf(acc.meta.exec_date)} · 重估 ${dateOf(acc.meta.mark_date)}`
+    : `更新 ${dateOf(acc.meta.asof)}`;
   const pendingTag = acc.meta.has_pending_orders
     ? ` · 待执行单（信号 ${dateOf(acc.meta.pending_signal_date)}，下一交易日开盘成交）`
     : "";
@@ -34,7 +33,7 @@ export function accountMetaLine(acc: LiveAccount): string {
 /** 账户指标：融合实盘净值统计与仓位/资金状态（聚宽风格顶部紧凑栏）。 */
 export function accountMetricItems(acc: LiveAccount, eqStats?: ReturnType<typeof rangeStats> | null): MetricItem[] {
   const nHold = Number(acc.meta.n_holdings ?? acc.holdings.length);
-  if (acc.kind === "alpha") {
+  if (isLedgerAccount(acc)) {
     const ovRaw = Number(acc.meta.overlay_weight);
     const hasOv = Number.isFinite(ovRaw) && ovRaw > 0;
     const ovName = acc.meta.overlay ? String(acc.meta.overlay) : "overlay";
@@ -88,13 +87,6 @@ export function accountMetricItems(acc: LiveAccount, eqStats?: ReturnType<typeof
         : []),
     ];
   }
-  if (acc.kind === "etf") {
-    return [
-      { label: "当前持仓", value: `${nHold} 只` },
-      { label: "账户本金", value: fmtMoney(acc.meta.capital) },
-      { label: "候选 ETF 池", value: `${String(acc.meta.pool_size || 50)} 只` },
-    ];
-  }
   return [
     { label: "当前持仓", value: `${nHold} 只`, sub: "在途事件持仓" },
     { label: "账户本金", value: fmtMoney(acc.meta.capital) },
@@ -115,7 +107,8 @@ export function AccountMetrics({
 export function HoldingsTable({ account }: { account: LiveAccount }) {
   const acc = account;
 
-  if (acc.kind === "alpha") {
+  if (isLedgerAccount(acc)) {
+    const groupCol = acc.kind === "etf" ? "类别" : "行业";
     return (
       <div className="table-wrap">
         <table className="dt">
@@ -124,7 +117,7 @@ export function HoldingsTable({ account }: { account: LiveAccount }) {
               <th>#</th>
               <th>代码</th>
               <th>名称</th>
-              <th>行业</th>
+              <th>{groupCol}</th>
               <th className="right">股数</th>
               <th className="right">成交价</th>
               <th className="right">最新价</th>
@@ -140,7 +133,7 @@ export function HoldingsTable({ account }: { account: LiveAccount }) {
                 <td className="num muted">{String(h.rank ?? i + 1)}</td>
                 <td className="num">{String(h.code ?? "")}</td>
                 <td style={{ fontWeight: 600 }}>{String(h.name ?? "")}</td>
-                <td className="muted">{String(h.industry ?? "")}</td>
+                <td className="muted">{String(h.industry ?? h.category ?? "")}</td>
                 <td className="right num">{String(h.shares ?? "")}</td>
                 <td className="right num">{typeof h.open_exec === "number" ? h.open_exec.toFixed(2) : "—"}</td>
                 <td className="right num">{typeof h.last_close === "number" ? h.last_close.toFixed(2) : "—"}</td>
@@ -150,43 +143,6 @@ export function HoldingsTable({ account }: { account: LiveAccount }) {
                   {fmtSignedPct(h.ret_since_exec)}
                 </td>
                 <td className={`right num ${signClass(h.pnl)}`}>{fmtMoney(h.pnl)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    );
-  }
-
-  if (acc.kind === "etf") {
-    return (
-      <div className="table-wrap">
-        <table className="dt">
-          <thead>
-            <tr>
-              <th>代码</th>
-              <th>名称</th>
-              <th>类别</th>
-              <th className="right">权重</th>
-              <th className="right">金额(万)</th>
-              <th className="right">日均额(亿)</th>
-              <th className="right">拥挤度</th>
-              <th className="right">折溢价</th>
-              <th>状态</th>
-            </tr>
-          </thead>
-          <tbody>
-            {acc.holdings.map((h, i) => (
-              <tr key={i}>
-                <td className="num">{String(h.code ?? "")}</td>
-                <td style={{ fontWeight: 600 }}>{String(h.name ?? "")}</td>
-                <td className="muted">{String(h.category ?? "")}</td>
-                <td className="right num" style={{ fontWeight: 600 }}>{String(h.weight ?? "")}</td>
-                <td className="right num">{String(h.amount_wan ?? "")}</td>
-                <td className="right num">{String(h.amt60_yi ?? "")}</td>
-                <td className="right num">{String(h.crowd_pct ?? "")}</td>
-                <td className="right num">{String(h.prem20 ?? "")}</td>
-                <td><span className="badge active">{String(h.flag ?? "OK")}</span></td>
               </tr>
             ))}
           </tbody>
@@ -226,5 +182,3 @@ export function HoldingsTable({ account }: { account: LiveAccount }) {
     </div>
   );
 }
-
-/** 兼容旧用法：账户状态 + 指标 + 持仓表。 */

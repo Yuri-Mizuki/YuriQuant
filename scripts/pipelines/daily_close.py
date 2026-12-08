@@ -6,19 +6,20 @@
 2.  ``sdk_events``    策略实需 SDK 事件表增量（两融/龙虎榜/质押/预告/快报）
 3.  ``update_data``   全 A 日线/复权/财报/股本/分红/股东增量（SDK）
 4.  ``status_table``  涨跌停/停牌/ST 状态表增量（SDK，独立子进程独占连接）
-5.  ``data_contract`` 数据湖契约快速体检（财报 st=1 / IC 列齐 / 覆盖层洁净）
-6.  ``altdata``       巨潮董监高增减持增量（``cninfo_holder``，供 ``inc_pure`` 使用）
-7.  ``base_prep``     基础面板（复权价/掩码/基准）续到最近交易日（``scripts.pipelines.base_prep``）
-8.  ``style_returns`` Barra 风格收益周/月频守卫刷新（供 ``topping-guard`` 降仓用）
-9.  ``predict_daily`` 日频增量模型推理 → 8 份 ``gbdt/ridge__h{1,5,10,20}`` 预测面板
-10. ``signal_daily``  当日复合信号截面 → ``p2_g80r20`` / ``p2_focus_a15`` / ``p2_defv`` 面板
-11. ``daily_rank``    全 A 每日出榜（只读信号面板出 ``_defv`` + ``_solo`` 两份，不写面板）
-12. ``yqcore_live``   全 A 三档纸面账户不可变增量账本推进（k8 / k15 / breadth）
-13. ``etf_live``      ETF 信号刷新与纸面账户自动建仓/重估（幂等）
-14. ``inc_pure_live`` 增持事件 H=20/H=10 双轨纸面账户自动推进（幂等）
-15. ``prod_ic``       生产实盘 IC / 风格漂移监控
-16. ``factor_health`` 因子库 IC 漂移体检
-17. ``site_data``     导出统一前端控制台 JSON（``reports/site/data/*.json``）
+5.  ``min5_daily``    全 A 5 分钟 K 线增量同步 + MinutePanelStore 追加（供 ``fd_minute``/``im_*``）
+6.  ``data_contract`` 数据湖契约快速体检（财报 st=1 / IC 列齐 / 覆盖层洁净）
+7.  ``altdata``       巨潮董监高增减持增量（``cninfo_holder``，供 ``inc_pure`` 使用）
+8.  ``base_prep``     基础面板（复权价/掩码/基准）续到最近交易日（``scripts.pipelines.base_prep``）
+9.  ``style_returns`` Barra 风格收益周/月频守卫刷新（供 ``topping-guard`` 降仓用）
+10. ``predict_daily`` 日频增量模型推理 → 8 份 ``gbdt/ridge__h{1,5,10,20}`` 预测面板
+11. ``signal_daily``  当日复合信号截面 → ``p2_g80r20`` / ``p2_focus_a15`` / ``p2_defv`` 面板
+12. ``daily_rank``    全 A 每日出榜（只读信号面板出 ``_defv`` + ``_solo`` 两份，不写面板）
+13. ``yqcore_live``   全 A 三档纸面账户不可变增量账本推进（k8 / k15 / breadth）
+14. ``etf_live``      ETF 信号刷新与纸面账户自动建仓/重估（幂等）
+15. ``inc_pure_live`` 增持事件 H=20/H=10 双轨纸面账户自动推进（幂等）
+16. ``prod_ic``       生产实盘 IC / 风格漂移监控
+17. ``factor_health`` 因子库 IC 漂移体检
+18. ``site_data``     导出统一前端控制台 JSON（``reports/site/data/*.json``）
 
 每步独立子进程隔离运行。``critical`` 步骤（``update_data`` / ``base_prep`` /
 ``predict_daily`` / ``signal_daily`` / ``daily_rank``）失败即中止下游并记 skipped——

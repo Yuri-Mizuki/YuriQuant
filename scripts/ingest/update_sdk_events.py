@@ -187,7 +187,12 @@ def _window_begin(cache: pd.DataFrame, name: str) -> int:
         last = pd.to_datetime(pd.Series([int(col.max())]), unit="us").iloc[0]
     else:
         last = pd.to_datetime(col).max()
-    b = (last + pd.Timedelta(days=1)).date()
+    # 报告期语义表按末日重拉（由全行去重吸收），避免漏掉末日晚间补发的公告；
+    # 其余交易日/披露日表推进 +1 天。
+    if name in REPORT_PERIOD_TABLES:
+        b = last.date()
+    else:
+        b = (last + pd.Timedelta(days=1)).date()
     return int(b.strftime("%Y%m%d"))
 
 
@@ -202,6 +207,8 @@ def update_table(ds, cache_root: Path, name: str, end: dt.date,
     """单表增量：读缓存定窗口 → SDK 拉取 → 归一合并 → 原子写。返回统计。"""
     method, date_col, lookforward = TABLES[name]
     path = cache_root / f"{name}.parquet"
+    if not path.exists():
+        raise FileNotFoundError(f"[{name}] 本地底表不存在：{path}（请先初始化全量缓存）")
     cache = pd.read_parquet(path)
     if name in ROLLING_TABLES:
         back, fwd = ROLLING_TABLES[name]
@@ -294,6 +301,10 @@ def main() -> None:
             log.error("[%s] 失败：%s", name, exc)
             stats.append({"name": name, "error": str(exc)[:120]})
     log.info("全部完成 %.0fs：%s", time.time() - t0, stats)
+    failed = [s["name"] for s in stats if "error" in s]
+    if failed:
+        log.error("以下 %d 张 SDK 事件表失败：%s", len(failed), failed)
+        sys.exit(1)
 
 
 def _make_ds():

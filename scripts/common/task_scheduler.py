@@ -668,28 +668,39 @@ def _check_yqcore_live(latest_day: int | None) -> tuple[list[str], list[str], st
     notes: list[str] = []
     if latest_day is None:
         return problems, ["yqcore_live: 取不到最近交易日，跳过重估水位核对"], "未核对"
-    d = ROOT / "reports" / "yqcore" / "live"
-    papers = sorted((d / "paper").glob("paper_*.json"))
-    metas = [] if papers else sorted(d.glob("meta_*.json"))
-    if not papers and not metas:
-        problems.append("yqcore_live: 既没有 live/paper/paper_*.json 也没有 live/meta_*.json"
-                        "（先跑 scripts.live.paper_run）")
-        return problems, notes, "无产物"
-    latest = papers[-1] if papers else metas[-1]  # 文件名 <tier>_<YYYYMMDD>.json，字典序 = 日期序
-    try:
-        mark = str(json.loads(latest.read_text(encoding="utf-8")).get("mark_date", ""))
-    except (OSError, ValueError) as e:
-        problems.append(f"yqcore_live: {latest.name} 读不了 —— "
-                        f"{type(e).__name__}: {e}")
-        return problems, notes, "判据异常"
-    mark_ds = mark.replace("-", "")
-    if not (mark_ds.isdigit() and len(mark_ds) == 8):
-        problems.append(f"yqcore_live: {latest.name} 缺有效 mark_date（got {mark!r}）")
-        return problems, notes, "判据异常"
-    if int(mark_ds) < latest_day:
-        problems.append(f"yqcore_live: 重估止于 {mark_ds} < 最近交易日 {latest_day}"
-                        "（19:20 任务没跑成？）")
-    return problems, notes, f"live mark @{mark_ds}"
+    paper_root = ROOT / "reports" / "yqcore" / "live" / "paper"
+    tier_dirs = (
+        ("yqcore-focus-k8", paper_root),
+        ("yqcore-focus-k15", paper_root / "yqcore-focus-k15"),
+        ("yqcore-breadth", paper_root / "yqcore-breadth"),
+    )
+    ok_marks: list[str] = []
+    for tier, tdir in tier_dirs:
+        papers = sorted(tdir.glob(f"paper_{tier}_*.json"))
+        if not papers:
+            problems.append(
+                f"yqcore_live[{tier}]: {tdir.relative_to(ROOT)} 缺 paper_{tier}_*.json"
+                "（先跑 scripts.live.paper_run --tier all）"
+            )
+            continue
+        latest = papers[-1]
+        try:
+            mark = str(json.loads(latest.read_text(encoding="utf-8")).get("mark_date", ""))
+        except (OSError, ValueError) as e:
+            problems.append(f"yqcore_live[{tier}]: {latest.name} 读不了 —— {type(e).__name__}: {e}")
+            continue
+        mark_ds = mark.replace("-", "")
+        if not (mark_ds.isdigit() and len(mark_ds) == 8):
+            problems.append(f"yqcore_live[{tier}]: {latest.name} 缺有效 mark_date（got {mark!r}）")
+            continue
+        if int(mark_ds) < latest_day:
+            problems.append(
+                f"yqcore_live[{tier}]: 重估止于 {mark_ds} < 最近交易日 {latest_day}"
+            )
+        else:
+            ok_marks.append(mark_ds)
+    min_mark = min(ok_marks) if ok_marks else "缺失"
+    return problems, notes, f"live {len(ok_marks)}/{len(tier_dirs)} @{min_mark}"
 
 
 @_product_check("etf_tables")
@@ -713,13 +724,15 @@ def _check_etf_tables(latest_day: int | None) -> tuple[list[str], list[str], str
     target = str(latest_day)
     ok = 0
     try:
-        wm = str(json.loads((root / "_meta.json").read_text(encoding="utf-8"))
-                 .get("daily_etf", ""))
+        raw_etf = json.loads((root / "_meta.json").read_text(encoding="utf-8")).get("daily_etf", "")
+        if isinstance(raw_etf, dict):
+            raw_etf = raw_etf.get("last_date", "")
+        wm = str(raw_etf or "").replace("-", "").strip()
     except (OSError, ValueError):
         wm = ""
-    if wm < target:
-        problems.append(f"etf 表 daily_etf 水位 {wm} < 最近交易日 {target}"
-                        "（17:05 任务没跑成？）")
+    if not (wm.isdigit() and len(wm) == 8) or int(wm) < latest_day:
+        problems.append(f"etf 表 daily_etf 水位 {wm or '空'} < 最近交易日 {target}"
+                        "（daily_close etf_daily 未更新？）")
     else:
         ok += 1
     for t in ("fund_share", "fund_iopv"):
@@ -797,20 +810,63 @@ def _check_daily_close_bundle(latest_day: int | None) -> tuple[list[str], list[s
     notes.extend(n1 + n2 + n3)
     parts.extend([s1, s2, s3])
 
-    # 出榜产物新鲜度
-    rank_files = sorted((ROOT / "reports" / "alla_daily_defv").glob("ranking_*.csv"))
-    if not rank_files:
-        problems.append("daily_rank: reports/alla_daily_defv/ 缺少 ranking_*.csv")
-        parts.append("rank 缺失")
-    else:
+    # 信号面板新鲜度（signal_daily 产物：p2_focus_a15 / p2_defv）
+    import json
+    from research.focus_portfolio import DEFAULT_PRED_DIR
+    from research.signal_daily import PANELS as P2_PANELS, pred_dir_of
+
+    sig_dir = pred_dir_of(DEFAULT_PRED_DIR)
+    sig_ok = 0
+    for skey in ("p2_focus_a15", "p2_defv"):
+        sp = sig_dir / P2_PANELS[skey]
+        if not sp.exists():
+            problems.append(f"signal_daily: 缺失 {sp.name}")
+            continue
+        mday = datetime.fromtimestamp(sp.stat().st_mtime).strftime("%Y%m%d")
+        if latest_day is not None and int(mday) < latest_day:
+            problems.append(f"signal_daily: {sp.name} mtime {mday} < 最近交易日 {latest_day}")
+        else:
+            sig_ok += 1
+    parts.append(f"sig {sig_ok}/2")
+
+    # 双轨出榜产物新鲜度（alla_daily_defv + alla_daily_solo）
+    rank_ok = 0
+    rank_marks: list[str] = []
+    for rdir in ("alla_daily_defv", "alla_daily_solo"):
+        rank_files = sorted((ROOT / "reports" / rdir).glob("ranking_*.csv"))
+        if not rank_files:
+            problems.append(f"daily_rank: reports/{rdir}/ 缺少 ranking_*.csv")
+            continue
         rds = rank_files[-1].stem.replace("ranking_", "")
         if latest_day is not None and rds.isdigit() and int(rds) < latest_day:
-            problems.append(f"daily_rank: 最新榜单 {rds} < 最近交易日 {latest_day}")
-        parts.append(f"rank @{rds}")
+            problems.append(f"daily_rank[{rdir}]: 最新榜单 {rds} < 最近交易日 {latest_day}")
+        else:
+            rank_ok += 1
+            rank_marks.append(rds)
+    parts.append(f"rank {rank_ok}/2 @{min(rank_marks) if rank_marks else '缺失'}")
 
-    # 前端控制台 JSON 存在性
-    if not (ROOT / "reports" / "site" / "data" / "overview.json").exists():
+    # ETF 纸面账本新鲜度
+    etf_papers = sorted((ROOT / "reports" / "etf_champ" / "live").glob("paper_etf_monthly_*.json"))
+    if not etf_papers:
+        problems.append("etf_live: reports/etf_champ/live/ 缺 paper_etf_monthly_*.json")
+        parts.append("etf_live 缺失")
+    else:
+        try:
+            emark = str(json.loads(etf_papers[-1].read_text(encoding="utf-8")).get("mark_date", "")).replace("-", "")
+        except (OSError, ValueError):
+            emark = ""
+        if latest_day is not None and (not emark.isdigit() or int(emark) < latest_day):
+            problems.append(f"etf_live: 重估止于 {emark or '空'} < 最近交易日 {latest_day}")
+        parts.append(f"etf_live @{emark or '异常'}")
+
+    # 前端控制台 JSON 存在性与新鲜度
+    ov_p = ROOT / "reports" / "site" / "data" / "overview.json"
+    if not ov_p.exists():
         problems.append("site_data: reports/site/data/overview.json 缺失")
+    elif latest_day is not None:
+        ov_day = datetime.fromtimestamp(ov_p.stat().st_mtime).strftime("%Y%m%d")
+        if int(ov_day) < latest_day:
+            problems.append(f"site_data: overview.json mtime {ov_day} < 最近交易日 {latest_day}")
     return problems, notes, " | ".join(parts)
 
 

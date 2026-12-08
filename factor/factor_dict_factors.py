@@ -629,7 +629,8 @@ def _xs_neutralize(x: pd.Series, cap: pd.Series,
     lc = np.log(cap[good].clip(lower=1e-6))
     X = np.c_[np.ones(len(lc)), lc.to_numpy(dtype=float)]
     beta = np.linalg.lstsq(X, z.to_numpy(dtype=float), rcond=None)[0]
-    return pd.Series(X @ beta, index=v.index).reindex(x.index)
+    resid = z.to_numpy(dtype=float) - X @ beta
+    return pd.Series(resid, index=v.index).reindex(x.index)
 
 
 def utr_panel(turnover: pd.DataFrame, market_cap: pd.DataFrame,
@@ -1905,7 +1906,10 @@ def compute_minute_fd_panels(
             if "fd_mod_amp" in r6_picks:
                 amp = (px["high"].astype(np.float64) - px["low"].astype(np.float64)) / close_adj.shift(1)
                 j_al = jf.reindex(index=amp.index, columns=amp.columns)
-                sign = np.where(j_al.gt(j_al.mean(axis=1), axis=0), 1.0, -1.0)
+                sign = pd.DataFrame(
+                    np.where(j_al.gt(j_al.mean(axis=1), axis=0), 1.0, -1.0),
+                    index=j_al.index, columns=j_al.columns,
+                ).where(j_al.notna())
                 out["fd_mod_amp"] = (amp * sign).rolling(21, min_periods=10).mean()
         for n in ("fd_traj_illiq", "fd_lcp", "fd_rev_imp_pos", "fd_elastic",
                   "fd_amt_lead", "fd_ex_rtn_max5", "fd_wind_tide"):

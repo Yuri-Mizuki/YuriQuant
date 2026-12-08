@@ -8,7 +8,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from sideline.gflownet.reward import rank_ic_series
 from stats.ic import calc_ic_series
 import yaml
 from config import Config
@@ -254,6 +253,45 @@ def test_rebalance_dates_rejects_unknown_freq():
     with pytest.raises(KeyError):
         rebalance_dates(pd.bdate_range("2020-01-01", periods=10), freq="X")
 
+
+def test_rebalance_2w_is_invariant_to_start_date():
+    """2W 调仓日锚定固定历元周号：不同起始日的日历在重叠区间必须 100% 同日。"""
+    from backtest.calendar import rebalance_days
+
+    base = pd.bdate_range("2015-01-05", "2026-11-30")
+    cut = pd.Timestamp("2019-01-07")  # 完整周一，避免跨周中间截断
+    r15 = set(d for d in rebalance_days(base, freq="2W") if d >= cut)
+    r18 = set(d for d in rebalance_days(base[base >= "2018-01-01"], freq="2W") if d >= cut)
+    r19 = set(rebalance_days(base[base >= cut], freq="2W"))
+    assert r15 == r19 and r18 == r19
+
+
+def test_topping_overlay_plan_matches_live_on_single_week_pulse(monkeypatch):
+    """周频 topping-guard 单周过热脉冲：离线 overlay_plan 必须在生效周前一周末发信号，
+    使 T+1 开盘恰落在生效周首日（与实盘 live_weight 逐日一致，绝不晚一周跳过脉冲）。
+    """
+    from research import topping_overlay as to
+
+    idx = pd.bdate_range("2026-01-05", "2026-02-27")
+    periods = pd.period_range("2026-01-05", "2026-02-27", freq="W-FRI")
+    # 第 3 周（2026-01-19..23）为单周降仓脉冲 0.6，第 4 周（2026-01-26..30）恢复 1.0
+    w = pd.Series(1.0, index=periods)
+    pulse_w = pd.Timestamp("2026-01-19").to_period("W-FRI")
+    w.loc[pulse_w] = 0.6
+
+    monkeypatch.setattr(to, "overlay_spec", lambda oid="topping-guard": {"freq": "W"})
+    monkeypatch.setattr(to, "weekly_weights", lambda oid="topping-guard": w)
+
+    sig_days, _ = to.overlay_plan(idx, freq="M", overlay_id="topping-guard", execution="open")
+    pos = {d: i for i, d in enumerate(idx)}
+    exec_days = {idx[pos[t] + 1] for t in sig_days if pos[t] + 1 < len(idx)}
+
+    # 降仓生效周首日 2026-01-19（信号日 2026-01-16）与恢复周首日 2026-01-26（信号日 2026-01-23）必须全命中
+    assert pd.Timestamp("2026-01-16") in sig_days
+    assert pd.Timestamp("2026-01-23") in sig_days
+    assert pd.Timestamp("2026-01-19") in exec_days
+    assert pd.Timestamp("2026-01-26") in exec_days
+
 def test_execution_open_without_fill_raises():
     """未加载成交价面板却要求 T+1 执行 → 必须明确报错（而非静默用 close）。"""
     from evaluation.caliber import (
@@ -341,6 +379,7 @@ def _panels(seed=5):
 
 def test_reward_wrapper_matches_canonical():
     """薄封装 == 真源（无 NaN 情形逐元素一致）。"""
+    rank_ic_series = pytest.importorskip("sideline.gflownet.reward").rank_ic_series
     factor, rets = _panels()
     got = rank_ic_series(factor, rets)
     exp = calc_ic_series(factor, rets)
@@ -355,6 +394,7 @@ def test_reward_wrapper_masks_nonfinite_to_nan():
     canonical 走 pandas corrwith，退化行可能返回 ±inf；奖励端做 abs(ic).mean()，
     inf 会直接毒化奖励，故薄封装保留 NaN 语义（收敛前自实现版本亦如此）。
     """
+    rank_ic_series = pytest.importorskip("sideline.gflownet.reward").rank_ic_series
     factor, rets = _panels()
     factor.iloc[3] = 7.0                            # 该行因子为常数
     got = rank_ic_series(factor, rets)
@@ -362,6 +402,7 @@ def test_reward_wrapper_masks_nonfinite_to_nan():
 
 def test_reward_wrapper_index_covers_factor_rows():
     """收益面板缺行时，因子侧对应日取 NaN（索引对齐到 factor_panel）。"""
+    rank_ic_series = pytest.importorskip("sideline.gflownet.reward").rank_ic_series
     factor, rets = _panels()
     got = rank_ic_series(factor, rets.iloc[5:])
     assert len(got) == N_DAYS

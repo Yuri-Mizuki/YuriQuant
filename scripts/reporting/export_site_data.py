@@ -449,12 +449,14 @@ def _ledger_trade_history(trades_csv: Path, limit: int = 120) -> list[dict[str, 
     return [{"date": d, "rows": by_date[d]} for d in reversed(dates)]
 
 
-def _build_yqcore_paper_account(
+def _build_paper_account(
     tier: str,
     label: str,
     paper_dir: Path,
+    *,
+    kind: str = "alpha",
 ) -> dict[str, Any] | None:
-    """读取单个 yqcore 档位的 PaperLedger 持久化账本产物。"""
+    """读取单个定期再平衡策略的 PaperLedger 持久化账本产物（股票三档 + ETF monthly 共用）。"""
     pmeta_file = _latest_file(paper_dir, f"paper_{tier}_*.json")
     if pmeta_file is None:
         return None
@@ -468,7 +470,7 @@ def _build_yqcore_paper_account(
     return {
         "key": tier,
         "label": label,
-        "kind": "alpha",
+        "kind": kind,
         "meta": {
             "signal_date": pm.get("signal_date"),
             "exec_date": pm.get("exec_date"),
@@ -517,13 +519,13 @@ def build_live_payload() -> dict[str, Any]:
 
     # 1. 定期再平衡策略（yqcore 三档 + ETF monthly 全部共用 PaperLedger 产物与导出器）
     paper_root = REPORTS / "yqcore" / "live" / "paper"
-    for tier, label, pdir in (
-        ("yqcore-focus-k8", "股票多因子 · K8 纸面账户", paper_root),
-        ("yqcore-focus-k15", "股票多因子 · K15 纸面账户", paper_root / "yqcore-focus-k15"),
-        ("yqcore-breadth", "股票多因子 · 广度档纸面账户", paper_root / "yqcore-breadth"),
-        ("etf_monthly", "ETF 多资产轮动 · 纸面账户", REPORTS / "etf_champ" / "live"),
+    for tier, label, pdir, kind in (
+        ("yqcore-focus-k8", "股票多因子 · K8 纸面账户", paper_root, "alpha"),
+        ("yqcore-focus-k15", "股票多因子 · K15 纸面账户", paper_root / "yqcore-focus-k15", "alpha"),
+        ("yqcore-breadth", "股票多因子 · 广度档纸面账户", paper_root / "yqcore-breadth", "alpha"),
+        ("etf_monthly", "ETF 多资产轮动 · 纸面账户", REPORTS / "etf_champ" / "live", "etf"),
     ):
-        acc = _build_yqcore_paper_account(tier, label, pdir)
+        acc = _build_paper_account(tier, label, pdir, kind=kind)
         if acc is not None:
             accounts.append(acc)
 
@@ -547,13 +549,17 @@ def build_live_payload() -> dict[str, Any]:
     return _clean({"accounts": accounts})
 
 
+#: 每日出榜导出轨（目录名必须与 scripts.pipelines.alla_daily_rank.PRESETS 对齐）
+PICK_TRACKS: tuple[tuple[str, str, str], ...] = (
+    ("defv", "定版广度出榜（dingban）", "alla_daily_defv"),
+    ("solo", "集中档出榜（focus · K8 / K15）", "alla_daily_solo"),
+)
+
+
 def build_picks_payload() -> dict[str, Any]:
     """扫描每日出榜目录（defv / solo），输出最近多期出榜与行业分布。"""
     tracks: list[dict[str, Any]] = []
-    for key, label, dirname in (
-        ("defv", "定版广度出榜（dingban）", "alla_daily_defv"),
-        ("solo_f50", "集中档出榜（solo f50）", "alla_daily_solo_f50"),
-    ):
+    for key, label, dirname in PICK_TRACKS:
         d = REPORTS / dirname
         if not d.exists():
             continue
@@ -604,7 +610,7 @@ def build_factors_summary_payload() -> dict[str, Any]:
         "name", "family", "degenerate", "source", "label",
         "formula", "coverage", "n_days", "start", "end",
     ]
-    # 选取前端切换窗（1y/3y/5y/all）最核心列，控制 JSON 体积在 ~1MB 内
+    # 选取前端切换窗（1y/3y/5y/all）最核心列（精确匹配 _summary.csv 真实列名，避免误吞 *_gt）
     keep_metrics = []
     for w in ("1y", "3y", "5y", "all"):
         for pref in ("q1_net", "q5_net"):
@@ -612,24 +618,10 @@ def build_factors_summary_payload() -> dict[str, Any]:
                 c = f"{pref}_{w}_{col}"
                 if c in df.columns:
                     keep_metrics.append(c)
-        for col in ("ic_mean", "ic_ir", "ic_t", "ic_win"):
-            for h_sfx in ("", "_h5", "_h20"):
-                c = f"{col}{h_sfx}_{w}" if h_sfx else f"{w}_{col}"
-                if c in df.columns:
+        for col in ("mean", "ir", "win", "t"):
+            for c in (f"ic_{w}_ic_{col}", f"ic_{w}_{col}"):
+                if c in df.columns and c not in keep_metrics:
                     keep_metrics.append(c)
-        for c in (f"ic_{w}_mean", f"ic_{w}_ir", f"ic_{w}_t", f"ic_{w}_win",
-                  f"ic_h1_{w}_mean", f"ic_h5_{w}_mean", f"ic_h20_{w}_mean",
-                  f"ic_h1_{w}_ir", f"ic_h5_{w}_ir", f"ic_h20_{w}_ir"):
-            if c in df.columns and c not in keep_metrics:
-                keep_metrics.append(c)
-
-    # 兜底：保留所有 ic_* 列中 1y/3y/5y/all 的均值和 IR
-    for c in df.columns:
-        if c not in keep_base and c not in keep_metrics:
-            if any(c.startswith(p) for p in ("ic_", "h1_", "h5_", "h20_")) and any(
-                k in c for k in ("mean", "ir", "t", "win")
-            ):
-                keep_metrics.append(c)
 
     cols = [c for c in keep_base if c in df.columns] + keep_metrics
     sub = df[cols].copy()

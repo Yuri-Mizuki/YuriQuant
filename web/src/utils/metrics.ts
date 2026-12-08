@@ -69,27 +69,12 @@ export function strategyMetricItems(p: StrategyPerf): MetricItem[] {
   ];
 }
 
-/** 交易特征：策略特异，缺项直接省略，不与绩效混排。 */
-export function tradingMetricItems(t: TradingTraits): MetricItem[] {
-  const items: (MetricItem | null)[] = [
-    t.excess != null ? { label: "年化超额", value: pct1(t.excess), tone: toneOf(t.excess) } : null,
-    t.excessT != null ? { label: "超额 t", value: fmtNum(t.excessT, 2) } : null,
-    t.turnover != null ? { label: "年化换手", value: fmtPct(t.turnover, 1) } : null,
-    t.nhold != null ? { label: "均持仓", value: `${fmtNum(t.nhold, 1)} 只` } : null,
-    t.holdDays != null ? { label: "持有期", value: `${t.holdDays} 日` } : null,
-  ];
-  return items.filter((x): x is MetricItem => x !== null);
-}
-
 export interface CardPerf extends StrategyPerf, TradingTraits {
   window?: string | null;
   overlay?: string | null;
 }
 
-/**
- * 把所有策略的数据源归一成同一套字段。
- * 注意 inc_pure 卡片里的 metrics.ann 是净超额，真实年化在 strategies.inc_pure.metrics.ann_ret。
- */
+/** 把所有策略的数据源归一成同一套字段（含 inc_pure 真实年化 ann_ret）。 */
 export function perfFor(key: string, strategies: StrategiesData): CardPerf {
   const tier = strategies.tiers[key];
   if (tier) {

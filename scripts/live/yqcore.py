@@ -42,9 +42,15 @@ def _run(module: str, argv: list[str], label: str) -> int:
     return subprocess.call(cmd, cwd=str(ROOT))
 
 
+def tier_paper_dir(tier: str = DEFAULT_TIER, paper_dir: Path | None = None) -> Path:
+    """与 ``paper_run._tier_out_dir`` 严格一致：K8 落根目录，其余档位落 ``<paper_dir>/<tier>``。"""
+    base = paper_dir or PAPER_DIR
+    return base if tier == DEFAULT_TIER else (base / tier)
+
+
 def list_snapshots(paper_dir: Path | None = None, tier: str = DEFAULT_TIER) -> list[str]:
     """返回持久化纸面账本已落盘的快照日期（YYYYMMDD，升序）。"""
-    d = paper_dir or PAPER_DIR
+    d = tier_paper_dir(tier, paper_dir)
     if not d.exists():
         return []
     prefix = f"paper_{tier}_"
@@ -59,7 +65,7 @@ def list_snapshots(paper_dir: Path | None = None, tier: str = DEFAULT_TIER) -> l
 def load_snapshot(ds: str, paper_dir: Path | None = None,
                   tier: str = DEFAULT_TIER) -> tuple[dict, pd.DataFrame]:
     """只读加载指定快照日的元信息与持仓表。"""
-    d = paper_dir or PAPER_DIR
+    d = tier_paper_dir(tier, paper_dir)
     meta_p = d / f"paper_{tier}_{ds}.json"
     hold_p = d / f"holdings_{ds}.csv"
     if not meta_p.exists() and not hold_p.exists():
@@ -103,8 +109,8 @@ def cmd_holdings(args: argparse.Namespace) -> int:
     # 默认只读查询持久化纸面账本快照
     snaps = list_snapshots(tier=args.tier)
     if not snaps:
-        print(f"未找到 {args.tier} 纸面账本快照（{PAPER_DIR}）；"
-              "请先运行 `python -m scripts.live.yqcore holdings --commit`",
+        print(f"未找到 {args.tier} 纸面账本快照（{tier_paper_dir(args.tier)}）；"
+              f"请先运行 `python -m scripts.live.yqcore holdings --tier {args.tier} --commit`",
               file=sys.stderr)
         return 1
 

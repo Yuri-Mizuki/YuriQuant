@@ -1,7 +1,7 @@
 # sideline —— 支线研究区
 
 放"做过、有结论、但不进生产链"的研究件。**整区可删**：删掉这里不影响
-`python -m scripts.pipelines.daily_close` 的 11 步链，也不影响出榜与持仓。
+`python -m scripts.pipelines.daily_close` 的 18 步链，也不影响出榜与持仓。
 
 ## 规矩
 
@@ -21,6 +21,7 @@
 | `rl/` | AlphaPool RL 环境（含 ai97 后段因子池 `llm_pool`） | 保留，无生产依赖 |
 | `genetic_mining.py` | GP / NSGA-II 因子挖掘 | 保留，由 `runners/run_gp_mining.py` 调用 |
 | `optimizer/` | QP / HRP / BL / CVaR 求解器、多期执行编排、RL 组合环境 | **已判负**，仅供复现 |
+| `textmining/` | 券商研报/巨潮公告抓取与 FinBERT 情感打分实验线 | 保留，无生产依赖 |
 | `runners/` | 上面几套的入口脚本 | — |
 
 ## 怎么跑
