@@ -33,7 +33,6 @@ import pandas as pd
 
 from strategy.base import Strategy
 
-
 # ---------------------------------------------------------------------------
 # 板块交易权限过滤（2026-12-08 新增：对齐小资金账户实盘权限）
 # ---------------------------------------------------------------------------
@@ -307,7 +306,7 @@ class SectorCappedBufferedTopKLongOnly(Strategy):
                      f"_h{min_holdings}_g{gross_exposure:g}"
                      f"{'_fillk' if fill_to_k else ''}"
                      f"{f'_ms{min_sectors}x{sector_rank_mult:g}' if min_sectors else ''}"
-                     f"{f'_ex' + '_'.join(boards) if boards else ''}")
+                     f"{'_ex' + '_'.join(boards) if boards else ''}")
 
     def seed_holdings(self, codes) -> None:
         """把上一期的实际持仓灌入缓冲带状态（**仅单期推理/生产出榜用**）。

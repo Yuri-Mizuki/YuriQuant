@@ -604,7 +604,7 @@ def materialize_p2_signals(
     base = AC.load_base()
     mcap = pd.read_parquet(AC.BASE_DIR / "market_cap.parquet")
 
-    log(f"[p2] 1/4 构造 p2_g80r20 (meta_ridge_3e-3, 8维联合季度滚动) ...")
+    log("[p2] 1/4 构造 p2_g80r20 (meta_ridge_3e-3, 8维联合季度滚动) ...")
     p2gr = build_p2_g80r20_panel(pdir)
     out_p2gr = pdir / "p2_g80r20__h1.parquet"
     write_parquet_atomic(p2gr, out_p2gr)
@@ -627,7 +627,7 @@ def materialize_p2_signals(
     out_focus = pdir / "p2_focus_a15__h1.parquet"
     write_parquet_atomic(focus, out_focus)
 
-    log(f"[p2] 4/4 构造广度档旗舰信号 p2_defv (0.5·p2gr + 0.5·clean_slow_neu) ...")
+    log("[p2] 4/4 构造广度档旗舰信号 p2_defv (0.5·p2gr + 0.5·clean_slow_neu) ...")
     slow_neu, _, _ = build_slow_panel(
         base, p2gr.index, 24, 2, 0.5, 12,
         exclude_family=excl, panels_subdir="panels_neu", log=log,

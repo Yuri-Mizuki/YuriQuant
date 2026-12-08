@@ -5,14 +5,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
-from stats.ic import calc_ic_series
 import yaml
-from config import Config
+
 from backtest.costs import TransactionCosts
 from backtest.engine import VectorBacktest, build_execution_split
+from config import Config
+from stats.ic import calc_ic_series
 from strategy.cross_section import TopFracLongOnly
 
 

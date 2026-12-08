@@ -29,9 +29,9 @@ import time
 from typing import Iterable
 
 import pandas as pd
+import requests
 
 from data.codes import to_code6, to_code_std  # noqa: F401
-import requests
 
 log = logging.getLogger(__name__)
 

@@ -22,9 +22,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import argparse
 import sys
+from pathlib import Path
+
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,10 +33,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from research.factor_extension import (  # noqa: E402
-    extend_alpha_factors, extend_gp_factors, warmup_begin,
+    extend_alpha_factors,
+    extend_gp_factors,
+    warmup_begin,
 )
 from scripts.common.cli_common import (  # noqa: E402
-    add_build_args, make_data_context, record_experiment_safe,
+    add_build_args,
+    make_data_context,
+    record_experiment_safe,
     setup_logging,
 )
 
@@ -96,8 +101,8 @@ def main():
     gp_rows = reg[src == "gp"] if "gp" in sets else reg.iloc[0:0]
     ok = skipped = failed = []
     if "gp" in sets and not gp_rows.empty:
-        from data.cache_helpers import build_panel
         from config import Config
+        from data.cache_helpers import build_panel
 
         cfg = Config.get()
         if args.mock:

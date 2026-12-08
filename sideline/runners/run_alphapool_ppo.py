@@ -190,8 +190,8 @@ def build_real_panel(begin: int, end: int, cache_root: str | None = None,
             from data.offline import OfflineDataSource
             ds = OfflineDataSource()
         else:
-            from data.datasource import create_datasource
             from config import Config
+            from data.datasource import create_datasource
             ds = create_datasource(Config.datasource())
         cache = DataCache(ds, cache_root=cache_root) if cache_root else DataCache(ds)
         backward = load_backward_factor(cache, list(panel["close"].columns))
@@ -336,7 +336,8 @@ def evaluate_pool(pool: AlphaPool, panel: dict[str, pd.DataFrame],
             # 逐日复合 IC 序列（PBO/DSR 的 T×N 输入；与 portfolio_ic 同口径：
             # 逐日截面标准化后加权）
             import numpy as np
-            from sideline.rl.alphapool_env import panels_to_np, standardize_panel, ic_np
+
+            from sideline.rl.alphapool_env import ic_np, panels_to_np, standardize_panel
             arr = panels_to_np(valid)
             w = np.asarray(pool.weights, dtype=float)
             w = w / (np.abs(w).sum() + 1e-12)

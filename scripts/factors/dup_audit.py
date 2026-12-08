@@ -590,7 +590,7 @@ def write_report(lib: FactorLibrary, nb: pd.DataFrame, cl: pd.DataFrame,
         f"- 数据集：`{lib.dataset}`，因子 {n} 个",
         f"- 采样：{meta['n_dates']} 个交易日（{meta['dates_first']} ~ {meta['dates_last']}）"
         f" × {meta['n_codes']} 只股票",
-        f"- 口径：逐日截面 Spearman 相关，对日加权平均；NaN 记 0 ⇒ 相关**偏低估**",
+        "- 口径：逐日截面 Spearman 相关，对日加权平均；NaN 记 0 ⇒ 相关**偏低估**",
         f"- 平均有效覆盖 {meta['mean_cover']:.1%}（最低 {meta['min_cover']:.1%}，"
         f"<50% 的有 {meta['n_low_cover']} 个）",
         f"- 构建时间 {meta['built_at']}",

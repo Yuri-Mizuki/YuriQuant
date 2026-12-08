@@ -64,6 +64,7 @@ def test_missing_codes_beyond_tolerance_refetch(tmp_path):
 def test_corrupt_sdk_h5_auto_removed_and_abort_recorded(tmp_path, monkeypatch):
     """检测到 HDF5 损坏自动删坏文件；连续熔断后写入 aborted_tables 而非静默吞掉。"""
     import time
+
     from config import Config
 
     sdk_root = tmp_path / "sdk_cache"

@@ -44,10 +44,10 @@
 """
 from __future__ import annotations
 
-import pandas as pd
 from typing import Sequence
 
 import numpy as np
+import pandas as pd
 from scipy import stats
 
 from stats.robust_stats import nw_tstat

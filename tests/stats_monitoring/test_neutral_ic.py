@@ -209,8 +209,8 @@ class TestMonitoringNeutralIC:
 
     def test_style_rotation_alert_fires(self):
         """纯规模因子应触发 style_rotation 告警。"""
-        from monitoring.metrics import compute_factor_metrics
         from monitoring.alerts import evaluate_alerts
+        from monitoring.metrics import compute_factor_metrics
 
         n_days, n_codes = 60, 50
         dates = pd.date_range("2024-01-01", periods=n_days, freq="D")

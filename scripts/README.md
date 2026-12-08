@@ -1,6 +1,6 @@
 # scripts 入口索引
 
-> 自动生成（79 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
+> 自动生成（82 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
 
 约定：`python -m scripts.<目录>.<文件名>` 运行；`scripts/archive/` 已于 2026-11-18 整体下线（活代码已上移，其余删除）；实验结论查 `reports/README.md` §一「结论速查」，产物落盘规则见其 §1.6。
 
@@ -51,6 +51,14 @@
 | `data_tools/gen_scripts_index.py` | 生成 ``scripts/README.md`` 入口索引（2026-10-19 审计 ③）。 |
 | `data_tools/new_experiment.py` | 新建实验目录：一条命令完成「建目录 + 复制模板 + 登记判定」。 |
 | `data_tools/recycle.py` | 走 Windows 回收站删除（**不永久删除**），供维护类脚本复用。 |
+
+## evaluation
+
+| 脚本 | 说明 |
+|---|---|
+| `evaluation/fundamental_blend.py` | E3 基本面慢信号 ⊕ 快信号双层融合 CLI（信达式分域建模 + 预测层 λ 加权）。 |
+| `evaluation/horizon_mix.py` | E1'' horizon 混合消融 CLI：把慢 horizon OOS 预测混入 ens_h1h5 的对照实验。 |
+| `evaluation/signal_ensemble.py` | 定版信号构造与 buffer 臂对照 CLI。 |
 
 ## factors
 

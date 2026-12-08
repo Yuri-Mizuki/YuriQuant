@@ -7,8 +7,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
-from backtest.metrics import PERIODS_PER_YEAR, calc_all_metrics, sharpe_ratio
-from research.factor_lib.schema import CANONICAL_CONFIGS, IC_HORIZONS
+from backtest.metrics import sharpe_ratio
 from stats.ic import (
     MIN_IC_SAMPLES,
     calc_ic_decay,

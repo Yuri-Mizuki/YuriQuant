@@ -20,17 +20,20 @@ from __future__ import annotations
 
 from typing import Optional
 
+import gymnasium as gym
 import numpy as np
 import pandas as pd
-import gymnasium as gym
 from gymnasium import spaces
 
-from sideline.rl.alphapool_env import (
-    AlphaPool, FIELDS, REPORT_OPERATORS, WINDOWS,
-    MAX_EXPR_LENGTH,
-)
 from sideline.gflownet.env import FactorMDP
 from sideline.gflownet.expr import ExprBuilder, canonical_formula
+from sideline.rl.alphapool_env import (
+    FIELDS,
+    MAX_EXPR_LENGTH,
+    REPORT_OPERATORS,
+    WINDOWS,
+    AlphaPool,
+)
 
 
 def build_report_mdp(max_nodes: int = 8, max_depth: int = 3) -> FactorMDP:

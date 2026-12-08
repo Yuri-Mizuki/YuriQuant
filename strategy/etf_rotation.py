@@ -13,7 +13,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from stats.hrp import cluster_order, hrp_weights as _solver_hrp
+from stats.hrp import cluster_order
+from stats.hrp import hrp_weights as _solver_hrp
 from strategy.base import Strategy
 
 

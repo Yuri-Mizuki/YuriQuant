@@ -5,8 +5,6 @@
 from __future__ import annotations
 
 import re
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -493,11 +491,11 @@ def test_yqcore_constants_single_source_of_truth():
 
 def test_daily_close_slim_and_monthly_factor_health():
     """跨层契约：daily_rank 与 factor_health 移出日更链，factor_health 落月度重建且在 dup_index 之前。"""
+    from research.signal_daily import PANELS as SIG_PANELS
     from scripts.pipelines import daily_close as dc
     from scripts.pipelines import rebuild_panel_library as rpl
     from strategy.catalog import cards
     from strategy.registry import get_tier
-    from research.signal_daily import PANELS as SIG_PANELS
 
     daily_keys = {s.key for s in dc.STEPS}
     assert "daily_rank" not in daily_keys, "出榜已归入策略由 site_data 派生，不应再占日更步骤"

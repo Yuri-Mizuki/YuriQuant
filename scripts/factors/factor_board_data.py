@@ -47,12 +47,12 @@ from backtest.costs import default_costs  # noqa: E402
 from backtest.engine import VectorBacktest, build_execution_split  # noqa: E402
 from backtest.metrics import drawdown_series, sharpe_arithmetic  # noqa: E402
 from config import Config  # noqa: E402
+from data.atomic_io import write_parquet_atomic  # noqa: E402
 from evaluation.caliber import next_day_rebalance, rebalance_dates  # noqa: E402
+from research.factor_criteria import panel_coverage  # noqa: E402
 from stats import PERIODS_PER_YEAR  # noqa: E402
 from stats.ic import calc_ic_series, ic_stats  # noqa: E402
-from research.factor_criteria import panel_coverage  # noqa: E402
 from strategy.base import Strategy  # noqa: E402
-from data.atomic_io import write_parquet_atomic  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / "reports" / "alla_rolling" / "_base"

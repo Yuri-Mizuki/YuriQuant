@@ -39,7 +39,7 @@
 # 9. **重建面板后必须先重构造信号，再报数**（2026-11-08 新增）：`caliber.SIGNALS` 读的是
 #    **落盘的** predict 面板，定版信号里慢信号那一半来自 `panels_neu` —— 面板重算后
 #    信号面板不会自己变，caliber 会静默读到旧数据态。重建流程固定为：
-#    `signal_ensemble --variant defv --save-sig <SIGNALS.path> --sig-only` → `caliber`。
+#    `python -m scripts.evaluation.signal_ensemble --variant defv --save-sig <SIGNALS.path> --sig-only` → `caliber`。
 #    🔑 信号落盘时**不要 shift**：T+1 由 `run_once` 内部 `shift(1)` 实现，落盘前 shift
 #    等于 T+2 成交（比生产慢一天，且数字看起来仍然"合理"）。
 #    🔑 窗口对照**不能靠截断日收益**：buffer 策略的首月持仓取决于"从哪天冷启动"，

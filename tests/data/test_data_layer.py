@@ -285,8 +285,9 @@ def test_build_panel_market_cap(tmp_path: Path, mock_ds):
     cache = DataCache(mock_ds, cache_root=tmp_path)
     cfg = {"universe": {"index_code": "000300.SH", "adjust": "backward"}}
 
-    from data.cache_helpers import build_panel
     import numpy as np
+
+    from data.cache_helpers import build_panel
 
     panel, _ = build_panel(cfg, 20230101, 20231231, cache=cache, include_market_cap=True)
 

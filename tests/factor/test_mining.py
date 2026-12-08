@@ -5,7 +5,8 @@ import numpy as np
 import pandas as pd
 
 from factor.mining import (
-    evaluate_candidates, generate_candidates,
+    evaluate_candidates,
+    generate_candidates,
     rolling_evaluate_candidates,
 )
 from stats.significance import benjamini_hochberg

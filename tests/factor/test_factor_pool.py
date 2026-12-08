@@ -95,6 +95,7 @@ def test_utr_panel_neutralizes_market_cap_residual():
     """
     import numpy as np
     import pandas as pd
+
     from factor.factor_dict_factors import utr_panel
 
     rng = np.random.default_rng(11)

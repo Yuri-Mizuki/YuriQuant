@@ -812,8 +812,10 @@ def _check_daily_close_bundle(latest_day: int | None) -> tuple[list[str], list[s
 
     # 信号面板新鲜度（signal_daily 产物：p2_focus_a15 / p2_defv）
     import json
+
     from research.focus_portfolio import DEFAULT_PRED_DIR
-    from research.signal_daily import PANELS as P2_PANELS, pred_dir_of
+    from research.signal_daily import PANELS as P2_PANELS
+    from research.signal_daily import pred_dir_of
 
     sig_dir = pred_dir_of(DEFAULT_PRED_DIR)
     sig_ok = 0

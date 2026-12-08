@@ -76,6 +76,8 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]
+# 中文注释/公式/日志常超 100 列，不强行折行；F/I 规则保持零告警
+ignore = ["E501"]
 
 [tool.mypy]
 # 2026-10-19：从 3.10 改为 3.12 —— numpy 2.5 的 stub 使用 `type` 语句，

@@ -10,8 +10,15 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from factor.cv import (split_three_periods, purged_kfold, cpcv, Fold, forward_folds, forward_roll_folds,
-                       make_folds)
+from factor.cv import (
+    Fold,
+    cpcv,
+    forward_folds,
+    forward_roll_folds,
+    make_folds,
+    purged_kfold,
+    split_three_periods,
+)
 
 
 # ---------------------------------------------------------------------------

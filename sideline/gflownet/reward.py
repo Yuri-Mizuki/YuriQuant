@@ -56,8 +56,8 @@ from typing import Callable, Optional
 import numpy as np
 import pandas as pd
 
-from sideline.gflownet.expr import ExprBuilder, canonical_formula
 from factor.formula import formula_builder
+from sideline.gflownet.expr import ExprBuilder, canonical_formula
 
 __all__ = ["rank_ic_series", "RewardCache", "make_reward_fn",
            "build_horizon_returns", "neutralize_market_cap",

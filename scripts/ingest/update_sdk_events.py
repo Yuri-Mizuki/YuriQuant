@@ -42,7 +42,6 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -254,7 +253,6 @@ def update_table(ds, cache_root: Path, name: str, end: dt.date,
         return {"name": name, "pulled": 0, "added": 0}
 
     merged = pd.concat([cache, incr], ignore_index=True)
-    before = len(merged)
     merged = merged.drop_duplicates().reset_index(drop=True)
     merged = merged.sort_values([date_col] + (["code"] if "code" in merged.columns
                                               else [])).reset_index(drop=True)

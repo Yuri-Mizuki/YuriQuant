@@ -149,7 +149,11 @@ def main(argv: list[str] | None = None) -> int:
     from evaluation import caliber as cal
     from research.alla_common import load_base
     from scripts.reporting.yqcore_report import (
-        END_ALIGN, LOT, NATIVE_CAPITAL, PROFILE, run_tier_backtest,
+        END_ALIGN,
+        LOT,
+        NATIVE_CAPITAL,
+        PROFILE,
+        run_tier_backtest,
     )
     from strategy.registry import TIERS
 

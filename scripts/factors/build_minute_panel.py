@@ -25,9 +25,8 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from data.atomic_io import write_parquet_atomic  # noqa: E402
-
 from config import Config  # noqa: E402
+from data.atomic_io import write_parquet_atomic  # noqa: E402
 from data.cache import DataCache  # noqa: E402
 from data.intraday import MinutePanelStore, panel_root  # noqa: E402
 from factor.intraday_features import FEATURE_DOCS, extract_all  # noqa: E402

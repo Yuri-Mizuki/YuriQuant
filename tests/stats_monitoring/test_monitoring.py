@@ -20,7 +20,6 @@ from monitoring.metrics import (
     quantile_monotonicity,
 )
 from monitoring.production_ic import (
-    MIN_SAMPLES,
     build_production_ic_payload,
     compute_metrics,
     daily_rank_ic,

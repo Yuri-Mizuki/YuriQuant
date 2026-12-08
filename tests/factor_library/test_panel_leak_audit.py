@@ -14,8 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from scripts.factors.panel_leak_audit import (TAINTED_BY_YEAR_OFFSET, WINDOW,
-                                              audit_panel)
+from scripts.factors.panel_leak_audit import TAINTED_BY_YEAR_OFFSET, WINDOW, audit_panel
 
 N = 600          # 2 年多交易日，够 LOOKBACK+WINDOW
 CODES = [f"{i:06d}.SZ" for i in range(60)]

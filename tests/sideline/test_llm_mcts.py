@@ -35,10 +35,9 @@ from sideline.mcts.reward import (
     top_decile_turnover,
     weekly_grid,
 )
-from sideline.mcts.seeds import SEEDS, SEED_WINDOW, compute_seed_panels
+from sideline.mcts.seeds import SEED_WINDOW, SEEDS, compute_seed_panels
 from sideline.mcts.tree import MCTSNode, MCTSTree
 from sideline.rl.llm_pool import check_report_formula
-
 
 # ---------------------------------------------------------------------------
 # 合成面板 fixture（与 run_llm_mcts.build_mock_panel 同构，但独立小样本）

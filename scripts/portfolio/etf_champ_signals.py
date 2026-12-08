@@ -55,13 +55,9 @@ import pandas as pd
 from data.cache import DataCache
 from data.datasource import create_datasource
 from research.etf_contest_spec import (
-    BALANCED,
     DEFAULT_EXEC_CALIBER,
     EXEC_NOTE,
-    MONTHLY,
-    POOL,
     PROFILES,
-    RETIRED_CORE,
 )
 from research.etf_rotation_engine import (
     BENCH,

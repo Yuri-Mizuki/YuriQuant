@@ -1,7 +1,6 @@
 """Consolidated test suite."""
 from __future__ import annotations
 
-
 # ===========================================================================
 # BufferedTopFracLongOnly (from test_strategy_buffer.py)
 # ===========================================================================
@@ -93,8 +92,6 @@ def test_invalid_entry_exit_raises():
 """
 
 import numpy as np
-import pandas as pd
-import pytest
 
 from strategy.cross_section import (
     BufferedTopKLongOnly,
@@ -328,9 +325,8 @@ def test_min_sectors_gt_k_raises():
 哨兵桶（行业缺失）/ 未知日期 / 空截面 / 接口与参数校验。
 """
 import pandas as pd
-import pytest
 
-from strategy.cross_section import SectorCappedTopKLongOnly, TopKLongOnly
+from strategy.cross_section import TopKLongOnly
 
 D = pd.Timestamp("2026-09-04")
 
@@ -429,15 +425,11 @@ def test_sector_cap_invalid_params_raise():
 
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
-import pytest
 
 from strategy.constraints import build_signal_weights
 from strategy.cross_section import (
-    BufferedTopFracLongOnly,
     TopFracLongOnly,
-    TopKLongOnly,
     TopKLongShort,
 )
 

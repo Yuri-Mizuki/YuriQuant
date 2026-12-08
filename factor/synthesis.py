@@ -77,8 +77,8 @@ def build_components(
     回退到统一公式解析器 ``factor.formula.formula_builder`` 重建（支持 GP 的
     窗口编名语法），不再依赖 deap pset / 模块级 prim_map。
     """
-    from factor.mining import dedup_by_formula, generate_candidates
     from factor.formula import formula_builder
+    from factor.mining import dedup_by_formula, generate_candidates
 
     feats = features if features is not None else list(panel.keys())
     cands = dedup_by_formula(generate_candidates(features=feats, windows=windows, depth=depth))

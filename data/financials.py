@@ -22,7 +22,6 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-
 # 各报表常用字段白名单（供 mining 层枚举基本面特征用）
 BALANCE_SHEET_FIELDS = (
     "TOTAL_ASSETS",          # 资产总计

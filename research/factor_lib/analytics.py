@@ -2,17 +2,14 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from backtest.engine import BacktestResult
 from backtest.metrics import PERIODS_PER_YEAR, calc_all_metrics
+from research.factor_lib.schema import CANONICAL_CONFIGS, IC_HORIZONS, coerce_date
 from stats.ic import calc_ir
-from research.factor_lib.schema import CANONICAL_CONFIGS, IC_HORIZONS, coerce_date, family_key
-from research.factor_lib.stats import window_stats
 
 log = logging.getLogger("factor_library")
 

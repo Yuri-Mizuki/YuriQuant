@@ -421,6 +421,7 @@ def test_effective_dims_scales_with_correlation():
     """n_eff：正交=名义 m；近拷贝对塌到 1~m 之间；完全相关=1。"""
     import numpy as np
     import pandas as pd
+
     from stats.significance import effective_dims
 
     rng = np.random.default_rng(3)

@@ -41,7 +41,7 @@ ROLL_DIR = ROOT / "reports" / "alla_rolling"
 BASE_DIR = ROLL_DIR / "_base"
 
 #: 基本面慢变量族（真源已收口至 ``research.factor_pool``，此处转出口保持兼容）。
-from research.factor_pool import (  # noqa: E402
+from research.factor_pool import (  # noqa: E402, F401
     ALT_EVENT_SETS,
     ALT_FAMILY_SETS,
     ALT_FLOW_SETS,

@@ -11,8 +11,14 @@ from factor.classic import (
     VolumeRatio,
 )
 from factor.operators import (
-    CS_OPS, DEFAULT_FEATURES, DEFAULT_WINDOWS, ELEMENT_OPS, TS_OPS,
-    OpSpec, all_operators, op_registry,
+    CS_OPS,
+    DEFAULT_FEATURES,
+    DEFAULT_WINDOWS,
+    ELEMENT_OPS,
+    TS_OPS,
+    OpSpec,
+    all_operators,
+    op_registry,
 )
 from factor.preprocessing import (
     neutralize,

@@ -282,9 +282,9 @@ def main():
     show_cols = ["name", "ic_mean", "t_stat_nw", "ic_ir", "best_sharpe",
                  "dup_corr1", "dup_top1", "resid_t_nw"]
     # ---- 批内多重检验（BH）+ 有效独立维数 + 溯源（2026-11-22，与 fd 体检同款）----
-    from stats.significance import t_pvalue, benjamini_hochberg, effective_dims
-    from stats.ic import calc_ic_series as _calc_ic
     from research.factor_library import FactorLibrary as _FL
+    from stats.ic import calc_ic_series as _calc_ic
+    from stats.significance import benjamini_hochberg, effective_dims, t_pvalue
 
     report = new_reg.sort_values("_abs_t", ascending=False)
     report["p_value_nw"] = report["t_stat_nw"].map(

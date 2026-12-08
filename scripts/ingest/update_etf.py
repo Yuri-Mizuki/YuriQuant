@@ -14,15 +14,13 @@ ETF 数据更新脚本
     - 增量更新：只拉本地缺失的日期段（复用 DataCache）。
 """
 from __future__ import annotations
+
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.common.cli_common import attach_file_log, setup_logging  # noqa: E402
-
-
 import argparse  # noqa: E402
 
 import pandas as pd  # noqa: E402
@@ -32,7 +30,7 @@ from data.atomic_io import write_parquet_atomic  # noqa: E402
 from data.cache import DataCache  # noqa: E402
 from data.datasource import create_datasource  # noqa: E402
 from data.etf_universe import ETF_CANDIDATES, ETF_TABLE  # noqa: E402
-
+from scripts.common.cli_common import attach_file_log, setup_logging  # noqa: E402
 
 log = setup_logging("update_etf")
 
@@ -187,7 +185,6 @@ def _update_all(cache: DataCache, ds, begin: int, end: int | None,
         batch = codes[i:i + ALL_BATCH]
         k = cache.get_daily_kline(batch, begin, end, pool=ETF_ALL_TABLE)
         total += len(k)
-        n_code = k.index.get_level_values("code").nunique() if len(k) else 0
         log.info("  批次 %d/%d：%d 只，返回 %d 行（累计 %d）",
                  i // ALL_BATCH + 1, (len(codes) + ALL_BATCH - 1) // ALL_BATCH,
                  len(batch), len(k), total)

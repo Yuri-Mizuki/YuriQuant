@@ -34,7 +34,7 @@ from sideline.mcts.reward import (
     six_part_reward,
     weekly_grid,
 )
-from sideline.mcts.seeds import SEEDS, SEED_WINDOW, SeedSpec, compute_seed_panels
+from sideline.mcts.seeds import SEED_WINDOW, SEEDS, SeedSpec, compute_seed_panels
 from sideline.mcts.tree import MCTSNode, MCTSTree
 
 __all__ = [

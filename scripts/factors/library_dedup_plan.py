@@ -55,7 +55,6 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.common.cli_common import setup_logging  # noqa: E402
 from research.dup_criteria import (  # noqa: E402
     CORR_TRIGGER,
     REL_STD_DEGENERATE,
@@ -63,6 +62,7 @@ from research.dup_criteria import (  # noqa: E402
     RESID_IC_NEGLIGIBLE,
     should_check,
 )
+from scripts.common.cli_common import setup_logging  # noqa: E402
 
 log = setup_logging("dedup_plan")
 
@@ -194,8 +194,7 @@ def _rank_increment(name: str, cover: str, lib=None, stride: int = 1) -> dict:
     （2511 天全算要 25 分钟）。非退化情形也只用于 `rel_std`/`ic` 的均值，
     抽样不改变结论方向；判定「有独立增量」时一律保守放行。
     """
-    from research.dup_criteria import rank_resid_stats
-    from research.dup_criteria import classify, explain
+    from research.dup_criteria import classify, explain, rank_resid_stats
 
     if lib is None or not name or not cover:
         return {"has_inc": True, "rel_std": float("nan"), "ic": float("nan"),
@@ -280,8 +279,7 @@ def _try_cover_swap(df: pd.DataFrame, i: int, cover_name: str,
     Returns:
         可交换则返回覆盖者的行号 ``j``；否则 None。
     """
-    from research.dup_criteria import rank_resid_stats
-    from research.dup_criteria import classify
+    from research.dup_criteria import classify, rank_resid_stats
 
     j = pos.get(cover_name)
     if j is None:

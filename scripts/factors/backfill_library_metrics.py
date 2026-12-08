@@ -53,8 +53,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, ROOT)
 
-from scripts.common.cli_common import setup_logging  # noqa: E402
 from data.atomic_io import write_parquet_atomic  # noqa: E402
+from scripts.common.cli_common import setup_logging  # noqa: E402
 
 log = setup_logging("backfill_library_metrics")
 
@@ -99,8 +99,8 @@ def main() -> None:
                          "（面板延长/重建后的重评口径；随 run_factor_pipeline 接线）")
     args = ap.parse_args()
 
-    from stats.ic import calc_ir, ic_stats
     from research.factor_library import FactorLibrary, name_slug
+    from stats.ic import calc_ir, ic_stats
     from stats.significance import mean_inference
 
     lib = FactorLibrary(dataset=args.dataset)

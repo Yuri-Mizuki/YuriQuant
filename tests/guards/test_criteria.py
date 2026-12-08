@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
+
 from research.dup_criteria import (
     CORR_TRIGGER,
     REL_STD_DEGENERATE,
@@ -24,7 +26,6 @@ from research.dup_criteria import (
     should_check,
     tier_of,
 )
-
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -319,8 +320,8 @@ def test_dedup_apply_trigger_equals_criteria_trigger():
     `safe_drop`（秩空间 rel_std=7.8e-16 的真等价）会被执行层以「ρ < 0.95」拒批。
     那是「判据只在 ρ≥0.95 生效」的第四道闸。
     """
-    from scripts.factors import library_dedup_apply as app
     from research.dup_criteria import CORR_TRIGGER
+    from scripts.factors import library_dedup_apply as app
 
     assert app.COVER_RHO_MIN == CORR_TRIGGER
 
@@ -334,8 +335,7 @@ def test_t3_band_is_below_trigger_line_by_cost_benefit():
 
     ⚠️ 若将来想重新压到 0.85，必须先证明该档的真等价率显著高于 1/156。
     """
-    from research.dup_criteria import (
-        CORR_TRIGGER, TIER_T2, TIER_T3, should_check)
+    from research.dup_criteria import CORR_TRIGGER, TIER_T2, TIER_T3, should_check
 
     assert CORR_TRIGGER == TIER_T2, "触发线应等于 T2 下界：T3 整档不检验"
     assert should_check(0.8975) is False, "T3 档的 ρ 不应触发残差检验（产出比不抵）"
@@ -350,8 +350,7 @@ def test_t3_verdict_is_not_independent_and_not_tested():
     ``V_INDEPENDENT`` 会让日志输出「ρ=0.897 与库内不相似」这种自相矛盾的话；
     写成 ``tested=True`` 会让人以为有残差证据。
     """
-    from research.dup_criteria import (
-        V_BELOW_TRIGGER, V_INDEPENDENT, classify_independent)
+    from research.dup_criteria import V_BELOW_TRIGGER, V_INDEPENDENT, classify_independent
 
     t3 = classify_independent(0.8975)
     assert t3.level == V_BELOW_TRIGGER

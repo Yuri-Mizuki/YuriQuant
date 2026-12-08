@@ -100,8 +100,7 @@ def _same_batch_dup(names: list[str], std: dict[str, pd.DataFrame],
         ``fam`` 为归族后的 family 映射（含调用方显式传入的）；
         ``notes`` 为需要追加到 registry ``note`` 的说明。
     """
-    from research.dup_criteria import (CORR_TRIGGER, REL_STD_DEGENERATE,
-                                       TIER_T3)
+    from research.dup_criteria import CORR_TRIGGER, REL_STD_DEGENERATE, TIER_T3
 
     fam = dict(families or {})
     drop: dict[str, tuple[str, float, float]] = {}
@@ -406,7 +405,7 @@ def extend_alpha_factors(lib, cache, uni, index_code: str, sets: list[str],
     from factor.alpha101 import compute_alpha101
     from factor.alpha158 import compute_alpha158, compute_alpha360
     from factor.alpha191 import compute_alpha191
-    from factor.alpha_base import AlphaData, SET_LABELS, load_alpha_panels
+    from factor.alpha_base import SET_LABELS, AlphaData, load_alpha_panels
 
     panels_px, industry, _ = load_alpha_panels(cache, uni, index_code, warmup, end)
     d = AlphaData(panels_px, industry=industry)

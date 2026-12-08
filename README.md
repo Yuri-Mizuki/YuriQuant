@@ -74,8 +74,8 @@ evaluation/    评估口径层 —— 唯一评估真源 caliber、定版信号�
 research/      研究底座层 —— 因子库 facade + factor_lib/（schema/stats/dup/analytics/formula_extract）、
                全A底座 alla_common、ETF 规格与引擎、Barra 归因、过热降仓 topping_overlay
 monitoring/    监控层 —— 生产实盘 IC/风格暴露（production_ic）、因子库 IC 漂移体检（metrics/alerts/runner）
-scripts/       入口层 —— 81 个脚本模块（CLI + 共享件；ingest / builders / pipelines / factors / live /
-               portfolio / reporting / common / data_tools / textmining / timing）
+scripts/       入口层 —— 脚本模块（CLI + 共享件；ingest / builders / pipelines / factors / live /
+               portfolio / evaluation / reporting / common / data_tools / textmining / timing）
 web/           前端控制台 —— React 19 + Vite 6 + ECharts 5 静态应用（只读 reports/site/data/*.json）
 tests/         测试层 —— 91 个单测文件，按 9 个域分目录（guards/ 集中仓库纪律守卫）
 reports/       本地产物与证据库（不进 git，已分区整理；历史收口实验归档于 reports/archive/）
@@ -128,7 +128,7 @@ cd web && npm install && npm run build
 | --- | --- |
 | [AGENTS.md](AGENTS.md) | 仓库 AI 协作与工程纪律 |
 | [TODO.md](TODO.md) | 当前活跃待办与已否清单 |
-| [scripts/README.md](scripts/README.md) | 全部 81 个入口脚本索引 |
+| [scripts/README.md](scripts/README.md) | 全部活跃入口脚本索引（自动生成） |
 | [reports/README.md](reports/README.md) | 本地产物目录地图与实验结论速查 |
 
 ---

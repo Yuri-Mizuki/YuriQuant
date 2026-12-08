@@ -23,7 +23,6 @@ from sideline.optimizer.portfolio_env import (
     reward_components,
 )
 
-
 N = 10
 N_STEPS = 8
 

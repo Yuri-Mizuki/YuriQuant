@@ -272,8 +272,8 @@ def _make_builder(op: str, feat: str, win: int | None = None,
     动作顺序由 :meth:`ExprBuilder.legal_kinds` 的 FIFO 槽位语义决定：带窗口的
     算子入栈后队首是 win 槽位，必须先选窗口再选特征（2026-09-16 实测确认）。
     """
-    from sideline.gflownet.expr import ExprBuilder
     from factor.operators import op_registry
+    from sideline.gflownet.expr import ExprBuilder
 
     spec = op_registry()[op]
     b = ExprBuilder(max_depth=max_depth, max_nodes=max_nodes)

@@ -77,6 +77,8 @@ from research.live_scoring import (  # noqa: E402
     DEFAULT_WINDOW,
     MIN_TRAIN,
     load_selection,
+)
+from research.live_scoring import (
     select_train_days as _select_train_days,
 )
 from scripts.builders.registry import compute_tail_features, load_long_tables  # noqa: E402

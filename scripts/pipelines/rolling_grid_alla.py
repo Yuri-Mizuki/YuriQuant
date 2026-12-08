@@ -85,6 +85,7 @@ YEARS = list(range(2018, 2027))  # 目标年份（最后一年到数据末端，
 HORIZONS = [1, 5, 10, 20]
 
 from config import Config as _Config  # noqa: E402
+
 _MP_CFG = _Config.get().get("model_portfolio") or {}
 
 N_FOLDS = int(_MP_CFG.get("n_folds", 4))                # 年内再训练折数（真源=settings.yaml）
@@ -103,7 +104,7 @@ DEDUP_TOP_CANDIDATES = 150      # 进入 DPP 去冗余的候选数
 RESERVED_FUNDAMENTAL_SLOTS = 8
 
 # 另类数据族与永久排除清单真源已收口至 research.factor_pool（此处转出口保兼容）。
-from research.factor_pool import (  # noqa: E402
+from research.factor_pool import (  # noqa: E402, F401
     ALT_EVENT_SETS,
     ALT_FAMILY_SETS,
     ALT_FLOW_SETS,
@@ -113,12 +114,16 @@ from research.factor_pool import (  # noqa: E402
 )
 from research.feature_select import (  # noqa: E402
     SelectConfig,
-    reserve_alt as _reserve_alt_impl,
-    score_quality as _score_quality,
-    select_features_for_year as _select_features_impl,
-    select_top_candidates as _select_top_candidates,
 )
-from research.rolling_config import RollingConfig, stable_fp as _fp  # noqa: E402
+from research.feature_select import (
+    reserve_alt as _reserve_alt_impl,
+)
+from research.feature_select import (
+    select_features_for_year as _select_features_impl,
+)
+from research.rolling_config import RollingConfig  # noqa: E402
+from research.rolling_config import stable_fp as _fp
+
 RESERVED_ALT_SLOTS = 6          # 另类族保留席位（3 子族各 2 席）
 
 # 消融开关：False 时 A+B 完全退出候选池/保留席位（对照组=纯量价）。--ablation 置 False，

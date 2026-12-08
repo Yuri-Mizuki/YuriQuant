@@ -10,7 +10,12 @@ import pandas as pd
 import pytest
 
 from sideline.rl.alphapool_env import (
-    AlphaPool, RPNParser, TOKEN_SPACE, BEG, SEP, MAX_EXPR_LENGTH,
+    BEG,
+    MAX_EXPR_LENGTH,
+    SEP,
+    TOKEN_SPACE,
+    AlphaPool,
+    RPNParser,
 )
 from sideline.rl.alphapool_gym import AlphaPoolGymEnv
 

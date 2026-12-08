@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 from typing import Callable
 
-import numpy as np
 import pandas as pd
 
 from config import Config

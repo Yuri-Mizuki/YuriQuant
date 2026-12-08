@@ -48,8 +48,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from stats import PERIODS_PER_YEAR
-
 from sideline.mcts.engine import (
     RunConfig,
     SearchRecord,
@@ -63,8 +61,9 @@ from sideline.mcts.proposer import (
     SeedMutationProposer,
 )
 from sideline.mcts.reward import CandidateEvaluator
-from sideline.mcts.seeds import SEEDS, SEED_WINDOW, compute_seed_panels
+from sideline.mcts.seeds import SEED_WINDOW, SEEDS, compute_seed_panels
 from sideline.rl.alphapool_env import FIELDS
+from stats import PERIODS_PER_YEAR
 
 log = logging.getLogger("run_llm_mcts")
 
@@ -109,8 +108,8 @@ def load_panel(name: str, offline: bool) -> tuple[dict[str, pd.DataFrame], int, 
         return build_mock_panel(), 20180101, 20240101
     if name not in PANEL_PRESETS:
         raise ValueError(f"未知面板 {name!r}，可选：{sorted(PANEL_PRESETS)} | mock")
-    from data.cache_helpers import build_real_panel
     from config import Config
+    from data.cache_helpers import build_real_panel
 
     universe, begin, end = PANEL_PRESETS[name]
     cfg = Config.get()

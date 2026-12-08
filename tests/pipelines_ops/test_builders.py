@@ -1,7 +1,6 @@
 """Consolidated test suite."""
 from __future__ import annotations
 
-
 # ===========================================================================
 # Builders Common (from test_build_common.py)
 # ===========================================================================
@@ -343,8 +342,6 @@ def test_run_neutralization_tolerates_isolated_failures(tmp_path, monkeypatch):
 * ``float_mktcap``：全族 ``clip(-1e4, 1e4)`` 把单位万元的市值整列削成常数
 """
 
-import numpy as np
-import pandas as pd
 
 CAL = pd.date_range("2024-01-08", periods=5, freq="B")
 CODES = ["000001.SZ", "000002.SZ"]
@@ -493,7 +490,6 @@ def test_float_mktcap_survives_level_clip():
 
 import json
 
-import numpy as np
 import pandas as pd
 
 from scripts.builders import common

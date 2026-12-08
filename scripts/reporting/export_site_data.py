@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -92,14 +91,18 @@ def _compute_etf_and_event_backtests() -> dict[str, Any]:
         from backtest.metrics import drawdown_series
         from data.cache import DataCache
         from data.datasource import create_datasource
+        from research.etf_contest_spec import PROFILES
         from research.etf_rotation_engine import (
             WARMUP_BEGIN,
             build_panels,
             load_bundle,
             run_variant,
         )
-        from research.etf_contest_spec import PROFILES
-        from research.etf_rotation_panels import build_extra_panels, defense_level, level_from_returns
+        from research.etf_rotation_panels import (
+            build_extra_panels,
+            defense_level,
+            level_from_returns,
+        )
 
         cache = DataCache(create_datasource())
         bundle = load_bundle(cache, WARMUP_BEGIN, None)
@@ -646,7 +649,8 @@ def _build_alpha_strategy_picks(
 ) -> dict[str, Any] | None:
     """按 strategy/registry 规则直接从 signal_daily 面板派生单个全A档位的打分出榜。"""
     from research.focus_portfolio import DEFAULT_PRED_DIR
-    from research.signal_daily import PANELS as SIG_PANELS, pred_dir_of
+    from research.signal_daily import PANELS as SIG_PANELS
+    from research.signal_daily import pred_dir_of
     from strategy.cross_section import filter_excluded_boards
     from strategy.registry import get_tier
 

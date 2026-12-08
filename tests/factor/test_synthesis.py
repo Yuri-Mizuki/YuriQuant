@@ -13,9 +13,17 @@ import pandas as pd
 import pytest
 
 from factor.synthesis import (
-    CompositeInput, build_components, composite_stats, half_life_weights,
-    orthogonalize, rebuild_train_weights, synthesize_ic_ir_max, synthesize_ic_max,
-    synthesize_ic_weighted, synthesize_orthogonal, synthesize_pca,
+    CompositeInput,
+    build_components,
+    composite_stats,
+    half_life_weights,
+    orthogonalize,
+    rebuild_train_weights,
+    synthesize_ic_ir_max,
+    synthesize_ic_max,
+    synthesize_ic_weighted,
+    synthesize_orthogonal,
+    synthesize_pca,
 )
 
 

@@ -6,10 +6,31 @@ import pandas as pd
 import pytest
 
 from factor.operators import (
-    ELEMENT_OPS, TS_OPS, CS_OPS, TECH_OPS, all_operators, op_registry,
-    abs_, sign, log_, div, add, ts_mean, ts_ref, ts_delta, ts_arg_max,
-    ts_corr, ts_slope, cs_rank, cs_zscore, cs_normalize, cs_scale,
-    cs_rank_normalize, cs_demean, cs_winsorize, DEFAULT_WINDOWS,
+    CS_OPS,
+    DEFAULT_WINDOWS,
+    ELEMENT_OPS,
+    TECH_OPS,
+    TS_OPS,
+    abs_,
+    add,
+    all_operators,
+    cs_demean,
+    cs_normalize,
+    cs_rank,
+    cs_rank_normalize,
+    cs_scale,
+    cs_winsorize,
+    cs_zscore,
+    div,
+    log_,
+    op_registry,
+    sign,
+    ts_arg_max,
+    ts_corr,
+    ts_delta,
+    ts_mean,
+    ts_ref,
+    ts_slope,
 )
 
 

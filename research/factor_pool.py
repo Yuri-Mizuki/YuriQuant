@@ -113,6 +113,7 @@ IM_MICRO_KEYS: frozenset[str] = frozenset({
     "im_vol_entropy_20d", "im_amihud_20d", "im_smart_money_20d", "im_smart_money_5d",
 })
 from factor.intraday_features import FEATURE_DOCS as _IM_STAT_DOCS  # noqa: E402
+
 IM_STAT_KEYS: frozenset[str] = frozenset(f"im_{k}" for k in _IM_STAT_DOCS)
 
 # daily_close.py 已停拉 block_trading / equity_restricted，其下游 6 因子不再纳入

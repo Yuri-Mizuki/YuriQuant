@@ -20,9 +20,33 @@ import numpy as np
 import pandas as pd
 
 from factor.alpha_base import (  # noqa: F401
-    AlphaData, abs_, argmax, argmin, corr, cov, decay_linear, delay, delta,
-    ge, gt, if_else, le, log_, lt, max_, min_, power, product, rank, scale_wq, sign,
-    stddev, tsmax, tsmin, tsr, w,
+    AlphaData,
+    abs_,
+    argmax,
+    argmin,
+    corr,
+    cov,
+    decay_linear,
+    delay,
+    delta,
+    ge,
+    gt,
+    if_else,
+    le,
+    log_,
+    lt,
+    max_,
+    min_,
+    power,
+    product,
+    rank,
+    scale_wq,
+    sign,
+    stddev,
+    tsmax,
+    tsmin,
+    tsr,
+    w,
 )
 
 __all__ = ["ALPHA101", "compute_alpha101", "SKIPPED_101"]

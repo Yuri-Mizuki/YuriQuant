@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from data.financials import build_pit_panel, build_pit_panels, INCOME_FIELDS
+from data.financials import INCOME_FIELDS, build_pit_panel, build_pit_panels
 
 
 @pytest.fixture

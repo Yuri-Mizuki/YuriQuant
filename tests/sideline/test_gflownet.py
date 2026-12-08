@@ -1,7 +1,6 @@
 """Consolidated test suite."""
 from __future__ import annotations
 
-
 # ===========================================================================
 # GFlowNet Phase 0 (from test_gflownet_phase0.py)
 # ===========================================================================
@@ -146,11 +145,8 @@ def test_sampling_diverse(mini_panel):
 覆盖：51 算子全覆盖回归保护、市值中性化向量化与含截距 lstsq 等价、低相关筛选。
 """
 
-import numpy as np
-import pandas as pd
 import pytest
 
-from sideline.gflownet.env import FactorMDP
 from sideline.gflownet.reward import neutralize_market_cap
 from sideline.gflownet.selection import select_low_corr
 
@@ -234,8 +230,6 @@ def test_select_low_corr_filters(small_panel):
 - select_low_corr(min_autocorr)：RRE 门槛剔除高换手因子
 """
 
-import numpy as np
-import pandas as pd
 import pytest
 
 from sideline.gflownet.reward import (
@@ -244,11 +238,9 @@ from sideline.gflownet.reward import (
     composed_factor_reward,
     factor_long_stats,
     long_excess_ir,
-    make_reward_fn,
     max_style_corr,
     rank_stability,
 )
-from sideline.gflownet.selection import select_low_corr
 
 N_DAYS, N_CODES = 260, 30
 
@@ -377,13 +369,10 @@ def test_select_low_corr_rre_gate():
 表示不同）、掩码正确性、梯度可回传、与 GRU 编码器输出同宽、GRU 参数集未变。
 """
 
-import numpy as np
 import pytest
-import torch
 
-from sideline.gflownet.env import FactorMDP
 from sideline.gflownet.gnn import N_REL, RGCNEncoder, build_state_graph
-from sideline.gflownet.net import TBPolicy, policy_logits
+from sideline.gflownet.net import policy_logits
 
 GNN_OPS = ["add", "ts_mean", "sign"]
 GNN_WINS = (5, 10)

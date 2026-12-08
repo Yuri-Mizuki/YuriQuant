@@ -43,10 +43,8 @@ canonical 回测配置（注册时一次性算好，之后查看/对比都不重
 """
 from __future__ import annotations
 
-import json
 import logging
 import time
-import warnings
 from datetime import datetime
 from pathlib import Path
 
@@ -55,12 +53,10 @@ import pandas as pd
 
 from backtest.costs import ShortCostModel
 from backtest.engine import VectorBacktest
-from backtest.metrics import PERIODS_PER_YEAR, calc_all_metrics, sharpe_ratio
-from stats.ic import calc_ic_series
 from research.factor_lib.analytics import FactorAnalyticsMixin
-from research.factor_lib.dup import DUP_INDEX_CACHE as _DUP_INDEX_CACHE
+from research.factor_lib.dup import DUP_INDEX_CACHE as _DUP_INDEX_CACHE  # noqa: F401
 from research.factor_lib.dup import FactorDupMixin
-from research.factor_lib.schema import (
+from research.factor_lib.schema import (  # noqa: F401
     CANONICAL_COLUMNS,
     CANONICAL_CONFIGS,
     DEFAULT_PRODUCER,
@@ -75,34 +71,35 @@ from research.factor_lib.schema import (
     SOURCE_PREFIXES,
     STAT_COLUMNS,
     TAG_COLUMNS,
-    CanonicalConfig as _Config,
-    align_registry as _align_registry,
-    cmp_parts as _cmp_parts,
-    coerce_date as _coerce_date,
-    collapse_duplicate_names as _collapse_duplicate_names,
-    count_changed as _count_changed,
     family_for_set,
-    family_key as _family_key,
     group_for_set,
     name_slug,
     normalize_tags,
-    sanitize_dataset as _sanitize_dataset,
     source_for,
-    write_parquet_robust as _write_parquet_robust,
 )
-from research.factor_lib.stats import (
-    evidence_brief as _evidence_brief,
-    finite as _finite,
-    fmt_num as _f,
-    forward_returns as _forward_returns,
-    panel_ic_stats as _panel_ic_stats,
+from research.factor_lib.schema import CanonicalConfig as _Config  # noqa: F401
+from research.factor_lib.schema import align_registry as _align_registry
+from research.factor_lib.schema import cmp_parts as _cmp_parts  # noqa: F401
+from research.factor_lib.schema import coerce_date as _coerce_date  # noqa: F401
+from research.factor_lib.schema import (
+    collapse_duplicate_names as _collapse_duplicate_names,
+)
+from research.factor_lib.schema import count_changed as _count_changed
+from research.factor_lib.schema import family_key as _family_key  # noqa: F401
+from research.factor_lib.schema import sanitize_dataset as _sanitize_dataset
+from research.factor_lib.schema import write_parquet_robust as _write_parquet_robust
+from research.factor_lib.stats import evidence_brief as _evidence_brief  # noqa: F401
+from research.factor_lib.stats import finite as _finite
+from research.factor_lib.stats import fmt_num as _f  # noqa: F401
+from research.factor_lib.stats import forward_returns as _forward_returns  # noqa: F401
+from research.factor_lib.stats import panel_ic_stats as _panel_ic_stats
+from research.factor_lib.stats import (  # noqa: F401
     registry_ic_stats,
     returns_panels_equal,
     row_rank_zscore,
     window_stats,
 )
-from stats.ic import MIN_IC_SAMPLES
-from strategy.cross_section import TopKLongOnly, TopKLongShort
+from stats.ic import MIN_IC_SAMPLES, calc_ic_series
 
 log = logging.getLogger("factor_library")
 

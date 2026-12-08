@@ -9,8 +9,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from research.dpp_selection import (corr_matrix, dpp_select, greedy_logdet_dpp,
-                                    pairwise_dedup, similarity_kernel)
+from research.dpp_selection import (
+    corr_matrix,
+    dpp_select,
+    greedy_logdet_dpp,
+    pairwise_dedup,
+    similarity_kernel,
+)
 from research.factor_library import FactorLibrary
 
 

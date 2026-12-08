@@ -28,7 +28,6 @@ import numpy as np
 
 from backtest.metrics import PERIODS_PER_YEAR
 
-
 # 证券交易印花税历史税率（卖出单边）—— 财政部/税务总局公告为准。
 # 2023-08-28 起减半：千1 → 万5（财政部 税务总局公告 2023 年第 39 号）。
 # 只列**有变更**的时点，取「该日期起生效」；查找时取 <= date 的最后一条。

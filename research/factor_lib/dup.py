@@ -8,7 +8,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from research.factor_lib.schema import name_slug
 from research.factor_lib.stats import row_rank_zscore
 
 log = logging.getLogger("factor_library")
@@ -142,8 +141,7 @@ class FactorDupMixin:
         top_corr, top_name = abs(top[0]["corr"]), top[0]["name"]
         # 残差回归是唯一的重活（全样本逐日截面 OLS，实测 8~13 s/因子）。
         # 只在"疑似重复"时才值得算——ρ 不到触发线的不存在"等价"问题。
-        from research.dup_criteria import (
-            classify, classify_independent, explain, should_check)
+        from research.dup_criteria import classify, classify_independent, explain, should_check
 
         if should_check(top_corr):
             opp = self.get_panel(top_name)
@@ -297,9 +295,13 @@ class FactorDupMixin:
         # ---- 判据与快路径统一走 dup_criteria（2026-11-12）----
         # 这里原来用 raw 值的 resid_t（|t|≥2 算有增量），已被证伪：
         # 纯单调变换（rank 版本）在 raw 空间留下曲线残差，能给出 t=−7.4 的伪增量。
-        from research.dup_criteria import rank_resid_stats
         from research.dup_criteria import (
-            classify, classify_independent, explain, should_check)
+            classify,
+            classify_independent,
+            explain,
+            rank_resid_stats,
+            should_check,
+        )
 
         if should_check(top_corr):
             opp = self.get_panel(top_name)

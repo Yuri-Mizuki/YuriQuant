@@ -44,6 +44,7 @@ def test_eval_tree_handles_bad_expr(signal_panel):
     """eval_tree 对异常表达式应返回 None 而非抛异常。"""
     pytest.importorskip("deap")
     from deap import gp
+
     from sideline.genetic_mining import build_primitive_set, eval_tree
 
     panel, _ = signal_panel
@@ -192,6 +193,7 @@ def test_eval_tree_memo_consistent(signal_panel):
     """P2-1：子树缓存不改变求值结果（与无 memo 逐值一致）。"""
     pytest.importorskip("deap")
     from deap import gp as deap_gp
+
     from sideline.genetic_mining import build_primitive_set, eval_tree
 
     panel, _ = signal_panel
@@ -309,6 +311,7 @@ def test_new_primitives_registered_and_eval(signal_panel):
     进入 GP 原语集且可求值。"""
     pytest.importorskip("deap")
     from deap import gp as deap_gp
+
     from sideline.genetic_mining import build_primitive_set, eval_tree
 
     panel, _ = signal_panel
@@ -342,7 +345,7 @@ def test_winsorize_mad_htai_scale(signal_panel):
 # ---------------------------------------------------------------------------
 def testmutual_info_series_ranges(signal_panel):
     """互信息序列：独立时≈0、强相关时>0，且序列长度与面板一致。"""
-    from sideline.genetic_mining import mutual_info_series, monthly_forward_returns
+    from sideline.genetic_mining import monthly_forward_returns, mutual_info_series
 
     # 用小面板扩大股数（20 股太稀，MI 小样本偏差大）
     rng = np.random.default_rng(0)
@@ -366,7 +369,7 @@ def testmutual_info_series_ranges(signal_panel):
 
 def testtop_excess_series_direction(signal_panel):
     """多头超额：正向因子 top_excess>0，负向因子 bot_excess>0，取 max 无偏。"""
-    from sideline.genetic_mining import top_excess_series, monthly_forward_returns
+    from sideline.genetic_mining import monthly_forward_returns, top_excess_series
 
     panel, rets = signal_panel
     rm = monthly_forward_returns(rets)
@@ -407,9 +410,11 @@ def test_top_excess_fitness_runs(signal_panel):
 
 def test_cubic_and_polynomial_transform(signal_panel):
     """三次方残差法（中间凸）与多项式拟合法（形状保持）跑通。"""
-    from sideline.genetic_mining import (monthly_forward_returns,
-                                       cubic_residual_transform,
-                                       polynomial_transform)
+    from sideline.genetic_mining import (
+        cubic_residual_transform,
+        monthly_forward_returns,
+        polynomial_transform,
+    )
     from stats.ic import calc_ic_series
 
     panel, rets = signal_panel
@@ -523,6 +528,7 @@ def test_conditional_ops_registered_and_eval(signal_panel):
     """国君条件选择类算子进入 GP 原语集且可求值（greater/less/三元/四元）。"""
     pytest.importorskip("deap")
     from deap import gp as deap_gp
+
     from sideline.genetic_mining import build_primitive_set, eval_tree
 
     panel, _ = signal_panel
@@ -555,9 +561,15 @@ def test_signed_sqrt_keeps_sign():
 def test_crowding_supplant_reduces_fitness_of_similar():
     """排挤算法：相似对中低分者被减半、高分不变；restore 恢复精确原值。"""
     pytest.importorskip("deap")
-    from deap import creator as deap_creator, gp as deap_gp
-    from sideline.genetic_mining import (_adjust_crowding, _ensure_creator,
-                                        _restore_crowding, build_primitive_set)
+    from deap import creator as deap_creator
+    from deap import gp as deap_gp
+
+    from sideline.genetic_mining import (
+        _adjust_crowding,
+        _ensure_creator,
+        _restore_crowding,
+        build_primitive_set,
+    )
 
     _ensure_creator()
     rng = np.random.default_rng(0)
@@ -603,6 +615,7 @@ def test_beam_search_population_reduction(signal_panel):
 def test_apply_gtja_preset_resolution(signal_panel):
     """gtja 预设：None 哨兵按表1 解析；显式传参优先；终端裁剪为六量价字段。"""
     import argparse
+
     from sideline.runners.run_gp_mining import apply_gtja_preset
 
     panel, rets = signal_panel
@@ -687,6 +700,7 @@ def test_build_tradable_mask_rules(tmp_path):
     """mask 构建规则：次日停牌/封涨停/封跌停、当日 ST/停牌 → False；其余 True。"""
     import numpy as np
     import pandas as pd
+
     from data.tradability import build_tradable_mask
 
     idx = pd.date_range("2023-01-01", periods=6, freq="B")
@@ -739,6 +753,7 @@ def testls_net_stats_tradable_filter():
     """适应度可交易过滤：被 mask 掉的"假收益王"不得进入多空腿。"""
     import numpy as np
     import pandas as pd
+
     from sideline.genetic_mining import ls_net_stats
 
     rng = np.random.default_rng(0)

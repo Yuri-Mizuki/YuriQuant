@@ -5,7 +5,9 @@ import numpy as np
 import pandas as pd
 
 from research.factor_extension import (
-    extend_gp_factors, verify_overlap, warmup_begin,
+    extend_gp_factors,
+    verify_overlap,
+    warmup_begin,
 )
 
 

@@ -46,13 +46,60 @@ from deap import algorithms, base, creator, gp, tools
 
 from backtest.metrics import drawdown_series
 from factor.operators import (
-    abs_, add, adx, aroonosc, boll_pctb, cs_demean,
-    cs_rank, cs_rank_normalize, cs_zscore, cs_normalize, cs_scale_abs, div, exp_,
-    ht_dcphase, if_cond_then_else, if_then_else, clear_by_cond, inv, kama, log_,
-    max_, min_, mul, obv, rank_div, rank_sub, reverse, rsi, sign, sigmoid, sqrt_,
-    sub, ts_arg_max, ts_arg_min, ts_avedev, ts_corr, ts_cov, ts_decay_linear,
-    ts_delay, ts_delta, ts_diff, ts_ema, ts_kurt, ts_max, ts_mean, ts_median,
-    ts_min, ts_product, ts_rank, ts_skew, ts_std, ts_sum, ts_wma, ts_zscore,
+    abs_,
+    add,
+    adx,
+    aroonosc,
+    boll_pctb,
+    clear_by_cond,
+    cs_demean,
+    cs_normalize,
+    cs_rank,
+    cs_rank_normalize,
+    cs_scale_abs,
+    cs_zscore,
+    div,
+    exp_,
+    ht_dcphase,
+    if_cond_then_else,
+    if_then_else,
+    inv,
+    kama,
+    log_,
+    max_,
+    min_,
+    mul,
+    obv,
+    rank_div,
+    rank_sub,
+    reverse,
+    rsi,
+    sigmoid,
+    sign,
+    sqrt_,
+    sub,
+    ts_arg_max,
+    ts_arg_min,
+    ts_avedev,
+    ts_corr,
+    ts_cov,
+    ts_decay_linear,
+    ts_delay,
+    ts_delta,
+    ts_diff,
+    ts_ema,
+    ts_kurt,
+    ts_max,
+    ts_mean,
+    ts_median,
+    ts_min,
+    ts_product,
+    ts_rank,
+    ts_skew,
+    ts_std,
+    ts_sum,
+    ts_wma,
+    ts_zscore,
 )
 from stats import PERIODS_PER_YEAR
 from stats.ic import calc_ic_series, calc_ir
@@ -1492,8 +1539,8 @@ def refine_gp_neighbors(
         合并表（原始 GP + 近邻），列 name/ic_mean/ic_std/ir/t_stat/n/source，
         按 |t| 降序。
     """
-    from factor.mining import Candidate, evaluate_candidates
     from factor.formula import formula_builder
+    from factor.mining import Candidate, evaluate_candidates
 
     feats = list(panel.keys())
     seen: set[str] = set()

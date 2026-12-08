@@ -1629,6 +1629,7 @@ def compute_minute_fd_panels(
     计算请求子集，与 ``build_fd_factors.py`` 逐位同口径。
     """
     from collections import deque
+
     from data.financials import build_pit_panel
     from data.fundamental import select_consolidated_cumulative
     from data.intraday import MinutePanelStore

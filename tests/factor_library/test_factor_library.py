@@ -1,7 +1,6 @@
 """Consolidated test suite."""
 from __future__ import annotations
 
-
 # ===========================================================================
 # FactorLibrary Core (from test_factor_library.py)
 # ===========================================================================
@@ -216,10 +215,7 @@ def test_ic_matrix_rejects_unknown_horizon(tmp_path):
 本文件把"两条通道的面板都能读到、缺数据不抛异常、预检不静默跳过"钉死。
 全部用 mock 数据落 tmp_path，不依赖 SDK 与真实因子库。
 """
-import numpy as np
-import pandas as pd
 
-from research.factor_library import FactorLibrary
 
 _NAMES = ("evt_insider", "mf_lhb_net_buy")
 
@@ -374,11 +370,7 @@ def test_delete_tolerates_builder_rows(tmp_path):
 标签体系、入库冗余预检（相关性 + 正交残差 IC）、生命周期监控、分市场状态检验。
 mock 数据，不依赖 SDK。
 """
-import numpy as np
-import pandas as pd
 import pytest
-
-from research.factor_library import FactorLibrary
 
 
 def _mgmt_mock_panel(n_days=200, n_codes=30, seed=1):

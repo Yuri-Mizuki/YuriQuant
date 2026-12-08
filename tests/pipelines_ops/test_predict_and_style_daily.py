@@ -108,6 +108,7 @@ def test_select_train_days_enforces_embargo_and_is_invariant_to_tail_extension()
 def test_data_contract_selection_freshness_catches_stale_and_offline_features(tmp_path: Path):
     """data_contract.check_selection_freshness 必须检出停更/无在线路径/缺失面板。"""
     import json
+
     from research.data_contract import check_selection_freshness
 
     ds = tmp_path / "ds"

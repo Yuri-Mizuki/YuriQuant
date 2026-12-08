@@ -7,7 +7,14 @@ import numpy as np
 import pandas as pd
 
 from factor.operators import (
-    TECH_OPS, adx, aroonosc, boll_pctb, ht_dcphase, kama, obv, rsi,
+    TECH_OPS,
+    adx,
+    aroonosc,
+    boll_pctb,
+    ht_dcphase,
+    kama,
+    obv,
+    rsi,
 )
 from sideline.genetic_mining import build_primitive_set, eval_tree
 

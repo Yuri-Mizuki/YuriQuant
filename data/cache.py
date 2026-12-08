@@ -92,8 +92,8 @@ from typing import Iterable
 import pandas as pd
 
 from config import Config
-from data.datasource import DataSource
 from data.atomic_io import write_parquet_atomic
+from data.datasource import DataSource
 
 log = logging.getLogger("data.cache")
 

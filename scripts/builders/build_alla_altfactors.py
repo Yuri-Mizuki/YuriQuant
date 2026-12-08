@@ -89,16 +89,19 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from data.atomic_io import write_parquet_atomic  # noqa: E402
-
 from scripts.common.cli_common import setup_logging  # noqa: E402
 
 log = setup_logging("build_alla_altfactors")
 from scripts.builders import common  # noqa: E402
-from scripts.builders.common import HORIZONS, IC_CODE_STRIDE  # noqa: E402
+
 # PIT 辅助件复用 holder_dyn builder 的唯一实现（ann_date 三 dtype 归一 /
 # 交易日滞后 / 滚动窗口事件→面板），不另抄一份——见该模块 docstring 的实测事故记录。
 from scripts.builders.build_alla_holder_dyn_factors import (  # noqa: E402
-    apply_lag, rolling_sum_panel, ann_to_datetime)
+    ann_to_datetime,
+    apply_lag,
+    rolling_sum_panel,
+)
+from scripts.builders.common import HORIZONS, IC_CODE_STRIDE  # noqa: E402
 
 DATASET = "all_a_2018_2026"
 FAMILY = "altf"
@@ -205,8 +208,8 @@ def _daily_to_panel(series: pd.Series, first_valid: pd.Timestamp,
 # ---------------------------------------------------------------------------
 def build_insider(cal_idx, codes, shares: pd.DataFrame,
                   close_raw: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    from data.altdata.source_akshare import SUGGESTED_LAG_TRADING_DAYS as LAG
     from config import Config
+    from data.altdata.source_akshare import SUGGESTED_LAG_TRADING_DAYS as LAG
 
     root = Path(str(Config.cache()["root"]))
     p = root / "alt_cninfo_holder.parquet"

@@ -43,7 +43,6 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from research.factor_library import FactorLibrary  # noqa: E402
 from data.atomic_io import write_csv_atomic  # noqa: E402
 from research.dup_criteria import (  # noqa: E402
     CORR_TRIGGER,
@@ -51,6 +50,7 @@ from research.dup_criteria import (  # noqa: E402
     REL_STD_DEGENERATE,
     classify,
 )
+from research.factor_library import FactorLibrary  # noqa: E402
 
 PLAN_DEFAULT = Path("reports/library_governance/dedup_decision.csv")
 #: 只用于**触发**残差检验的下限，不是判定门槛。判据见 ``dup_criteria``。

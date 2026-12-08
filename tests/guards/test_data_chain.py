@@ -4,19 +4,20 @@
 """
 from __future__ import annotations
 
-import importlib
-import pytest
-from scripts.ingest.update_data import STEP_REPORTS, step, summarize_steps
 import datetime as dt
+import importlib
+
 import pandas as pd
-from scripts.common.cli_common import complete_day_target
+import pytest
+
 from data.status_guard import (
     DEFAULT_ERROR_DAYS,
     StatusFreshness,
     _normalize_date,
     check_status_freshness,
 )
-
+from scripts.common.cli_common import complete_day_target
+from scripts.ingest.update_data import STEP_REPORTS, step, summarize_steps
 
 dc = importlib.import_module("scripts.pipelines.daily_close")
 

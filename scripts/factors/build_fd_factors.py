@@ -851,7 +851,7 @@ def main():
     # ---- 批内多重检验（BH）+ 有效独立维数 + 溯源（2026-11-22）----
     # 用 p_value_nw（NW t 的双侧正态近似 p）做 BH；eff_ratio 门槛不动——
     # BH 只回答「这批里哪些是多重比较下的幸存者」，不改变单因子判定。
-    from stats.significance import t_pvalue, benjamini_hochberg, effective_dims
+    from stats.significance import benjamini_hochberg, effective_dims, t_pvalue
 
     rep["p_value_nw"] = rep["t_stat_nw"].map(
         lambda v: float(t_pvalue(float(v))) if np.isfinite(v) else np.nan)

@@ -31,8 +31,8 @@ import pandas as pd
 from research import alla_common as AC
 from research.focus_portfolio import (
     DEFAULT_PRED_DIR,
-    P2_HORIZONS,
     P2_HORIZON_WEIGHTS,
+    P2_HORIZONS,
     P2_META_KEYS,
     P2_META_WEIGHTS_FILE,
     P2_MODEL_WEIGHTS,
