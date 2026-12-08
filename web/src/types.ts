@@ -130,21 +130,29 @@ export interface LiveData {
   accounts: LiveAccount[];
 }
 
-export interface PicksTrack {
+export interface StrategyPicksSnapshot {
+  summary: Record<string, number | string | null | undefined>;
+  rows: Record<string, unknown>[];
+  industry_rank: {
+    industry: string;
+    n_picks: number;
+    share: number;
+    top_stock?: string;
+  }[];
+}
+
+export interface StrategyPicks {
   key: string;
   label: string;
+  kind: "alpha" | "etf" | "event";
+  signal_key?: string;
+  rule_summary?: string;
   dates: string[];
-  by_date: Record<
-    string,
-    {
-      picks: Record<string, unknown>[];
-      industry_rank: Record<string, unknown>[];
-    }
-  >;
+  by_date: Record<string, StrategyPicksSnapshot>;
 }
 
 export interface PicksData {
-  tracks: PicksTrack[];
+  by_strategy: Record<string, StrategyPicks>;
 }
 
 export interface FactorRow {
@@ -341,25 +349,4 @@ export interface AttributionData {
     { date: string; n_hold: number; items: { var: string; exposure: number | null; z: number | null; p: number | null }[] }
   >;
   excess: { end_align?: number; tiers?: Record<string, ExcessTier> };
-}
-
-export interface TimingData {
-  available: boolean;
-  as_of?: string;
-  period?: string;
-  live_weight?: number | null;
-  exec_weight?: number | null;
-  decomp?: { w_val?: number | null; trend?: number | null; scale?: number | null };
-  indicators?: { name: string; value: string; pct: number | null; status: string; higher_better: boolean }[];
-  position?: { dates: string[]; raw: (number | null)[]; exec: (number | null)[]; bench: (number | null)[] };
-  nav?: { dates: string[]; strategy: (number | null)[]; fixed6040: (number | null)[]; full: (number | null)[] };
-  perf?: {
-    key: string;
-    label: string;
-    annual_return: number | null;
-    annual_vol: number | null;
-    sharpe: number | null;
-    max_drawdown: number | null;
-    calmar: number | null;
-  }[];
 }

@@ -491,14 +491,26 @@ def test_yqcore_constants_single_source_of_truth():
     assert sa.END_ALIGN == expect_iso
 
 
-def test_daily_rank_export_site_paths_match():
-    """跨层路径契约：alla_daily_rank 产出的出榜目录必须与 export_site_data 扫描目录一致。"""
-    from scripts.pipelines import alla_daily_rank as adr
-    from scripts.reporting import export_site_data as esd
+def test_daily_close_slim_and_monthly_factor_health():
+    """跨层契约：daily_rank 与 factor_health 移出日更链，factor_health 落月度重建且在 dup_index 之前。"""
+    from scripts.pipelines import daily_close as dc
+    from scripts.pipelines import rebuild_panel_library as rpl
+    from strategy.catalog import cards
+    from strategy.registry import get_tier
+    from research.signal_daily import PANELS as SIG_PANELS
 
-    produced = {adr.preset_out_dir(name).name for name in adr.PRODUCTION_PRESETS}
-    consumed = {dirname for _, _, dirname in esd.PICK_TRACKS}
-    assert produced == consumed, f"出榜产出 {produced} != 站点导出 {consumed}"
+    daily_keys = {s.key for s in dc.STEPS}
+    assert "daily_rank" not in daily_keys, "出榜已归入策略由 site_data 派生，不应再占日更步骤"
+    assert "factor_health" not in daily_keys, "factor_health 已降频至月度重建，不应在日更链中"
+
+    monthly_names = [name for name, _ in rpl._steps(workers=1)]
+    assert "factor_health" in monthly_names
+    assert monthly_names.index("factor_health") < monthly_names.index("dup_index")
+
+    for entry in cards():
+        if entry.kind == "alpha":
+            spec = get_tier(entry.key)
+            assert spec.signal_key in SIG_PANELS, f"{entry.key} 信号 {spec.signal_key} 未登记于 signal_daily.PANELS"
 
 
 def test_paper_run_yqcore_cli_paths_match():

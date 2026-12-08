@@ -386,6 +386,8 @@ def _steps(workers: int) -> list[tuple[str, list[str]]]:
         # ⑧·补 因子看板缓存同步（与最新因子库对齐，避免前端看板滞后）
         ("factor_board", [py, "-m", "scripts.factors.factor_board_data",
                           "--workers", str(max(4, workers))]),
+        # ⑧·补2 因子库 IC 漂移体检（由日更降频至月度重建后执行，与因子面板刷新同频）
+        ("factor_health", [py, "-m", "scripts.reporting.monitor_factor_health"]),
         # ⑨ 冗余索引重建 —— 必须是最后一步（见 test_rebuild_guard.py::test_dup_index_is_last_step）
         ("dup_index", [py, "-m", "scripts.factors.dup_audit",
                        "--dataset", "all_a_2018_2026"]),

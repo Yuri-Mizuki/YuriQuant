@@ -307,14 +307,15 @@ def collect_daily_holdings(
 # 主流程
 # ---------------------------------------------------------------------------
 def run_production_ic(
-    rank_dir: str | Path = "reports/alla_daily_defv",
+    rank_dir: str | Path | None = None,
     hist_dir: str | Path = "reports/alla_rolling",
     cache_root: str | Path | None = None,
     out_path: str | Path | None = None,
     live_begin: str = "20260601",
     check_overlap: bool = True,
     pred_stem: str = PRED_STEM,
-    pred_path: str | Path | None = "reports/monitoring/seed_dingban_h1020slow.parquet",
+    pred_path: str | Path | None = "reports/alla_rolling_p2_online/pred/p2_defv__h1.parquet",
+    hist_end: str | pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """跑一轮生产口径 IC/暴露监控，返回并落盘逐日指标表。
 
@@ -351,24 +352,31 @@ def run_production_ic(
     if check_overlap:
         report_overlap(hist["cov"], live["cov"], close.index)
 
-    # 打分面板：历史 OOS + 每日实时
+    # 打分面板：单一真源面板（默认 p2_defv__h1.parquet，由 signal_daily 每日续写）；
+    # 若显式传入 rank_dir，兼容叠加历史日榜 CSV。
     score = hist["pred"].copy()
-    daily = collect_daily_scores(rank_dir)
-    if daily:
-        score = _combine(score, *daily.values())
+    has_rank_dir = bool(rank_dir) and Path(rank_dir).exists()
+    if has_rank_dir:
+        daily = collect_daily_scores(rank_dir)
+        if daily:
+            score = _combine(score, *daily.values())
     score = score.reindex(columns=close.columns)
     log.info("打分面板 %d 日 × %d 股（%s ~ %s）", len(score), score.shape[1],
              score.index[0].date(), score.index[-1].date())
 
-    # source 分界 = 历史种子（回测 OOS pred）面板末日：其后出现的任何打分截面
-    # （无论来自 legacy 榜还是 defv 榜）都算 live。历史/实时信号口径已对齐
-    # （生产口径种子），见模块 docstring「注意」。
-    hist_end = hist["pred"].index.max()
-    holdings = collect_daily_holdings(rank_dir)
+    # source 分界：有显式 hist_end 时按其划分；走单面板模式（无 rank_dir）时默认按
+    # 定版回测末日 2026-11-30 划分回测段与实盘段；走 rank_dir 兼容模式时按 hist 面板末日划分。
+    if hist_end is not None:
+        cutoff = pd.Timestamp(hist_end)
+    elif has_rank_dir:
+        cutoff = hist["pred"].index.max()
+    else:
+        cutoff = pd.Timestamp("2026-11-30")
+    holdings = collect_daily_holdings(rank_dir) if has_rank_dir else pd.DataFrame()
     if len(holdings):
         log.info("实际持仓面板 %d 日（buffer_hold；优先于 Top10%% 纸面组合）",
                  len(holdings))
-    return compute_metrics(score, close, cov, out_path=out_path, hist_end=hist_end,
+    return compute_metrics(score, close, cov, out_path=out_path, hist_end=cutoff,
                            holdings=holdings if len(holdings) else None)
 
 

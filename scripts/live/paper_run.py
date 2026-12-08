@@ -81,11 +81,12 @@ def tier_out_dir(base_out: Path, tier: str) -> Path:
 
 
 def _name_map(asof: pd.Timestamp) -> tuple[dict[str, str], dict[str, str]]:
-    """全市场 (代码→名称, 代码→申万一级)：缓存 code_info 打底，再叠最新全A榜单（defv 优先于过滤版 solo）。"""
+    """全市场 (代码→名称, 代码→申万一级)：直接读缓存 code_info + _base/industry + 行业名称表。"""
     names: dict[str, str] = {}
     ind: dict[str, str] = {}
 
-    ci = Path(str(Config.cache()["root"])) / "code_info.parquet"
+    cache_root = Path(str(Config.cache()["root"]))
+    ci = cache_root / "code_info.parquet"
     if ci.exists():
         try:
             cdf = pd.read_parquet(ci, columns=["symbol"])
@@ -95,28 +96,32 @@ def _name_map(asof: pd.Timestamp) -> tuple[dict[str, str], dict[str, str]]:
         except Exception:  # noqa: BLE001
             pass
 
-    cutoff = asof.strftime("%Y%m%d")
-    cands = [
-        p for p in (ROOT / "reports").glob("alla_daily_*/ranking_*.csv")
-        if p.stem.split("_")[-1] <= cutoff
-    ]
-    # 按 (日期, 是否全A defv) 升序叠加：最新日期的 defv（5195 股全A）最后写入，
-    # 避免按目录字母序被过滤后的 solo（~3680 股）覆盖导致部分持仓名称/行业空白。
-    cands.sort(key=lambda p: (p.stem.split("_")[-1], 1 if "defv" in p.parent.name else 0))
-    for fp in cands[-4:]:
+    # 行业代码 → 申万一级中文名（单源：缓存 industry_classification_level1.parquet）
+    ind_code_to_name: dict[str, str] = {}
+    il1_path = cache_root / "industry_classification_level1.parquet"
+    if il1_path.exists():
         try:
-            df = pd.read_csv(fp, dtype={"code": str})
+            idf = pd.read_parquet(il1_path, columns=["industry_code", "industry_name"]).dropna()
+            for ic, inm in zip(idf["industry_code"].astype(str), idf["industry_name"].astype(str)):
+                if ic and inm:
+                    ind_code_to_name[ic] = inm
         except Exception:  # noqa: BLE001
-            continue
-        for code, nm, il1 in zip(
-            df["code"].astype(str),
-            df.get("name", pd.Series(dtype=str)),
-            df.get("industry_l1", pd.Series(dtype=str)),
-        ):
-            if pd.notna(nm) and str(nm).strip():
-                names[code] = str(nm).strip()
-            if pd.notna(il1) and str(il1).strip():
-                ind[code] = str(il1).strip()
+            pass
+
+    ind_panel_path = BASE_DIR / "industry.parquet"
+    if ind_panel_path.exists():
+        try:
+            ip = pd.read_parquet(ind_panel_path)
+            ip.index = pd.DatetimeIndex(ip.index).normalize()
+            valid = ip.index[ip.index <= pd.Timestamp(asof).normalize()]
+            if len(valid):
+                row = ip.loc[valid[-1]].dropna()
+                for code, ic in row.items():
+                    ics = str(ic).strip()
+                    if ics:
+                        ind[str(code)] = ind_code_to_name.get(ics, ics)
+        except Exception:  # noqa: BLE001
+            pass
     return names, ind
 
 

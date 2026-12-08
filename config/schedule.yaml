@@ -12,7 +12,7 @@
 #   ${YQ_REPO:...}     仓库根目录
 
 version: 2
-updated: '2026-12-06'
+updated: '2026-12-08'
 
 tasks:
   - key: rebuild_panels
@@ -27,7 +27,7 @@ tasks:
       --log-file logs\rebuild_panels_task_{date}.log
     working_dir: '${YQ_REPO:E:\YuriQuant}'
     execution_limit: PT6H
-    description: '因子库面板月度重建（守卫式：panels_neu 已覆盖上月即空转，实跑约每月一次、数小时）'
+    description: '因子库面板月度重建（含因子看板与因子健康体检；守卫式，panels_neu 已覆盖上月即空转）'
 
   - key: daily_close
     name: 'YuriQuant DailyClose'
@@ -42,7 +42,7 @@ tasks:
     working_dir: '${YQ_REPO:E:\YuriQuant}'
     execution_limit: PT4H
     product_check: daily_close_bundle
-    description: '统一盘后日更流水线（ETF/实需事件/全A日线/状态表/巨潮增减持 → 基础面板/Barra风格 → 日频模型预测/信号 → 出榜 → 全策略5线模拟盘 → 监控 → 前端JSON导出）'
+    description: '统一盘后日更流水线（16步：行情/事件/5分钟 → 基础面板/Barra风格 → 日频预测/信号 → 全策略5线模拟盘 → 实盘IC监控 → 前端JSON含按策略打分出榜）'
     notes: >-
       2026-12-03 收口原 7 个傍晚碎片任务；2026-12-06 收口 status_table（fetch_status_batched）
       为串行步骤并入本流水线（独立子进程独占 SDK 连接，免去单独维护计划任务与漏注册风险）。

@@ -61,8 +61,8 @@ def test_daily_close_contains_full_automated_chain_in_order():
     keys = [s.key for s in daily_close.STEPS]
     expected_order = [
         "update_data", "status_table", "min5_daily", "base_prep", "style_returns",
-        "predict_daily", "signal_daily", "daily_rank",
-        "yqcore_live", "etf_live", "inc_pure_live", "site_data",
+        "predict_daily", "signal_daily",
+        "yqcore_live", "etf_live", "inc_pure_live", "prod_ic", "site_data",
     ]
     positions = [keys.index(k) for k in expected_order]
     assert positions == sorted(positions), f"日更链顺序错乱：{keys}"

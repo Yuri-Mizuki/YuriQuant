@@ -1,7 +1,7 @@
 import { Seg } from "./ui";
 import { kindLabel } from "../utils/format";
 
-export type StrategyMode = "backtest" | "sim";
+export type StrategyMode = "backtest" | "sim" | "picks";
 
 interface Props {
   label: string;
@@ -13,7 +13,7 @@ interface Props {
   onBack: () => void;
 }
 
-/** 策略详情页头：回测 / 模拟交易 是两个独立功能，在这里切换页面而不是切子页签。 */
+/** 策略详情页头：回测 / 模拟交易 / 打分出榜 同属当前策略，在这里直接切换。 */
 export function StrategyHeader({ label, kind, meta, mode, hasAccount, onMode, onBack }: Props) {
   return (
     <div className="detail-head">
@@ -31,6 +31,7 @@ export function StrategyHeader({ label, kind, meta, mode, hasAccount, onMode, on
           items={[
             { key: "backtest" as const, label: "回测" },
             { key: "sim" as const, label: "模拟交易" },
+            { key: "picks" as const, label: "打分出榜" },
           ]}
           value={mode}
           onChange={(m) => {

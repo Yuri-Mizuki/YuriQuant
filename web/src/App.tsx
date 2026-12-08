@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BarChart3, Gauge, Layers, ListChecks, Moon, ShieldCheck, Sun } from "lucide-react";
+import { BarChart3, Layers, Moon, ShieldCheck, Sun } from "lucide-react";
 import type {
   AttributionData,
   FactorsSummaryData,
@@ -8,7 +8,6 @@ import type {
   OverviewData,
   PicksData,
   StrategiesData,
-  TimingData,
 } from "./types";
 import { StrategyListPage } from "./pages/StrategyListPage";
 import { BacktestPage } from "./pages/BacktestPage";
@@ -16,20 +15,17 @@ import { SimTradingPage } from "./pages/SimTradingPage";
 import { PicksPage } from "./pages/PicksPage";
 import { FactorsPage } from "./pages/FactorsPage";
 import { OpsPage } from "./pages/OpsPage";
-import { TimingPage } from "./pages/TimingPage";
 import type { StrategyMode } from "./components/StrategyHeader";
 
-type Tab = "list" | "backtest" | "sim" | "picks" | "factors" | "position" | "ops";
+type Tab = "list" | "backtest" | "sim" | "picks" | "factors" | "ops";
 
 const NAV: { key: Tab; label: string; icon: typeof BarChart3 }[] = [
   { key: "list", label: "策略", icon: BarChart3 },
-  { key: "picks", label: "出榜", icon: ListChecks },
   { key: "factors", label: "因子", icon: Layers },
-  { key: "position", label: "仓位", icon: Gauge },
   { key: "ops", label: "运维", icon: ShieldCheck },
 ];
 
-const STRATEGY_TABS: Tab[] = ["list", "backtest", "sim"];
+const STRATEGY_TABS: Tab[] = ["list", "backtest", "sim", "picks"];
 
 function fetchJson<T>(url: string): Promise<T> {
   return fetch(url).then((r) => {
@@ -59,13 +55,12 @@ export function App() {
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [strategies, setStrategies] = useState<StrategiesData | null>(null);
   const [live, setLive] = useState<LiveData | null>(null);
-  const [picks, setPicks] = useState<PicksData | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
+  const picks = useLazy<PicksData>("/data/picks.json", tab === "picks", setErr);
   const factors = useLazy<FactorsSummaryData>("/data/factors_summary.json", tab === "factors", setErr);
   const monitoring = useLazy<MonitoringData>("/data/monitoring.json", tab === "ops", setErr);
   const attribution = useLazy<AttributionData>("/data/attribution.json", tab === "backtest", setErr);
-  const timing = useLazy<TimingData>("/data/timing.json", tab === "position", setErr);
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -74,24 +69,23 @@ export function App() {
 
   useEffect(() => {
     Promise.all(
-      ["overview", "strategies", "live", "picks"].map((n) => fetchJson<unknown>(`/data/${n}.json`)),
+      ["overview", "strategies", "live"].map((n) => fetchJson<unknown>(`/data/${n}.json`)),
     )
-      .then(([ov, st, lv, pk]) => {
+      .then(([ov, st, lv]) => {
         setOverview(ov as OverviewData);
         setStrategies(st as StrategiesData);
         setLive(lv as LiveData);
-        setPicks(pk as PicksData);
       })
       .catch((e) => setErr(String(e)));
   }, []);
 
   const openStrategy = (key: string, target: StrategyMode = "backtest") => {
     setSelectedStrategy(key);
-    setTab(target === "sim" ? "sim" : "backtest");
+    setTab(target);
   };
 
   const switchMode = (m: StrategyMode) => {
-    setTab(m === "sim" ? "sim" : "backtest");
+    setTab(m);
   };
 
   const openFactor = (name: string) => {
@@ -175,11 +169,21 @@ export function App() {
                 <div className="empty">该策略暂无模拟交易账本快照，请先运行对应纸面脚本。</div>
               )
             )}
-            {tab === "picks" && picks && <PicksPage picks={picks} dark={dark} />}
+            {tab === "picks" && overview && picks && (
+              <PicksPage
+                key={`${selectedStrategy}-picks`}
+                strategyKey={selectedStrategy}
+                overview={overview}
+                picks={picks}
+                hasAccount={!!account}
+                dark={dark}
+                onMode={switchMode}
+                onBack={() => setTab("list")}
+              />
+            )}
             {tab === "factors" && (
               <FactorsPage data={factors} dark={dark} initialFactor={focusFactor} onConsumeInitial={() => setFocusFactor(null)} />
             )}
-            {tab === "position" && <TimingPage data={timing} dark={dark} />}
             {tab === "ops" && overview && (
               <OpsPage overview={overview} monitoring={monitoring} dark={dark} onOpenFactor={openFactor} />
             )}

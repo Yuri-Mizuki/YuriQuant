@@ -1,6 +1,6 @@
 """统一盘后日更流水线（替代原 7 个傍晚碎片计划任务，单一入口串行编排）。
 
-按真实数据依赖串行执行，避免 AmazingData SDK 单账号并发撞车与下游抢跑（共 18 步）：
+按真实数据依赖串行执行，避免 AmazingData SDK 单账号并发撞车与下游抢跑（共 16 步）：
 
 1.  ``etf_daily``     ETF 50 只池日线/复权/份额/IOPV（SDK）
 2.  ``sdk_events``    策略实需 SDK 事件表增量（两融/龙虎榜/质押/预告/快报）
@@ -13,24 +13,25 @@
 9.  ``style_returns`` Barra 风格收益周/月频守卫刷新（供 ``topping-guard`` 降仓用）
 10. ``predict_daily`` 日频增量模型推理 → 8 份 ``gbdt/ridge__h{1,5,10,20}`` 预测面板
 11. ``signal_daily``  当日复合信号截面 → ``p2_g80r20`` / ``p2_focus_a15`` / ``p2_defv`` 面板
-12. ``daily_rank``    全 A 每日出榜（只读信号面板出 ``_defv`` + ``_solo`` 两份，不写面板）
-13. ``yqcore_live``   全 A 三档纸面账户不可变增量账本推进（k8 / k15 / breadth）
-14. ``etf_live``      ETF 信号刷新与纸面账户自动建仓/重估（幂等）
-15. ``inc_pure_live`` 增持事件 H=20/H=10 双轨纸面账户自动推进（幂等）
-16. ``prod_ic``       生产实盘 IC / 风格漂移监控
-17. ``factor_health`` 因子库 IC 漂移体检
-18. ``site_data``     导出统一前端控制台 JSON（``reports/site/data/*.json``）
+12. ``yqcore_live``   全 A 三档纸面账户不可变增量账本推进（k8 / k15 / breadth）
+13. ``etf_live``      ETF 信号刷新与纸面账户自动建仓/重估（幂等）
+14. ``inc_pure_live`` 增持事件 H=20/H=10 双轨纸面账户自动推进（幂等）
+15. ``prod_ic``       生产实盘 IC / 风格漂移监控（直读 ``p2_defv`` 信号面板）
+16. ``site_data``     导出统一前端控制台 JSON（含按策略单一真源派生的打分出榜）
+
+注：原独立 ``daily_rank``（双轨 CSV 出榜）已由 ``site_data`` 直接从策略信号面板 + 规则配置派生；
+原日频 ``factor_health``（1114 因子体检）已降频移入月度 ``rebuild_panel_library``。
 
 每步独立子进程隔离运行。``critical`` 步骤（``update_data`` / ``base_prep`` /
-``predict_daily`` / ``signal_daily`` / ``daily_rank``）失败即中止下游并记 skipped——
-数据没更、模型没推、信号没写，就别拿旧缓存出榜；非关键步骤失败记 ERROR 后继续。任意步骤失败最终返回非零退出码，供
+``predict_daily`` / ``signal_daily``）失败即中止下游并记 skipped——
+数据没更、模型没推、信号没写，就别拿旧缓存推进实盘或导出；非关键步骤失败记 ERROR 后继续。任意步骤失败最终返回非零退出码，供
 ``task_scheduler doctor`` 检出。
 
 用法::
 
     python -m scripts.pipelines.daily_close --dry-run
     python -m scripts.pipelines.daily_close --log-file logs\\daily_close_{date}.log
-    python -m scripts.pipelines.daily_close --only daily_rank,yqcore_live,site_data
+    python -m scripts.pipelines.daily_close --only signal_daily,yqcore_live,site_data
 """
 from __future__ import annotations
 
@@ -100,13 +101,10 @@ STEPS: tuple[Step, ...] = (
     # 彻底打通「数据 → 模型预测 → 信号 → 出榜 → 模拟盘」闭环（critical：预测失败不出旧榜）。
     Step("predict_daily", "日频增量模型预测(p2_online)", "scripts.pipelines.predict_daily",
          (), 2400, critical=True),
-    # 2026-12-06 重构：信号**生产**从出榜里拆出来。本步按最新模型预测写 p2_g80r20 / p2_focus_a15，
-    # 默认拒绝拿落后模型预测写假截面（critical：没写成就不该出榜），出榜只读。
-    Step("signal_daily", "当日信号写入 p2_focus_a15", "scripts.pipelines.signal_daily",
+    # 2026-12-06 重构：信号**生产**独立成步；2026-12-08 进一步收口：打分出榜归入策略详情由
+    # site_data 直接按策略规则从本步面板派生，移除独立 daily_rank 与冗余中间 CSV。
+    Step("signal_daily", "当日信号写入 p2_focus_a15 / p2_defv", "scripts.pipelines.signal_daily",
          (), 900, critical=True),
-    # 不带 --preset：缺省 = 生产出齐两份榜（breadth 吃 _defv、K8 吃 _solo）
-    Step("daily_rank", "全A每日出榜(defv+solo)", "scripts.pipelines.alla_daily_rank",
-         (), 5400, critical=True),
     # 纸面账户 = 共享回测规则的不可变增量账本（全部三档 k8/k15/breadth 按真实交易日历推进）
     Step("yqcore_live", "全A三档纸面账户（k8/k15/breadth）", "scripts.live.paper_run",
          ("--tier", "all"), 1800),
@@ -116,10 +114,9 @@ STEPS: tuple[Step, ...] = (
     # inc_pure 增持事件双轨（H=20 / H=10）幂等逐日推进
     Step("inc_pure_live", "增持事件双轨纸面推进", "scripts.live.inc_pure_live",
          ("daily", "--holds", "20,10"), 600),
+    # 生产实盘 IC / 风格监控直读 p2_defv 信号面板；factor_health 已降频移入月度 rebuild_panel_library
     Step("prod_ic", "生产实盘IC/风格监控", "scripts.reporting.monitor_production_ic",
          ("--no-overlap-check",), 600),
-    Step("factor_health", "因子库IC漂移体检", "scripts.reporting.monitor_factor_health",
-         (), 600),
     Step("site_data", "前端控制台数据导出", "scripts.reporting.export_site_data", (), 300),
 )
 

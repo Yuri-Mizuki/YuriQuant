@@ -549,52 +549,468 @@ def build_live_payload() -> dict[str, Any]:
     return _clean({"accounts": accounts})
 
 
-#: 每日出榜导出轨（目录名必须与 scripts.pipelines.alla_daily_rank.PRESETS 对齐）
-PICK_TRACKS: tuple[tuple[str, str, str], ...] = (
-    ("defv", "定版广度出榜（dingban）", "alla_daily_defv"),
-    ("solo", "集中档出榜（focus · K8 / K15）", "alla_daily_solo"),
-)
+def _load_stock_meta_tables() -> tuple[dict[str, str], dict[str, str], pd.DataFrame | None, pd.DataFrame | None]:
+    """加载代码→名称、申万一级代码→中文名、PIT 行业面板、同日可买掩码（按策略派生出榜共用）。"""
+    from config import Config
+    from research.alla_common import BASE_DIR
+
+    cache_root = Path(str(Config.cache()["root"]))
+    names: dict[str, str] = {}
+    ci = cache_root / "code_info.parquet"
+    if ci.exists():
+        try:
+            cdf = pd.read_parquet(ci, columns=["symbol"])
+            for code, sym in zip(cdf.index.astype(str), cdf["symbol"]):
+                if pd.notna(sym) and str(sym).strip():
+                    names[code] = str(sym).strip()
+        except Exception:  # noqa: BLE001
+            pass
+
+    ind_code_to_name: dict[str, str] = {}
+    il1_path = cache_root / "industry_classification_level1.parquet"
+    if il1_path.exists():
+        try:
+            idf = pd.read_parquet(il1_path, columns=["industry_code", "industry_name"]).dropna()
+            for ic, inm in zip(idf["industry_code"].astype(str), idf["industry_name"].astype(str)):
+                if ic and inm:
+                    ind_code_to_name[ic] = inm
+        except Exception:  # noqa: BLE001
+            pass
+
+    ind_panel: pd.DataFrame | None = None
+    ind_fp = BASE_DIR / "industry.parquet"
+    if ind_fp.exists():
+        ind_panel = pd.read_parquet(ind_fp)
+        ind_panel.index = pd.DatetimeIndex(ind_panel.index).normalize()
+
+    buyable_panel: pd.DataFrame | None = None
+    for mname in ("buyable_mask_same_day.parquet", "tradable_mask_same_day.parquet", "buyable_mask.parquet"):
+        mfp = BASE_DIR / mname
+        if mfp.exists():
+            buyable_panel = pd.read_parquet(mfp)
+            buyable_panel.index = pd.DatetimeIndex(buyable_panel.index).normalize()
+            break
+
+    return names, ind_code_to_name, ind_panel, buyable_panel
 
 
-def build_picks_payload() -> dict[str, Any]:
-    """扫描每日出榜目录（defv / solo），输出最近多期出榜与行业分布。"""
-    tracks: list[dict[str, Any]] = []
-    for key, label, dirname in PICK_TRACKS:
-        d = REPORTS / dirname
-        if not d.exists():
+def _held_codes_by_strategy(live_payload: dict[str, Any] | None) -> dict[str, set[str]]:
+    """从 live 账本载荷提取每个策略当前持仓代码集合。"""
+    out: dict[str, set[str]] = {}
+    if not live_payload:
+        return out
+    for acc in live_payload.get("accounts", []):
+        key = str(acc.get("key") or "")
+        if not key:
             continue
-        pick_files = sorted(d.glob("picks_*.csv"))
-        if not pick_files:
+        out[key] = {
+            str(h.get("code") or "")
+            for h in (acc.get("holdings") or [])
+            if str(h.get("code") or "")
+        }
+    return out
+
+
+def _rule_summary_for_tier(spec: Any) -> str:
+    """将 strategy.registry.TierSpec 转为简洁规则摘要。"""
+    p = spec.params or {}
+    parts: list[str] = []
+    if "k" in p:
+        k = int(p["k"])
+        ex = int(round(k * float(p.get("exit_mult", 1.0))))
+        parts.append(f"Top {k} · 缓冲 {ex}")
+    elif "frac_entry" in p:
+        parts.append(f"Top {int(round(float(p['frac_entry']) * 100))}% · 缓冲 {int(round(float(p.get('frac_exit', 0.4)) * 100))}%")
+    if p.get("max_per_sector"):
+        parts.append(f"每行业≤{int(p['max_per_sector'])}")
+    boards = tuple(p.get("exclude_boards") or ())
+    if boards:
+        bmap = {"star": "科创", "bj": "北交", "chinext": "创业板", "cyb": "创业板"}
+        btxt = "/".join(bmap.get(str(b).lower(), str(b)) for b in boards)
+        parts.append(f"剔{btxt}")
+    freq_map = {"M": "月频", "2W": "双周频", "W": "周频"}
+    parts.append(freq_map.get(spec.rebalance_freq, spec.rebalance_freq))
+    return " · ".join(parts)
+
+
+def _build_alpha_strategy_picks(
+    tier_key: str,
+    *,
+    panel_cache: dict[str, pd.DataFrame],
+    names: dict[str, str],
+    ind_code_to_name: dict[str, str],
+    ind_panel: pd.DataFrame | None,
+    buyable_panel: pd.DataFrame | None,
+    held_codes: set[str],
+    n_dates: int = 10,
+) -> dict[str, Any] | None:
+    """按 strategy/registry 规则直接从 signal_daily 面板派生单个全A档位的打分出榜。"""
+    from research.focus_portfolio import DEFAULT_PRED_DIR
+    from research.signal_daily import PANELS as SIG_PANELS, pred_dir_of
+    from strategy.cross_section import filter_excluded_boards
+    from strategy.registry import get_tier
+
+    spec = get_tier(tier_key)
+    skey = spec.signal_key
+    if skey not in SIG_PANELS:
+        return None
+    if skey not in panel_cache:
+        fp = pred_dir_of(DEFAULT_PRED_DIR) / SIG_PANELS[skey]
+        if not fp.exists():
+            return None
+        df = pd.read_parquet(fp)
+        df.index = pd.DatetimeIndex(df.index).normalize()
+        panel_cache[skey] = df
+    panel = panel_cache[skey]
+    if panel.empty:
+        return None
+
+    # 仅保留非全空日期的最近 n_dates 日
+    non_empty_idx = panel.index[panel.notna().any(axis=1)]
+    tail_dates = list(non_empty_idx[-n_dates:])
+    if not tail_dates:
+        return None
+
+    params = spec.params or {}
+    exclude_boards = tuple(params.get("exclude_boards") or ())
+    max_per_sector = int(params["max_per_sector"]) if params.get("max_per_sector") else None
+    is_topk = "k" in params
+    k_entry = int(params["k"]) if is_topk else 0
+    k_exit = int(round(k_entry * float(params.get("exit_mult", 1.0)))) if is_topk else 0
+    frac_entry = float(params.get("frac_entry", 0.15))
+    frac_exit = float(params.get("frac_exit", 0.40))
+    row_limit = 60 if is_topk else 120
+    latest_ts = tail_dates[-1]
+
+    dates_str: list[str] = []
+    by_date: dict[str, Any] = {}
+    for ts in reversed(tail_dates):
+        ds = ts.strftime("%Y%m%d")
+        s = panel.loc[ts].dropna().astype(float)
+        if exclude_boards:
+            s = filter_excluded_boards(s, exclude_boards)
+        if s.empty:
             continue
-        dates = []
-        by_date: dict[str, Any] = {}
-        # 保留最近 10 期，避免 JSON 过大
-        for pf in pick_files[-10:]:
-            m = re.search(r"picks_(\d{8})\.csv$", pf.name)
-            if not m:
-                continue
-            ds = m.group(1)
-            dates.append(ds)
-            picks_rows = _read_csv_records(pf, limit=120)
-            ind_file = d / f"industry_rank_{ds}.csv"
-            ind_rows = []
-            if ind_file.exists():
-                idf = pd.read_csv(ind_file)
-                if "level" in idf.columns:
-                    idf = idf[idf["level"] == "L1"]
-                ind_rows = _clean(idf.head(31).to_dict(orient="records"))
-            by_date[ds] = {
-                "picks": picks_rows,
-                "industry_rank": ind_rows,
-            }
-        dates.reverse()  # 最新期在前
-        tracks.append({
-            "key": key,
-            "label": label,
-            "dates": dates,
-            "by_date": by_date,
+        s = s.sort_values(ascending=False)
+        n_total = len(s)
+        pct_ranks = s.rank(pct=True)
+
+        # 当日可交易掩码 & PIT 行业
+        buy_row = None
+        if buyable_panel is not None:
+            valid_b = buyable_panel.index[buyable_panel.index <= ts]
+            if len(valid_b):
+                buy_row = buyable_panel.loc[valid_b[-1]]
+        ind_row = None
+        if ind_panel is not None:
+            valid_i = ind_panel.index[ind_panel.index <= ts]
+            if len(valid_i):
+                ind_row = ind_panel.loc[valid_i[-1]]
+
+        # 统计可交易、目标池、缓冲区、行业上限拦截（仅最新期标注当前实盘持仓）
+        is_latest = (ts == latest_ts)
+        n_tradable = 0
+        n_entry = 0
+        n_buffer = 0
+        n_capped = 0
+        sec_counts: dict[str, int] = {}
+        ind_agg: dict[str, list[tuple[str, str]]] = {}
+        rows: list[dict[str, Any]] = []
+
+        entry_cut = k_entry if is_topk else max(1, int(round(n_total * frac_entry)))
+        buffer_cut = k_exit if is_topk else max(entry_cut, int(round(n_total * frac_exit)))
+        ind_pool_cut = max(buffer_cut, 30) if is_topk else entry_cut
+
+        for rank_idx, (code, score_val) in enumerate(s.items(), start=1):
+            code_s = str(code)
+            tradable = True
+            if buy_row is not None and code_s in buy_row.index:
+                v = buy_row.loc[code_s]
+                tradable = bool(v) if pd.notna(v) else False
+            if tradable:
+                n_tradable += 1
+
+            raw_ic = str(ind_row.loc[code_s]).strip() if (ind_row is not None and code_s in ind_row.index and pd.notna(ind_row.loc[code_s])) else ""
+            ind_name = ind_code_to_name.get(raw_ic, raw_ic or "未知")
+            nm = names.get(code_s, "")
+
+            if rank_idx <= entry_cut:
+                zone = "entry"
+                n_entry += 1
+            elif rank_idx <= buffer_cut:
+                zone = "buffer"
+                n_buffer += 1
+            else:
+                zone = "candidate"
+
+            sector_capped = False
+            if max_per_sector is not None and tradable and rank_idx <= buffer_cut:
+                cnt = sec_counts.get(ind_name, 0)
+                if cnt >= max_per_sector:
+                    sector_capped = True
+                    n_capped += 1
+                else:
+                    sec_counts[ind_name] = cnt + 1
+
+            if rank_idx <= ind_pool_cut:
+                ind_agg.setdefault(ind_name, []).append((code_s, nm))
+
+            held = bool(is_latest and code_s in held_codes)
+            if not tradable:
+                status = "不可买"
+            elif held:
+                status = "持仓中"
+            elif sector_capped:
+                status = "行业上限"
+            elif zone == "entry":
+                status = "目标池"
+            elif zone == "buffer":
+                status = "缓冲区"
+            else:
+                status = "候补"
+
+            if rank_idx <= row_limit or held:
+                rows.append({
+                    "rank": rank_idx,
+                    "code": code_s,
+                    "name": nm,
+                    "industry_l1": ind_name,
+                    "score": float(score_val),
+                    "pct_rank": float(pct_ranks.loc[code]),
+                    "tradable": tradable,
+                    "held": held,
+                    "zone": zone,
+                    "sector_capped": sector_capped,
+                    "status": status,
+                })
+
+        # 行业分布（按目标/缓冲池内股票数降序）
+        denom = max(1, sum(len(v) for v in ind_agg.values()))
+        ind_rank = sorted(
+            [
+                {
+                    "industry": k,
+                    "n_picks": len(v),
+                    "share": round(len(v) / denom, 4),
+                    "top_stock": f"{v[0][0]} {v[0][1]}".strip(),
+                }
+                for k, v in ind_agg.items()
+            ],
+            key=lambda r: (-r["n_picks"], r["industry"]),
+        )[:15]
+
+        dates_str.append(ds)
+        by_date[ds] = {
+            "summary": {
+                "n_total": n_total,
+                "n_tradable": n_tradable,
+                "n_entry": n_entry,
+                "n_buffer": n_buffer,
+                "n_held": len(held_codes) if is_latest else 0,
+                "n_capped": n_capped,
+                "n_industries": len(ind_agg),
+            },
+            "rows": rows,
+            "industry_rank": ind_rank,
+        }
+
+    return {
+        "key": tier_key,
+        "label": spec.label,
+        "kind": "alpha",
+        "signal_key": skey,
+        "rule_summary": _rule_summary_for_tier(spec),
+        "dates": dates_str,
+        "by_date": by_date,
+    }
+
+
+def _build_etf_strategy_picks(held_codes: set[str]) -> dict[str, Any] | None:
+    """从 reports/etf_champ/candidates.csv + meta.json 派生 ETF 轮动策略打分出榜。"""
+    cands = _read_csv_records(REPORTS / "etf_champ" / "candidates.csv")
+    meta = _read_json(REPORTS / "etf_champ" / "meta.json") or {}
+    if not cands:
+        return None
+    ds = str(meta.get("signal_date") or meta.get("asof_rebalance") or "").replace("-", "")
+    if not ds:
+        ds = datetime.now().strftime("%Y%m%d")
+
+    rows: list[dict[str, Any]] = []
+    cat_agg: dict[str, list[tuple[str, str]]] = {}
+    n_selected = 0
+    n_filtered = 0
+    for idx, r in enumerate(cands, start=1):
+        code = str(r.get("code") or "")
+        nm = str(r.get("name") or "")
+        cat = str(r.get("category") or "其他")
+        raw_st = str(r.get("status") or "")
+        held = code in held_codes
+        if "选中" in raw_st:
+            n_selected += 1
+        elif "剔除" in raw_st:
+            n_filtered += 1
+        cat_agg.setdefault(cat, []).append((code, nm))
+        status = f"持仓中 · {raw_st}" if (held and raw_st) else ("持仓中" if held else (raw_st or "候选"))
+        rows.append({
+            "rank": r.get("rank", idx),
+            "code": code,
+            "name": nm,
+            "category": cat,
+            "mom12_1": r.get("mom12_1"),
+            "crowd_pct": r.get("crowd_pct"),
+            "prem20": r.get("prem20"),
+            "held": held,
+            "raw_status": raw_st,
+            "status": status,
         })
-    return _clean({"tracks": tracks})
+
+    denom = max(1, len(rows))
+    ind_rank = sorted(
+        [
+            {
+                "industry": k,
+                "n_picks": len(v),
+                "share": round(len(v) / denom, 4),
+                "top_stock": f"{v[0][0]} {v[0][1]}".strip(),
+            }
+            for k, v in cat_agg.items()
+        ],
+        key=lambda r: (-r["n_picks"], r["industry"]),
+    )
+    strat_cfg = meta.get("strategy") or {}
+    top_k = strat_cfg.get("top_k", 3)
+    rule_summary = f"{meta.get('pool_size', 50)}只ETF池 · 12-1M动量 · 拥挤过滤 · Top {top_k} 逆波配权 · 月频"
+
+    return {
+        "key": "etf_monthly",
+        "label": "ETF 多资产月频轮动",
+        "kind": "etf",
+        "signal_key": str(strat_cfg.get("signal") or "mom_crowd_f20"),
+        "rule_summary": rule_summary,
+        "dates": [ds],
+        "by_date": {
+            ds: {
+                "summary": {
+                    "n_total": len(rows),
+                    "n_selected": n_selected,
+                    "n_filtered": n_filtered,
+                    "n_held": len(held_codes),
+                    "n_industries": len(cat_agg),
+                },
+                "rows": rows,
+                "industry_rank": ind_rank,
+            }
+        },
+    }
+
+
+def _build_inc_pure_strategy_picks(held_codes: set[str]) -> dict[str, Any] | None:
+    """从 reports/inc_pure_live/state.json + orders/buy_*.csv 派生增持事件候选列表。"""
+    live_dir = REPORTS / "inc_pure_live"
+    state = _read_json(live_dir / "state.json") or {}
+    asof = str(state.get("asof") or "").replace("-", "")
+    if not asof:
+        asof = datetime.now().strftime("%Y%m%d")
+
+    seen: set[tuple[str, str]] = set()
+    rows: list[dict[str, Any]] = []
+
+    # 1. 当前持仓批次（优先展示）
+    for pos in state.get("positions") or []:
+        code = str(pos.get("code") or "")
+        bdate = str(pos.get("buy_date") or "")
+        if not code:
+            continue
+        seen.add((bdate.replace("-", ""), code))
+        rows.append({
+            "date": bdate,
+            "code": code,
+            "name": str(pos.get("name") or ""),
+            "strength": pos.get("strength"),
+            "px_ref": pos.get("price"),
+            "sell_date": pos.get("sell_date"),
+            "held": True,
+            "status": "持仓中",
+        })
+
+    # 2. 近 60 个交易日触发的历史买入信号
+    orders_dir = live_dir / "orders"
+    if orders_dir.exists():
+        for bf in sorted(orders_dir.glob("buy_*.csv"))[-60:]:
+            ds = bf.stem.replace("buy_", "")
+            d_fmt = f"{ds[:4]}-{ds[4:6]}-{ds[6:8]}" if len(ds) == 8 else ds
+            for r in _read_csv_records(bf):
+                code = str(r.get("code") or "")
+                if not code or (ds, code) in seen:
+                    continue
+                seen.add((ds, code))
+                rows.append({
+                    "date": d_fmt,
+                    "code": code,
+                    "name": str(r.get("name") or ""),
+                    "strength": r.get("strength"),
+                    "px_ref": r.get("px_ref"),
+                    "sell_date": r.get("sell_date"),
+                    "held": code in held_codes,
+                    "status": "持仓中" if code in held_codes else "已触发",
+                })
+
+    rows.sort(key=lambda r: (str(r.get("date") or ""), float(r.get("strength") or 0.0)), reverse=True)
+    for i, r in enumerate(rows, start=1):
+        r["rank"] = i
+
+    hold_days = int(state.get("hold") or 20)
+    return {
+        "key": "inc_pure",
+        "label": f"董监高增持事件（H={hold_days}）",
+        "kind": "event",
+        "signal_key": "cninfo_holder",
+        "rule_summary": f"巨潮董监高增持公告 · 增持强度排序 · 固定持有 {hold_days} 交易日",
+        "dates": [asof],
+        "by_date": {
+            asof: {
+                "summary": {
+                    "n_total": len(rows),
+                    "n_held": len(held_codes),
+                    "hold_days": hold_days,
+                },
+                "rows": rows[:80],
+                "industry_rank": [],
+            }
+        },
+    }
+
+
+def build_picks_payload(live_payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """按策略单一真源派生每个生产策略的打分出榜（不再依赖独立 alla_daily_* 中间 CSV）。"""
+    held_map = _held_codes_by_strategy(live_payload)
+    names, ind_code_to_name, ind_panel, buyable_panel = _load_stock_meta_tables()
+    panel_cache: dict[str, pd.DataFrame] = {}
+
+    by_strategy: dict[str, Any] = {}
+    for entry in cards():
+        key = entry.key
+        held = held_map.get(key, set())
+        if entry.kind == "alpha":
+            item = _build_alpha_strategy_picks(
+                key,
+                panel_cache=panel_cache,
+                names=names,
+                ind_code_to_name=ind_code_to_name,
+                ind_panel=ind_panel,
+                buyable_panel=buyable_panel,
+                held_codes=held,
+            )
+        elif key == "etf_monthly":
+            item = _build_etf_strategy_picks(held)
+        elif key == "inc_pure":
+            item = _build_inc_pure_strategy_picks(held)
+        else:
+            item = None
+        if item is not None:
+            by_strategy[key] = item
+
+    return _clean({"by_strategy": by_strategy})
 
 
 def build_factors_summary_payload() -> dict[str, Any]:
@@ -759,12 +1175,6 @@ def build_attribution_payload() -> dict[str, Any]:
     })
 
 
-def build_timing_payload() -> dict[str, Any]:
-    """估值定仓位面板（``scripts.timing.valuation_position_rule`` 产出的 ``panel.json``）。"""
-    data = _read_json(REPORTS / "valuation_position_rule" / "panel.json")
-    return _clean({"available": data is not None, **(data or {})})
-
-
 def build_monitoring_payload() -> dict[str, Any]:
     """汇总生产实盘 IC/风格暴露 + 因子库 IC 漂移巡检，输出 ``monitoring.json``。"""
     mon_dir = REPORTS / "monitoring"
@@ -807,7 +1217,7 @@ def export_all(
 
     strategies = build_strategies_payload(out_dir=out_dir, recompute_live=recompute_live)
     live = build_live_payload()
-    picks = build_picks_payload()
+    picks = build_picks_payload(live_payload=live)
     factors_summary = build_factors_summary_payload()
     monitoring = build_monitoring_payload()
     overview = build_overview_payload(strategies, factors_count=len(factors_summary.get("factors", [])))
@@ -819,7 +1229,6 @@ def export_all(
     write_json_atomic(factors_summary, out_dir / "factors_summary.json")
     write_json_atomic(monitoring, out_dir / "monitoring.json")
     write_json_atomic(build_attribution_payload(), out_dir / "attribution.json")
-    write_json_atomic(build_timing_payload(), out_dir / "timing.json")
 
     n_details = 0
     if with_factor_details:

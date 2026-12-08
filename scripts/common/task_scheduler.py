@@ -829,22 +829,6 @@ def _check_daily_close_bundle(latest_day: int | None) -> tuple[list[str], list[s
             sig_ok += 1
     parts.append(f"sig {sig_ok}/2")
 
-    # 双轨出榜产物新鲜度（alla_daily_defv + alla_daily_solo）
-    rank_ok = 0
-    rank_marks: list[str] = []
-    for rdir in ("alla_daily_defv", "alla_daily_solo"):
-        rank_files = sorted((ROOT / "reports" / rdir).glob("ranking_*.csv"))
-        if not rank_files:
-            problems.append(f"daily_rank: reports/{rdir}/ 缺少 ranking_*.csv")
-            continue
-        rds = rank_files[-1].stem.replace("ranking_", "")
-        if latest_day is not None and rds.isdigit() and int(rds) < latest_day:
-            problems.append(f"daily_rank[{rdir}]: 最新榜单 {rds} < 最近交易日 {latest_day}")
-        else:
-            rank_ok += 1
-            rank_marks.append(rds)
-    parts.append(f"rank {rank_ok}/2 @{min(rank_marks) if rank_marks else '缺失'}")
-
     # ETF 纸面账本新鲜度
     etf_papers = sorted((ROOT / "reports" / "etf_champ" / "live").glob("paper_etf_monthly_*.json"))
     if not etf_papers:
@@ -859,14 +843,20 @@ def _check_daily_close_bundle(latest_day: int | None) -> tuple[list[str], list[s
             problems.append(f"etf_live: 重估止于 {emark or '空'} < 最近交易日 {latest_day}")
         parts.append(f"etf_live @{emark or '异常'}")
 
-    # 前端控制台 JSON 存在性与新鲜度
-    ov_p = ROOT / "reports" / "site" / "data" / "overview.json"
-    if not ov_p.exists():
-        problems.append("site_data: reports/site/data/overview.json 缺失")
-    elif latest_day is not None:
-        ov_day = datetime.fromtimestamp(ov_p.stat().st_mtime).strftime("%Y%m%d")
-        if int(ov_day) < latest_day:
-            problems.append(f"site_data: overview.json mtime {ov_day} < 最近交易日 {latest_day}")
+    # 前端控制台 JSON 存在性与新鲜度（overview + 按策略派生的 picks）
+    site_ok = 0
+    for fname in ("overview.json", "picks.json"):
+        fp = ROOT / "reports" / "site" / "data" / fname
+        if not fp.exists():
+            problems.append(f"site_data: reports/site/data/{fname} 缺失")
+            continue
+        if latest_day is not None:
+            fday = datetime.fromtimestamp(fp.stat().st_mtime).strftime("%Y%m%d")
+            if int(fday) < latest_day:
+                problems.append(f"site_data: {fname} mtime {fday} < 最近交易日 {latest_day}")
+                continue
+        site_ok += 1
+    parts.append(f"site {site_ok}/2")
     return problems, notes, " | ".join(parts)
 
 

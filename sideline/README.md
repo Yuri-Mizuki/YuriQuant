@@ -1,7 +1,7 @@
 # sideline —— 支线研究区
 
 放"做过、有结论、但不进生产链"的研究件。**整区可删**：删掉这里不影响
-`python -m scripts.pipelines.daily_close` 的 18 步链，也不影响出榜与持仓。
+`python -m scripts.pipelines.daily_close` 的 16 步链，也不影响策略打分出榜与持仓。
 
 ## 规矩
 

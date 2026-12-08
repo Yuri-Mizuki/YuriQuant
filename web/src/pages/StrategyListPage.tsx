@@ -173,6 +173,15 @@ export function StrategyListPage({ overview, strategies, live, dark, onOpen }: P
                     模拟交易 →
                   </span>
                 )}
+                <span
+                  className="strat-card-go"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpen(c.key, "picks");
+                  }}
+                >
+                  出榜 →
+                </span>
               </span>
             </div>
           </div>

@@ -262,37 +262,6 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
   .subnav-btn.active { border-bottom-color: var(--accent); }
 }
 
-/* Hero (timing) */
-.hero {
-  display: flex; gap: 32px; align-items: center; flex-wrap: wrap;
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 24px 28px; margin-bottom: 16px;
-}
-.hero-label { font-size: 12.5px; color: var(--text-muted); }
-.hero-num { font-size: 60px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.05; margin: 2px 0 10px; }
-.hero-num small { font-size: 24px; font-weight: 500; margin-left: 2px; color: var(--text-muted); }
-.hero-bar { width: 240px; height: 6px; border-radius: 3px; background: var(--surface-alt); overflow: hidden; }
-.hero-bar span { display: block; height: 100%; background: var(--up); border-radius: 3px; }
-.hero-sub { font-size: 12.5px; color: var(--text-muted); margin-top: 8px; }
-.hero-grid { flex: 1; min-width: 300px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-.hero-grid .kpi { background: var(--surface-alt); border-color: transparent; }
-
-/* Gauges */
-.gauges { display: flex; flex-direction: column; gap: 18px; padding-top: 4px; }
-.gauge-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin-bottom: 8px; }
-.gauge-head b { font-weight: 600; }
-.gauge-head em { font-style: normal; color: var(--text-muted); margin-left: 8px; font-size: 12px; }
-.gauge {
-  position: relative; height: 6px; border-radius: 3px;
-  background: linear-gradient(90deg, #e5484d, #f5a524 50%, #30a46c);
-  opacity: 0.85;
-}
-.gauge span {
-  position: absolute; top: -4px; width: 14px; height: 14px; border-radius: 50%;
-  background: var(--surface); border: 3px solid var(--text);
-  transform: translateX(-7px);
-}
-
 /* Controls */
 .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .seg {

@@ -50,13 +50,14 @@ def _fmt(v, width: int = 8, digits: int = 4) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="生产口径每日 IC / 风格暴露监控")
-    p.add_argument("--rank-dir", default="reports/alla_daily_defv",
-                   help="每日出榜产物目录（ranking_<ds>.csv）；dingban 定版口径"
-                        "（v1w2-cheap 切换 2026-10-17 搁置，切时改此默认）")
+    p.add_argument("--rank-dir", default="",
+                   help="可选：每日出榜产物目录（传空则直接读 --hist-pred 单一真源信号面板）")
     p.add_argument("--hist-dir", default="reports/alla_rolling",
                    help="回测基线目录（_base/ 复权价 + 风格协变量）")
-    p.add_argument("--hist-pred", default="reports/monitoring/seed_dingban_h1020slow.parquet",
-                   help="历史段打分面板路径；传空串则回退 --hist-dir/pred/--hist-stem")
+    p.add_argument("--hist-pred", default="reports/alla_rolling_p2_online/pred/p2_defv__h1.parquet",
+                   help="打分面板路径（默认 p2_online rev5 生产信号面板，由 signal_daily 每日续写）")
+    p.add_argument("--hist-end", default="20261130",
+                   help="回测/实盘分界日 YYYYMMDD（≤该日标 backtest，>该日标 live）")
     p.add_argument("--hist-stem", default="ens_h1h5__h1",
                    help="回退的 pred 文件名后缀（仅 --hist-pred 为空时使用）")
     p.add_argument("--cache-root", default=None, help="行情缓存根（默认 config）")
@@ -71,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     from monitoring.production_ic import run_production_ic, summarize
 
     df = run_production_ic(
-        rank_dir=args.rank_dir,
+        rank_dir=args.rank_dir or None,
         hist_dir=args.hist_dir,
         cache_root=args.cache_root,
         out_path=None if args.summary_only else args.out,
@@ -79,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         check_overlap=not args.no_overlap_check,
         pred_stem=args.hist_stem,
         pred_path=args.hist_pred or None,
+        hist_end=args.hist_end or None,
     )
     if df.empty:
         print("[prod-ic] 无可用截面（榜单缺失或行情未更新）")
