@@ -206,9 +206,11 @@ def build_primitive_set(
                 continue
             full = f"{name}_{w}"
             # 默认参数闭包避免晚绑定
-            curried = lambda p, _f=fn, _w=w: _f(p, _w)
-            pset.addPrimitive(curried, 1, name=full)
-            prim_map[full] = (curried, 1)
+            def _unary(p, _f=fn, _w=w):
+                return _f(p, _w)
+
+            pset.addPrimitive(_unary, 1, name=full)
+            prim_map[full] = (_unary, 1)
     # 时序相关：固定窗口的双目算子
     corr_cov_lo = max(_PRIM_MIN_WINDOW.get("ts_corr", 3),
                       _PRIM_MIN_WINDOW.get("ts_cov", 3))
@@ -216,28 +218,40 @@ def build_primitive_set(
         if w < corr_cov_lo:
             continue
         full = f"ts_corr_{w}"
-        curried = lambda a, b, _w=w: ts_corr(a, b, _w)
-        pset.addPrimitive(curried, 2, name=full)
-        prim_map[full] = (curried, 2)
+
+        def _corr(a, b, _w=w):
+            return ts_corr(a, b, _w)
+
+        pset.addPrimitive(_corr, 2, name=full)
+        prim_map[full] = (_corr, 2)
         full = f"ts_cov_{w}"   # 华泰 gplearn 函数集 covariance(X, Y, d)
-        curried = lambda a, b, _w=w: ts_cov(a, b, _w)
-        pset.addPrimitive(curried, 2, name=full)
-        prim_map[full] = (curried, 2)
+
+        def _cov(a, b, _w=w):
+            return ts_cov(a, b, _w)
+
+        pset.addPrimitive(_cov, 2, name=full)
+        prim_map[full] = (_cov, 2)
 
     # 技术指标多输入算子（2026-08-12，参考华泰报告26）：窗口编名 + 无窗口
     for w in windows:
         if w < _PRIM_MIN_WINDOW.get("aroonosc", 5):
             continue
         full = f"aroonosc_{w}"
-        curried = lambda a, b, _w=w: aroonosc(a, b, _w)
-        pset.addPrimitive(curried, 2, name=full)
-        prim_map[full] = (curried, 2)
+
+        def _aroon(a, b, _w=w):
+            return aroonosc(a, b, _w)
+
+        pset.addPrimitive(_aroon, 2, name=full)
+        prim_map[full] = (_aroon, 2)
         if w < _PRIM_MIN_WINDOW.get("adx", 5):
             continue
         full = f"adx_{w}"
-        curried = lambda a, b, c, _w=w: adx(a, b, c, _w)
-        pset.addPrimitive(curried, 3, name=full)
-        prim_map[full] = (curried, 3)
+
+        def _adx(a, b, c, _w=w):
+            return adx(a, b, c, _w)
+
+        pset.addPrimitive(_adx, 3, name=full)
+        prim_map[full] = (_adx, 3)
     # 无窗口：ht_dcphase（单目）、obv（close, volume 双目）
     pset.addPrimitive(ht_dcphase, 1, name="ht_dcphase")
     prim_map["ht_dcphase"] = (ht_dcphase, 1)

@@ -56,7 +56,8 @@ def test_orthogonalize_removes_correlation(synth_parts):
     assert len(ortho) == len(comps)
 
     def _safe_corr(a, b):
-        av = a.values.ravel(); bv = b.values.ravel()
+        av = a.values.ravel()
+        bv = b.values.ravel()
         mask = ~np.isnan(av) & ~np.isnan(bv)
         return np.corrcoef(av[mask], bv[mask])[0, 1]
 

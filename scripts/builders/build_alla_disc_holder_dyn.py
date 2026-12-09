@@ -281,8 +281,8 @@ def main() -> None:
     panels_dir = ds_dir / "panels"
     panels_dir.mkdir(parents=True, exist_ok=True)
     stats_path = ds_dir / "factor_stats_disc_holder_dyn.jsonl"
-    done = {json.loads(l)["name"] for l in
-            stats_path.read_text(encoding="utf-8").splitlines() if l.strip()} \
+    done = {json.loads(line)["name"] for line in
+            stats_path.read_text(encoding="utf-8").splitlines() if line.strip()} \
         if args.resume and stats_path.exists() else set()
 
     close_adj, close_raw, tabs = load_panels()

@@ -383,10 +383,10 @@ def turnover_resid_vol_panel(turnover: pd.DataFrame, pb: pd.DataFrame,
             v, k = values[g], key[g]
             order = np.argsort(k, kind="stable")
             v = v[order]
-            l = len(v) // 3
-            if l < 1:
+            third = len(v) // 3
+            if third < 1:
                 return np.nan
-            lo, hi = float(v[:l].mean()), float(v[-l:].mean())
+            lo, hi = float(v[:third].mean()), float(v[-third:].mean())
             return (lo - hi) if flip else (hi - lo)
 
         out[0] = _third(t, momv[i], flip=False)   # tmom：收益高 → 高

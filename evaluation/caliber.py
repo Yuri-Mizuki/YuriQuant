@@ -56,8 +56,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
-
 from backtest import calendar as CAL
 from backtest.costs import ImpactCostModel, TransactionCosts
 from backtest.engine import (
@@ -80,6 +78,8 @@ from research.alla_common import load_same_day_masks
 from stats.rank_average import weighted_rank_average
 from stats.robust_stats import nw_tstat
 from strategy.precomputed import PrecomputedWeightsStrategy
+
+ROOT = Path(__file__).resolve().parents[1]
 
 # ---------------------------------------------------------------------------
 # 1) 口径常量（改这里 = 改全项目口径，慎动）

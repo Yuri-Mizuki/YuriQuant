@@ -95,11 +95,11 @@ def _row_corr_3d(x: np.ndarray, y: np.ndarray, valid: np.ndarray) -> np.ndarray:
 
 
 def compute_block_features(
-    O: np.ndarray, C: np.ndarray, V: np.ndarray, A: np.ndarray,
+    open_: np.ndarray, C: np.ndarray, V: np.ndarray, A: np.ndarray,
 ) -> dict[str, np.ndarray]:
     """对 ``(D, N, 48)`` 5 分钟张量计算 17 项每日微结构特征（纯 NumPy，无前视）。"""
     D, N, B = C.shape
-    valid_bar = np.isfinite(O) & np.isfinite(C) & (O > 0) & (C > 0)
+    valid_bar = np.isfinite(open_) & np.isfinite(C) & (open_ > 0) & (C > 0)
     bar_cnt = valid_bar.sum(axis=-1)
     tot_v = np.nansum(np.where(V > 0, V, 0.0), axis=-1)
     tot_a = np.nansum(np.where(A > 0, A, 0.0), axis=-1)
@@ -107,7 +107,7 @@ def compute_block_features(
 
     # Bar 收益（首根 close/open - 1，其余 close_b/close_{b-1} - 1，100% 同日无除权跳变）
     r = np.full((D, N, B), np.nan, dtype=np.float32)
-    r[:, :, 0] = np.where(valid_bar[:, :, 0], C[:, :, 0] / O[:, :, 0] - 1.0, np.nan)
+    r[:, :, 0] = np.where(valid_bar[:, :, 0], C[:, :, 0] / open_[:, :, 0] - 1.0, np.nan)
     prev_c = C[:, :, :-1]
     ok_step = valid_bar[:, :, 1:] & np.isfinite(prev_c) & (prev_c > 0)
     r[:, :, 1:] = np.where(ok_step, C[:, :, 1:] / prev_c - 1.0, np.nan)
@@ -142,11 +142,11 @@ def compute_block_features(
         ok = day_ok & np.isfinite(o_arr) & np.isfinite(c_arr) & (o_arr > 0) & (c_arr > 0)
         return np.where(ok, c_arr / np.where(ok, o_arr, 1.0) - 1.0, np.nan).clip(-0.35, 0.35).astype(np.float32)
 
-    ret_intra = _seg_ret(O[:, :, 0], C[:, :, 47])
-    ret_open30 = _seg_ret(O[:, :, 0], C[:, :, 5])
-    ret_close30 = _seg_ret(O[:, :, 42], C[:, :, 47])
-    ret_am = _seg_ret(O[:, :, 0], C[:, :, 23])
-    ret_pm = _seg_ret(O[:, :, 24], C[:, :, 47])
+    ret_intra = _seg_ret(open_[:, :, 0], C[:, :, 47])
+    ret_open30 = _seg_ret(open_[:, :, 0], C[:, :, 5])
+    ret_close30 = _seg_ret(open_[:, :, 42], C[:, :, 47])
+    ret_am = _seg_ret(open_[:, :, 0], C[:, :, 23])
+    ret_pm = _seg_ret(open_[:, :, 24], C[:, :, 47])
     am_pm_diff = (ret_am - ret_pm).astype(np.float32)
 
     # 3) VWAP 偏离与量价耦合
@@ -262,17 +262,17 @@ def _process_year_file(
         cc_s = c_idx[sel]
         bb_s = bins[sel]
 
-        O = np.full((D, n_codes, 48), np.nan, dtype=np.float32)
+        open_ = np.full((D, n_codes, 48), np.nan, dtype=np.float32)
         C = np.full((D, n_codes, 48), np.nan, dtype=np.float32)
         V = np.full((D, n_codes, 48), np.nan, dtype=np.float32)
         A = np.full((D, n_codes, 48), np.nan, dtype=np.float32)
 
-        O[loc_d, cc_s, bb_s] = o_val[sel]
+        open_[loc_d, cc_s, bb_s] = o_val[sel]
         C[loc_d, cc_s, bb_s] = c_val[sel]
         V[loc_d, cc_s, bb_s] = v_val[sel]
         A[loc_d, cc_s, bb_s] = a_val[sel]
 
-        feats = compute_block_features(O, C, V, A)
+        feats = compute_block_features(open_, C, V, A)
         for k, arr in feats.items():
             daily_bufs[k][blk_days] = arr
         n_done += D
@@ -369,11 +369,11 @@ def build_panels_from_store(
         block_days=20, begin_date=begin_d, end_date=end_d,
     ):
         # block 字段为 [D, B, C_store] → 转置为 [D, C_store, B] 以复用 compute_block_features
-        O = np.transpose(block["open"], (0, 2, 1)).astype(np.float32, copy=False)
+        open_ = np.transpose(block["open"], (0, 2, 1)).astype(np.float32, copy=False)
         C = np.transpose(block["close"], (0, 2, 1)).astype(np.float32, copy=False)
         V = np.transpose(block["volume"], (0, 2, 1)).astype(np.float32, copy=False)
         A = np.transpose(block["amount"], (0, 2, 1)).astype(np.float32, copy=False)
-        feats = compute_block_features(O, C, V, A)
+        feats = compute_block_features(open_, C, V, A)
         row_pairs = [(ki, cal_pos[int(d)]) for ki, d in enumerate(chunk_days) if int(d) in cal_pos]
         if not row_pairs:
             continue

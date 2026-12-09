@@ -463,7 +463,9 @@ def test_bl_view_direction():
     Sigma = np.cov(X, rowvar=False)
     mw = np.full(5, 0.2)
     mu0, _ = bl_posterior(Sigma, market_weights=mw, views=None)
-    P = np.zeros((1, 5)); P[0, 0] = 1.0; P[0, 1] = -1.0  # 观点：0 比 1 强
+    P = np.zeros((1, 5))
+    P[0, 0] = 1.0
+    P[0, 1] = -1.0  # 观点：0 比 1 强
     views = {"P": P, "q": np.array([0.005]), "Omega": np.array([[1e-5]])}
     mu1, _ = bl_posterior(Sigma, market_weights=mw, views=views)
     # 观点使 μ0 − μ1 相对方向增强（0 vs 1 的差变大）

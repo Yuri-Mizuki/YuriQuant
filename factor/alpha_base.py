@@ -309,12 +309,12 @@ def load_alpha_panels(cache, uni, index_code: str, warmup: int, end: int):
     def _panel(col: str) -> pd.DataFrame:
         return d.pivot(index="date", columns="code", values=col).sort_index()
 
-    o, h, l, c = _panel("open"), _panel("high"), _panel("low"), _panel("close")
+    o, h, lo, c = _panel("open"), _panel("high"), _panel("low"), _panel("close")
     v, amt = _panel("volume"), _panel("amount")
 
     if not bf.empty:
         f = bf.reindex(index=c.index, columns=c.columns).ffill()
-        for pnl in (o, h, l, c):
+        for pnl in (o, h, lo, c):
             pnl[:] = pnl.values * f.values
         # vwap = 均价 × 后复权因子（与价格同口径）
         vwap = (amt / v).replace([np.inf, -np.inf], np.nan) * f
@@ -332,7 +332,7 @@ def load_alpha_panels(cache, uni, index_code: str, warmup: int, end: int):
     except Exception as e:  # noqa: BLE001
         log.warning("行业面板不可用（%s），IndNeutralize 退化为恒等", str(e)[:80])
 
-    panels = {"open": o, "high": h, "low": l, "close": c,
+    panels = {"open": o, "high": h, "low": lo, "close": c,
               "volume": v, "amount": amt, "vwap": vwap}
     return panels, industry, c
 

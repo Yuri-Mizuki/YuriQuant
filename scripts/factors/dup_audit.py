@@ -323,13 +323,15 @@ def _resid_for(lib: FactorLibrary, name: str, top: str) -> tuple[float, float]:
         if scale <= 0:
             continue
         if float(np.std(resid)) / scale < 1e-6:       # 完全共线 → 无增量信息
-            ds.append(cd[t]); vs.append(0.0)
+            ds.append(cd[t])
+            vs.append(0.0)
             continue
         if np.std(rv) == 0:
             continue
         ic = float(np.corrcoef(ss_mod.rankdata(resid), ss_mod.rankdata(rv))[0, 1])
         if not np.isnan(ic):
-            ds.append(cd[t]); vs.append(ic)
+            ds.append(cd[t])
+            vs.append(ic)
     if len(vs) < 20:
         return float("nan"), float("nan")
     t, _se, _lag = nw_tstat(np.asarray(vs))

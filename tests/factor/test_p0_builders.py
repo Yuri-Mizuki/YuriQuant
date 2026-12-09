@@ -69,23 +69,23 @@ def test_intraday_compute_block_features_sanity():
     # 股票 0 单调上涨且放量，股票 1 单调下跌，股票 2 停牌（全 NaN）
     prices_up = np.linspace(10.0, 10.5, B, dtype=np.float32)
     prices_dn = np.linspace(10.5, 10.0, B, dtype=np.float32)
-    O = np.full((D, N, B), np.nan, dtype=np.float32)
+    open_ = np.full((D, N, B), np.nan, dtype=np.float32)
     C = np.full((D, N, B), np.nan, dtype=np.float32)
     V = np.full((D, N, B), np.nan, dtype=np.float32)
     A = np.full((D, N, B), np.nan, dtype=np.float32)
 
     for d in range(D):
-        O[d, 0, :] = prices_up
+        open_[d, 0, :] = prices_up
         C[d, 0, :] = prices_up * 1.001
         V[d, 0, :] = np.linspace(1000.0, 5000.0, B)
         A[d, 0, :] = V[d, 0, :] * C[d, 0, :]
 
-        O[d, 1, :] = prices_dn
+        open_[d, 1, :] = prices_dn
         C[d, 1, :] = prices_dn * 0.999
         V[d, 1, :] = np.full(B, 2000.0)
         A[d, 1, :] = V[d, 1, :] * C[d, 1, :]
 
-    feats = compute_block_features(O, C, V, A)
+    feats = compute_block_features(open_, C, V, A)
     # 股票 0 全部正收益 ⇒ RSJ == +1, up_vol_ratio == 1, pv_corr > 0.95
     assert feats["rsj"][0, 0] == pytest.approx(1.0, abs=1e-5)
     assert feats["up_vol_ratio"][0, 0] == pytest.approx(1.0, abs=1e-5)

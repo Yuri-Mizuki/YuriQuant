@@ -79,6 +79,12 @@ select = ["E", "F", "I"]
 # 中文注释/公式/日志常超 100 列，不强行折行；F/I 规则保持零告警
 ignore = ["E501"]
 
+[tool.ruff.lint.per-file-ignores]
+# 入口脚本 / 支线 / 单测含 sys.path 注入、pytest.importorskip 与分段导入
+"scripts/**/*.py" = ["E402"]
+"sideline/**/*.py" = ["E402"]
+"tests/**/*.py" = ["E402"]
+
 [tool.mypy]
 # 2026-10-19：从 3.10 改为 3.12 —— numpy 2.5 的 stub 使用 `type` 语句，
 # python_version=3.10 时 mypy 第一屏即语法错误、检查完全跑不起来。

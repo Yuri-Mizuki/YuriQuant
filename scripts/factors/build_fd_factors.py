@@ -316,7 +316,8 @@ def build_minute_factors(begin: int, end: int, want: set[str] | None,
     days = [d for d in store.all_days() if begin <= d <= end]
     if not days:
         raise RuntimeError(f"分钟面板在 {begin}-{end} 无交易日")
-    pick = (lambda n: want is None or n in want)
+    def pick(n: str) -> bool:
+        return want is None or n in want
     fields_needed: set[str] = set()
     if pick("fd_hf_cs"):
         fields_needed |= {"high", "low"}

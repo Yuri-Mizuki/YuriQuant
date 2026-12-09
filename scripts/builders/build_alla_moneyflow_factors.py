@@ -94,21 +94,21 @@ def _event_rolling(events: pd.DataFrame, cal_idx, codes,
 def _pit_lhb(lhb: pd.DataFrame, cal_idx, codes) -> dict:
     if lhb is None or lhb.empty:
         return {}
-    l = lhb.copy()
-    l["trade_date"] = common.to_datetime_col(l["trade_date"])
-    l["buy"] = pd.to_numeric(l.get("buy_amount"), errors="coerce")
-    l["sell"] = pd.to_numeric(l.get("sell_amount"), errors="coerce")
-    l = l.dropna(subset=["code", "trade_date", "buy"])
-    l["eff"] = l["trade_date"]
-    l["net"] = (l["buy"] - l["sell"].fillna(0.0))
+    df = lhb.copy()
+    df["trade_date"] = common.to_datetime_col(df["trade_date"])
+    df["buy"] = pd.to_numeric(df.get("buy_amount"), errors="coerce")
+    df["sell"] = pd.to_numeric(df.get("sell_amount"), errors="coerce")
+    df = df.dropna(subset=["code", "trade_date", "buy"])
+    df["eff"] = df["trade_date"]
+    df["net"] = (df["buy"] - df["sell"].fillna(0.0))
 
     # 当日净买额（取净额>0 on 上榜日；多席位取合计）
-    daily_net = (l.groupby(["code", "eff"], sort=False)["net"].sum()).reset_index()
+    daily_net = (df.groupby(["code", "eff"], sort=False)["net"].sum()).reset_index()
     net_panels = common.ffill_pit_multi(daily_net.rename(columns={"net": "lhb_net_buy"}),
                                   cal_idx, codes, ["lhb_net_buy"])
     # 20 日上榜次数 + 累计净额
-    cnt = _event_rolling(l, cal_idx, codes, "net", agg="sum", count=True)
-    net20 = _event_rolling(l, cal_idx, codes, "net", agg="sum")
+    cnt = _event_rolling(df, cal_idx, codes, "net", agg="sum", count=True)
+    net20 = _event_rolling(df, cal_idx, codes, "net", agg="sum")
     return {**net_panels, "lhb_count_20d": cnt["net"], "lhb_net_20d": net20["net"]}
 
 
