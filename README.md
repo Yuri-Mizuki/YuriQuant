@@ -105,7 +105,6 @@ YuriQuant/
 ## 文档导航
 
 - [scripts/README.md](scripts/README.md) — 可执行入口的用途与参数
-- [TODO.md](TODO.md) — 当前推进中的研究与工程事项
 
 ## 免责声明
 

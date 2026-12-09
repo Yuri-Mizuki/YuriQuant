@@ -30,6 +30,10 @@ reports/*
 !reports/README.md
 output/
 
+# 本地工作流文档（保留在本地，不进公开仓库）
+TODO.md
+AGENTS.md
+
 # Logs
 *.log
 # 一次性诊断输出（非日志）：stale panel 清单 / probe 摘要
