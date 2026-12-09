@@ -25,9 +25,8 @@ credentials*.yaml
 *.swp
 *.swo
 
-# Reports / outputs（只跟踪治理文档 reports/README.md；实验产物不进 git）
+# Reports / outputs（实验产物与内部索引不进 git）
 reports/*
-!reports/README.md
 output/
 
 # 本地工作流文档（保留在本地，不进公开仓库）
