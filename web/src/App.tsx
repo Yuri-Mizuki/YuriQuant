@@ -22,7 +22,7 @@ type Tab = "list" | "backtest" | "sim" | "picks" | "factors" | "ops";
 const NAV: { key: Tab; label: string; icon: typeof BarChart3 }[] = [
   { key: "list", label: "策略", icon: BarChart3 },
   { key: "factors", label: "因子", icon: Layers },
-  { key: "ops", label: "运维", icon: ShieldCheck },
+  { key: "ops", label: "监控", icon: ShieldCheck },
 ];
 
 const STRATEGY_TABS: Tab[] = ["list", "backtest", "sim", "picks"];
@@ -118,7 +118,10 @@ export function App() {
         </nav>
 
         <div className="sidebar-footer">
-          <span className="num">{overview?.generated_at?.slice(0, 16) || ""}</span>
+          <div className="footer-meta">
+            <span className="num">{overview?.generated_at?.slice(0, 16) || ""}</span>
+            <span title="前端构建时间；与 dist 目录一致说明已是最新产物">build {__BUILD_TIME__}</span>
+          </div>
           <button className="icon-btn" onClick={() => setDark((d) => !d)} aria-label="theme">
             {dark ? <Sun size={15} /> : <Moon size={15} />}
           </button>

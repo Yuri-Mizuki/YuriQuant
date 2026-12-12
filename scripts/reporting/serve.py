@@ -16,7 +16,9 @@ from __future__ import annotations
 import argparse
 import http.server
 import json
+import socket
 import socketserver
+import sys
 import urllib.parse
 import webbrowser
 from pathlib import Path
@@ -79,7 +81,30 @@ def _make_handler(dist_dir: Path, data_dir: Path):
             self.end_headers()
             self.wfile.write(payload)
 
+        def end_headers(self) -> None:
+            # HTML 必须每次回源校验。SimpleHTTPRequestHandler 对 .html 只发
+            # Last-Modified、不发 Cache-Control，Chrome 会走启发式缓存（约 10%
+            # 的「距上次修改时长」），于是前端重建后仍加载旧 index.html 与旧
+            # bundle，表现为「改了没生效 / 还是原来的页面」。
+            # 带 hash 的 assets 不需要处理，文件名变即天然失效。
+            if self.path == "/" or self.path.endswith(".html"):
+                sent = b"".join(getattr(self, "_headers_buffer", []))
+                if b"Cache-Control" not in sent:
+                    self.send_header("Cache-Control", "no-store, must-revalidate")
+            super().end_headers()
+
     return SiteHandler
+
+
+def _port_in_use(host: str, port: int) -> bool:
+    """端口上是否已有服务在监听（Windows 的 SO_REUSEADDR 允许重复绑定，
+    光靠 bind 失败判断不出来，必须主动连一次）。"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.4)
+    try:
+        return s.connect_ex((host, port)) == 0
+    finally:
+        s.close()
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -98,9 +123,23 @@ def main(argv: list[str] | None = None) -> None:
     if not (WEB_DIST / "index.html").exists():
         raise SystemExit(f"前端尚未构建：{WEB_DIST / 'index.html'} 不存在，请先运行 cd web && npm run build")
 
+    url = f"http://{args.host}:{args.port}"
+    # 必须挡在 TCPServer 之前：Windows 上 allow_reuse_address=True 会让第二个
+    # 实例也 bind 成功，于是旧进程继续接请求，表现为「重新启动还是旧页面」。
+    if _port_in_use(args.host, args.port):
+        # 退出码 3 专用于「端口已被占用」，让 bat 能区分「已在运行」和真正的
+        # 启动失败（后者才需要检查 YQ_PYTHON / Node）。
+        print(
+            f"{url} 已有控制台在运行。\n"
+            f"直接打开该地址即可；若确认是残留进程，可执行：\n"
+            f"  netstat -ano | findstr :{args.port}   # 查 PID\n"
+            f"  taskkill /PID <pid> /F",
+            file=sys.stderr,
+        )
+        raise SystemExit(3)
+
     handler = _make_handler(WEB_DIST, DEFAULT_OUT)
     socketserver.TCPServer.allow_reuse_address = True
-    url = f"http://{args.host}:{args.port}"
     with socketserver.TCPServer((args.host, args.port), handler) as httpd:
         print(f"YuriQuant 控制台已就绪：{url}（Ctrl+C 退出）")
         if args.open_browser:

@@ -24,6 +24,18 @@ function mountReportData(): Plugin {
 
 export default defineConfig({
   plugins: [react(), mountReportData()],
+  define: {
+    // 构建时间戳：写进侧栏底部，用来判断「浏览器里跑的是不是最新产物」。
+    // 本地控制台最容易踩的坑是旧 tab 里驻留的旧 JS，没有这个标记无法自证。
+    // 用本地时区，别用 toISOString（会显示 UTC，比北京时间少 8 小时）。
+    __BUILD_TIME__: JSON.stringify(
+      (() => {
+        const d = new Date();
+        const p = (n: number) => String(n).padStart(2, "0");
+        return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+      })(),
+    ),
+  },
   build: {
     outDir: "dist",
     sourcemap: false,

@@ -6,8 +6,8 @@ import { StrategyHeader, type StrategyMode } from "../components/StrategyHeader"
 import { AccountMetrics, HoldingsTable, accountMetaLine } from "../components/AccountPanel";
 import type { LiveAccount, OverviewData } from "../types";
 import { fmtPct, fmtSignedPct, signClass } from "../utils/format";
-import { DOWN, UP } from "../utils/colors";
-import { rangeStats, SIM_RANGES, sliceRange, type RangeKey } from "../utils/series";
+import { DOWN, MUTED, UP } from "../utils/colors";
+import { excessOf, rangeStats, SIM_RANGES, sliceRange, type RangeKey } from "../utils/series";
 
 interface Props {
   strategyKey: string;
@@ -38,11 +38,19 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
   const equity = account.equity;
   const slicedEq = useMemo(() => {
     if (!equity?.dates.length) return null;
-    return sliceRange({ dates: equity.dates, values: equity.values, dd: equity.dd }, range);
+    return sliceRange(
+      { dates: equity.dates, values: equity.values, dd: equity.dd, bench: equity.bench },
+      range,
+    );
   }, [equity, range]);
 
   const eqStats = useMemo(
     () => (slicedEq ? rangeStats(slicedEq.values, slicedEq.dates) : null),
+    [slicedEq],
+  );
+
+  const benchStats = useMemo(
+    () => (slicedEq?.bench ? rangeStats(slicedEq.bench, slicedEq.dates) : null),
     [slicedEq],
   );
 
@@ -99,6 +107,15 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
             : undefined,
         },
         {
+          name: `基准 · ${equity?.bench_label || "全A等权"}`,
+          type: "line",
+          data: (slicedEq.bench || []).map(fmtPoint),
+          showSymbol: false,
+          lineStyle: { width: 1.4, color: MUTED, type: "dashed" },
+          itemStyle: { color: MUTED },
+          z: 1,
+        },
+        {
           name: "回撤",
           type: "line",
           xAxisIndex: 1,
@@ -128,7 +145,7 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
       <AccountMetrics account={account} eqStats={eqStats} />
 
       {equityOption && (
-        <Panel title="历史收益 · 回撤" extra="含现金与交易成本 · 绿点为最大回撤起止">
+        <Panel title="历史收益 · 回撤" extra="含现金与交易成本 · 虚线为基准 · 绿点为最大回撤起止">
           <div className="chart-toolbar">
             <div className="chart-toolbar-left">
               <Seg items={SIM_RANGES} value={range} onChange={setRange} />
@@ -148,6 +165,16 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
             )}
           </div>
           <EChart option={equityOption} height={380} dark={dark} />
+          {eqStats && (
+            <div className="meta num" style={{ marginTop: 6 }}>
+              账户 {fmtSignedPct(eqStats.ret)} · 基准（{equity?.bench_label || "全A等权"}）{" "}
+              {fmtSignedPct(benchStats?.ret)} · 超额{" "}
+              {fmtSignedPct(excessOf(eqStats.ret, benchStats?.ret ?? null))}
+              <span style={{ marginLeft: 8, opacity: 0.7 }}>
+                （超额按 (1+账户)/(1+基准)-1，两条线均以区间首日归一）
+              </span>
+            </div>
+          )}
         </Panel>
       )}
 

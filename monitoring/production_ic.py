@@ -73,6 +73,13 @@ log = logging.getLogger("monitoring.production_ic")
 PRED_STEM = "ens_h1h5__h1"
 #: 组合名义分位（与出榜链 frac 一致：Top 10%）
 TOP_FRAC = 0.10
+#: 监控同时输出的 forward horizon（交易日）。只保留与调仓频率有对应关系的档位：
+#: h=1 是日频衰减探针；h=10 是「两周持有期」口径（rev6 起 breadth 周频 W，10D 仍用于
+#: 看两周尺度的信号衰减）；h=20 对齐月频（``yqcore-focus-k15/k8`` M）。
+#: h=5 无对应策略，不产出、不展示。
+HORIZONS = (1, 10, 20)
+#: 主展示口径（10 个交易日 = 两周持有期）
+PRIMARY_H = 10
 #: 风格协变量键（与 ``_base/cov_*.parquet`` 对齐）
 STYLE_KEYS = ("size", "mom", "vol", "turn")
 INDUSTRY_KEY = "industry"
@@ -151,13 +158,20 @@ def _neutralize_style(score: pd.DataFrame, cov: dict[str, pd.DataFrame],
 
 
 def _combine(*panels: pd.DataFrame | None) -> pd.DataFrame:
-    """纵向拼接若干面板，后出现者覆盖先出现者的同名日期。"""
+    """纵向拼接若干面板，后出现者覆盖先出现者，但 **NaN 不覆盖有效值**。
+
+    实盘段面板从 ``live_begin`` 起算，``mom``/``vol``/``turn`` 的 20 日滚动窗口
+    在头 20 行必然是 NaN。若让这些 NaN 直接覆盖历史段的同名日期，风格暴露曲线
+    会断开一段（实测 2026-06-01~06-29），中性化也会因缺协变量而失真。
+    """
     keep = [p for p in panels if p is not None and not p.empty]
     if not keep:
         return pd.DataFrame()
     keys = sorted({k for p in keep for k in p.columns})
-    out = pd.concat([p.reindex(columns=keys) for p in keep], axis=0)
-    return out[~out.index.duplicated(keep="last")].sort_index()
+    out = keep[-1].reindex(columns=keys)
+    for prev in reversed(keep[:-1]):
+        out = out.combine_first(prev.reindex(columns=keys))
+    return out.sort_index()
 
 
 # ---------------------------------------------------------------------------
@@ -416,13 +430,23 @@ def compute_metrics(score: pd.DataFrame, close: pd.DataFrame,
     """
     # 停牌/退市边缘可能让 pct_change 产出 ±inf；不清洗会污染组合均值
     # （实测 2026-09-16 截面 top_excess 曾出现 -inf）。
-    fwd = close.pct_change(fill_method=None).shift(-1)
-    fwd = fwd.replace([np.inf, -np.inf], np.nan)
-    ic_raw = daily_rank_ic(score, fwd)
-
+    # 多 horizon 逐档算完即释放，避免同时驻留 4 份 2000×5800 面板。
     keys_all = tuple(k for k in (*STYLE_KEYS, INDUSTRY_KEY) if k in cov)
     resid = _neutralize_style(score, cov, keys_all)
-    ic_neu = daily_rank_ic(resid, fwd)
+    ic_raw_by_h: dict[int, pd.Series] = {}
+    ic_neu_by_h: dict[int, pd.Series] = {}
+    fwd: pd.DataFrame | None = None
+    for h in HORIZONS:
+        f = (close.shift(-h) / close - 1).replace([np.inf, -np.inf], np.nan)
+        ic_raw_by_h[h] = daily_rank_ic(score, f)
+        ic_neu_by_h[h] = daily_rank_ic(resid, f)
+        if h == 1:
+            fwd = f
+        else:
+            del f
+    assert fwd is not None
+    ic_raw = ic_raw_by_h[1]
+    ic_neu = ic_neu_by_h[1]
     ic_ind = daily_rank_ic(_neutralize_style(score, cov, (INDUSTRY_KEY,)), fwd)
     mono = _monotonicity(score, fwd)
 
@@ -467,6 +491,11 @@ def compute_metrics(score: pd.DataFrame, close: pd.DataFrame,
             "top_ret": float(_r.reindex(top).mean()) if len(_r) else np.nan,
             "univ_ret": float(_r.mean()) if len(_r) else np.nan,
         }
+        for h in HORIZONS:
+            if h == 1:
+                continue
+            row[f"ic_raw_h{h}"] = ic_raw_by_h[h].get(d, np.nan)
+            row[f"ic_neutral_h{h}"] = ic_neu_by_h[h].get(d, np.nan)
         row["top_excess"] = (
             row["top_ret"] - row["univ_ret"] if row["top_ret"] == row["top_ret"] else np.nan)
         if row["ic_raw"] == row["ic_raw"] and abs(row["ic_raw"]) > 1e-9 \
@@ -517,6 +546,21 @@ def summarize(df: pd.DataFrame, window: int = 60) -> dict:
         out[f"{col}_full"] = base["ic_mean_full"]
         out[f"{col}_recent"] = base["ic_mean_recent"]
         out[f"{col}_t_nw"] = base["ic_t_nw_recent"]
+    # 多 horizon：h=1 沿用上面无后缀的键名，其余加 _h{h} 后缀。
+    # 主展示口径（PRIMARY_H）与月频口径（20）都要有，前端才不用二选一。
+    for h in HORIZONS:
+        if h == 1:
+            continue
+        for stem in ("ic_raw", "ic_neutral"):
+            col = f"{stem}_h{h}"
+            if col not in df.columns:
+                continue
+            s = df.set_index("predict_date")[col].dropna()
+            if not len(s):
+                continue
+            b = monitor_ic_series(s, window=window)
+            out[f"{stem}_h{h}_full"] = b["ic_mean_full"]
+            out[f"{stem}_h{h}_recent"] = b["ic_mean_recent"]
     ex = df["top_excess"].dropna()
     if len(ex):
         out["top_excess_recent"] = float(ex.tail(window).mean())
@@ -659,6 +703,26 @@ def build_production_ic_payload(
         if c in tail_curve.columns:
             series[f"z_{k}"] = [_safe_num(v, 3) for v in tail_curve[c]]
 
+    # 多 horizon 滚动均值：20 日看拐点、60 日看趋势，两条都画。
+    # 先在「有效值序列」上滚动再回贴：h=10/20 末端有 10/20 个 NaN，直接在
+    # 全序列上 rolling 会让窗口只剩 5~10 个点也算出均值，画出一段假的右延尾。
+    for h in HORIZONS:
+        col = "ic_raw" if h == 1 else f"ic_raw_h{h}"
+        if col not in d.columns:
+            continue
+        valid = d[col].dropna()
+        d[f"ic_h{h}_ma20"] = valid.rolling(20, min_periods=5).mean().reindex(d.index)
+        d[f"ic_h{h}_ma60"] = valid.rolling(60, min_periods=15).mean().reindex(d.index)
+        tail = d.tail(curve_days)
+        series[f"ic_h{h}_ma20"] = [_safe_num(v) for v in tail[f"ic_h{h}_ma20"]]
+        series[f"ic_h{h}_ma60"] = [_safe_num(v) for v in tail[f"ic_h{h}_ma60"]]
+        # h=10/20 的 forward 需要未来 10/20 个交易日 ⇒ 曲线天然右端滞后，
+        # 前端必须标出各自的有效末日，否则会被误读成「数据断了」。
+        valid = d.loc[d[col].notna(), "predict_date"]
+        series[f"ic_h{h}_last_date"] = (
+            valid.iloc[-1].strftime("%Y-%m-%d") if len(valid) else None)
+    series["horizons"] = list(HORIZONS)
+
     # 最近 N 个截面明细（倒序）
     recent = []
     for _, r in d.tail(recent_rows).iloc[::-1].iterrows():
@@ -668,6 +732,8 @@ def build_production_ic_payload(
             "n_hold": int(r["n_hold"]) if pd.notna(r.get("n_hold")) else None,
             "ic_raw": _safe_num(r.get("ic_raw")),
             "ic_neutral": _safe_num(r.get("ic_neutral")),
+            "ic_raw_h10": _safe_num(r.get("ic_raw_h10")),
+            "ic_raw_h20": _safe_num(r.get("ic_raw_h20")),
             "mktcap_spearman": _safe_num(r.get("signal_mktcap_spearman"), 3),
             "top_excess": _safe_num(r.get("top_excess")),
             "z_size": _safe_num(r.get("z_size"), 3),
@@ -678,6 +744,24 @@ def build_production_ic_payload(
 
     last = d.iloc[-1]
     n_live = int((d["source"] == "live").sum()) if "source" in d.columns else len(d)
+    kpis: dict[str, Any] = {
+        "ic_raw_full": _safe_num(s.get("ic_raw_full")),
+        "ic_raw_recent": _safe_num(s.get("ic_raw_recent")),
+        "ic_raw_t_nw": _safe_num(s.get("ic_raw_t_nw"), 2),
+        "ic_neutral_full": _safe_num(s.get("ic_neutral_full")),
+        "ic_neutral_recent": _safe_num(s.get("ic_neutral_recent")),
+        "top_excess_full": _safe_num(s.get("top_excess_full")),
+        "top_excess_recent": _safe_num(s.get("top_excess_recent")),
+        "mktcap_drift_full": _safe_num(s.get("mktcap_drift_full"), 3),
+        "mktcap_drift_recent": _safe_num(s.get("mktcap_drift_recent"), 3),
+        "primary_h": PRIMARY_H,
+    }
+    for h in HORIZONS:
+        if h == 1:
+            continue
+        for stem in ("ic_raw", "ic_neutral"):
+            for part in ("full", "recent"):
+                kpis[f"{stem}_h{h}_{part}"] = _safe_num(s.get(f"{stem}_h{h}_{part}"))
     return {
         "available": True,
         "status": status,
@@ -687,17 +771,7 @@ def build_production_ic_payload(
         "n_days_total": int(len(d)),
         "n_days_eval": int(s.get("n_days", 0)),
         "n_days_live": n_live,
-        "kpis": {
-            "ic_raw_full": _safe_num(s.get("ic_raw_full")),
-            "ic_raw_recent": _safe_num(s.get("ic_raw_recent")),
-            "ic_raw_t_nw": _safe_num(s.get("ic_raw_t_nw"), 2),
-            "ic_neutral_full": _safe_num(s.get("ic_neutral_full")),
-            "ic_neutral_recent": _safe_num(s.get("ic_neutral_recent")),
-            "top_excess_full": _safe_num(s.get("top_excess_full")),
-            "top_excess_recent": _safe_num(s.get("top_excess_recent")),
-            "mktcap_drift_full": _safe_num(s.get("mktcap_drift_full"), 3),
-            "mktcap_drift_recent": _safe_num(s.get("mktcap_drift_recent"), 3),
-        },
+        "kpis": kpis,
         "mktcap_drift_yearly": s.get("mktcap_drift_yearly", {}),
         "alerts": alerts,
         "series": series,

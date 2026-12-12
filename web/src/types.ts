@@ -123,7 +123,14 @@ export interface LiveAccount {
     orders: Record<string, unknown>[];
   }[];
   trades?: { date: string; rows: Record<string, unknown>[] }[];
-  equity?: { dates: string[]; values: (number | null)[]; dd: (number | null)[] };
+  equity?: {
+    dates: string[];
+    values: (number | null)[];
+    dd: (number | null)[];
+    /** 基准净值，与 dates 对齐、以账户首日归一为 1.0 */
+    bench?: (number | null)[];
+    bench_label?: string;
+  };
 }
 
 export interface LiveData {
@@ -227,6 +234,15 @@ export interface ProductionIcData {
     top_excess_recent?: number | null;
     mktcap_drift_full?: number | null;
     mktcap_drift_recent?: number | null;
+    primary_h?: number;
+    ic_raw_h10_full?: number | null;
+    ic_raw_h10_recent?: number | null;
+    ic_raw_h20_full?: number | null;
+    ic_raw_h20_recent?: number | null;
+    ic_neutral_h10_full?: number | null;
+    ic_neutral_h10_recent?: number | null;
+    ic_neutral_h20_full?: number | null;
+    ic_neutral_h20_recent?: number | null;
   };
   mktcap_drift_yearly?: Record<string, number>;
   alerts: MonitoringAlert[];
@@ -237,6 +253,16 @@ export interface ProductionIcData {
     ic_neu_ma20: (number | null)[];
     ic_neu_ma60: (number | null)[];
     mktcap_drift_ma20: (number | null)[];
+    ic_h1_ma20?: (number | null)[];
+    ic_h1_ma60?: (number | null)[];
+    ic_h10_ma20?: (number | null)[];
+    ic_h10_ma60?: (number | null)[];
+    ic_h20_ma20?: (number | null)[];
+    ic_h20_ma60?: (number | null)[];
+    ic_h1_last_date?: string | null;
+    ic_h10_last_date?: string | null;
+    ic_h20_last_date?: string | null;
+    horizons?: number[];
     z_size?: (number | null)[];
     z_mom?: (number | null)[];
     z_vol?: (number | null)[];
@@ -248,6 +274,8 @@ export interface ProductionIcData {
     n_hold?: number | null;
     ic_raw?: number | null;
     ic_neutral?: number | null;
+    ic_raw_h10?: number | null;
+    ic_raw_h20?: number | null;
     mktcap_spearman?: number | null;
     top_excess?: number | null;
     z_size?: number | null;
