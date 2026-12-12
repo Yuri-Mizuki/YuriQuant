@@ -145,7 +145,7 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
       <AccountMetrics account={account} eqStats={eqStats} />
 
       {equityOption && (
-        <Panel title="历史收益 · 回撤" extra="含现金与交易成本 · 虚线为基准 · 绿点为最大回撤起止 · 首点为建仓基准日（空仓）">
+        <Panel title="历史收益 · 回撤" extra="含现金与交易成本 · 虚线为基准 · 绿点为最大回撤起止">
           <div className="chart-toolbar">
             <div className="chart-toolbar-left">
               <Seg items={SIM_RANGES} value={range} onChange={setRange} />
@@ -167,12 +167,9 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
           <EChart option={equityOption} height={380} dark={dark} />
           {eqStats && (
             <div className="meta num" style={{ marginTop: 6 }}>
-              区间内账户 {fmtSignedPct(eqStats.ret)} · 基准（{equity?.bench_label || "全A等权"}）{" "}
+              账户 {fmtSignedPct(eqStats.ret)} · 基准（{equity?.bench_label || "全A等权"}）{" "}
               {fmtSignedPct(benchStats?.ret)} · 超额{" "}
               {fmtSignedPct(excessOf(eqStats.ret, benchStats?.ret ?? null))}
-              <span style={{ marginLeft: 8, opacity: 0.7 }}>
-                （超额按 (1+账户)/(1+基准)-1，两条线均以区间首日归一）
-              </span>
             </div>
           )}
         </Panel>
