@@ -482,9 +482,11 @@ def _trim_pre_invest_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     画进曲线只会把累计收益摊平、年化被日历天数稀释，读起来像"策略不赚钱"。
     只裁**开头**连续的空仓段；中途空仓（如 overlay 全减仓）保留。
 
-    注意：``nav`` 是**绝对**净值（1.0 = 本金），不是从建仓日起归一的。裁剪只改
-    曲线的起点，不改账面基准——首点 1.0348 表示"建仓当天收盘已浮盈 3.48%"。
-    因此 ``meta.since`` 仍取账本的账户起始日，累计收益口径才是"自本金"。
+    保留**一个**空仓日作为基线锚点（``rows[i-1]``）：``nav`` 是绝对净值（1.0=本金），
+    建仓当天往往已经带着盈亏（breadth 12-08 开盘建仓、收盘 +3.48%）。若把基线一起
+    裁掉，曲线首点就是 1.0348，任何"首点归一"的读法都会把这 3.48pp 抹掉，
+    4.76% 的账户收益会显示成 1.23%。留一个 1.0 的锚点，图上、顶部指标、区间统计
+    才对得上同一个数。
     """
     for i, r in enumerate(rows):
         try:
@@ -492,7 +494,7 @@ def _trim_pre_invest_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         except (TypeError, ValueError):
             return rows           # 老产物无该列：不动，避免误删有效历史
         if inv > 0:
-            return rows[i:]
+            return rows[max(i - 1, 0):]   # 留一个 1.0 的空仓基线，别把建仓日盈亏吃掉
     return rows
 
 

@@ -171,7 +171,7 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
               {fmtSignedPct(benchStats?.ret)} · 超额{" "}
               {fmtSignedPct(excessOf(eqStats.ret, benchStats?.ret ?? null))}
               <span style={{ marginLeft: 8, opacity: 0.7 }}>
-                （超额按 (1+账户)/(1+基准)-1，两条线均以区间首日归一，故不含建仓首日盈亏）
+                （超额按 (1+账户)/(1+基准)-1，两条线均以区间首日归一）
               </span>
             </div>
           )}
