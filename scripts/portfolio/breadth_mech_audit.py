@@ -5,9 +5,10 @@ B：宽度 ∈ {5, 8, 10, 15, 20}% × 频率 ∈ {M, 2W, W}，λ=.5、无 overla
 C：候选臂加阶梯 overlay（topping-guard），21 相位。
 D：稳健性门 —— 子区间（2019-23 / 2024-26）、成本 36/45bp、native 2e6 整手、容量。
 E：缓冲带 exit ∈ {0.25, 0.30, 0.40, 0.50} 复核（8% W 为主，15% W 补 0.30）。
+H：权重方案体检 —— 等权 vs 三种温和倾斜（rank / inv_vol / softmax）。（2026-12-12）
 
 用法：
-    python -m scripts.portfolio.breadth_mech_audit --stage a|b|c|d|e
+    python -m scripts.portfolio.breadth_mech_audit --stage a|b|c|d|e|h
 
 产物只落 reports/breadth_mech_audit/。口径：production（27bp 时变 / T+1 open / 1e6 无整手）。
 """
@@ -67,6 +68,102 @@ def _ctx_with(ctx: cal.CaliberContext, panel: pd.DataFrame, name: str) -> cal.Ca
     panel = panel.reindex(index=ctx.pred.index, columns=ctx.pred.columns)
     return dataclasses.replace(ctx, pred=panel, signal=name,
                                fingerprint=cal.fingerprint_panel(panel))
+
+
+class TiltBufferedTopFrac(BufferedTopFracLongOnly):
+    """等权缓冲带 + 权重倾斜（研究用，不参与生产）。
+
+    持仓**集合**完全由父类决定（缓冲带只吃排名，不看权重），本类只把
+    ``1/n`` 换成倾斜分布 ⇒ 与等权臂的差异是干净的"仅权重"对照。
+    ``equal`` 走原路径，保证自检时与生产逐位一致。
+
+    三种倾斜都刻意做**温和**：focus 档实测过把权重压给头部（softmax 给第一名
+    40%）会亏 2.7~14.9pp，这里测的是"轻微偏心"有没有用，而不是再验一次极端集中。
+    """
+
+    def __init__(self, frac_entry: float, frac_exit: float, scheme: str,
+                 vol60: pd.DataFrame | None = None):
+        super().__init__(frac_entry, frac_exit)
+        self.scheme = scheme
+        self.vol60 = vol60
+        self.name = f"buffered_{frac_entry:.2f}_{frac_exit:.2f}_{scheme}"
+
+    def get_weights_at(self, date: pd.Timestamp, factor_values: pd.Series) -> pd.Series:
+        eq = super().get_weights_at(date, factor_values)   # 维护 _prev + 等权
+        if eq.empty or self.scheme == "equal":
+            return eq
+        codes = eq.index
+        vals = factor_values.reindex(codes).astype(float)
+
+        if self.scheme == "rank_tilt":
+            # 组合内排名线性倾斜：最好 1.25×、最差 0.75×（幅度 ±25%）
+            pct = vals.rank(pct=True, method="first")
+            raw = 0.75 + 0.5 * (pct - 0.5) * 2.0
+        elif self.scheme == "inv_vol":
+            # 1/60日波动，权重夹在中位数 ±60% 内，防单票波动异常被放大
+            v = (self.vol60.loc[date].reindex(codes) if (
+                self.vol60 is not None and date in self.vol60.index)
+                else pd.Series(np.nan, index=codes))
+            v = v.astype(float).replace(0.0, np.nan)
+            v = v.fillna(v.median())
+            raw = 1.0 / v
+            med = raw.median()
+            raw = raw.clip(med * 0.6, med * 1.6)
+        elif self.scheme == "softmax_mild":
+            # 温和提权头部：exp(0.25·z)，z 截断 ±3，权重夹在均值 0.5~1.8 倍
+            z = (vals - vals.mean()) / (vals.std(ddof=0) or 1.0)
+            raw = np.exp(0.25 * z.clip(-3.0, 3.0))
+            m = float(raw.mean())
+            raw = raw.clip(m * 0.5, m * 1.8)
+        else:
+            raise ValueError(f"未知倾斜方案 {self.scheme!r}")
+
+        raw = raw.replace([np.inf, -np.inf], np.nan).fillna(1.0)
+        if not np.isfinite(raw.sum()) or raw.sum() <= 0:
+            return eq
+        return raw / raw.sum()
+
+
+def _concentration(res, ctx, freq: str) -> dict:
+    """调仓日的单票最大权重与有效只数（1/Σw²），用来看倾斜到底改变了多少集中度。"""
+    wh = res.weights_history
+    if wh is None or wh.empty:
+        return {"w_max": float("nan"), "n_eff": float("nan")}
+    reb = set(cal.next_day_rebalance(ctx.pred.index, freq=freq))
+    whr = wh.loc[[d for d in wh.index if d in reb]]
+    if whr.empty:
+        return {"w_max": float("nan"), "n_eff": float("nan")}
+    mat = whr.to_numpy(dtype=float)
+    mat = mat[mat.sum(axis=1) > 0]
+    if mat.size == 0:
+        return {"w_max": float("nan"), "n_eff": float("nan")}
+    # overlay 会把整体仓位缩到 0.8/0.6，Σw<1 时 1/Σw² 会把有效只数虚增，
+    # 先归一成"股票内部的相对权重"再算集中度。
+    mat = mat / mat.sum(axis=1, keepdims=True)
+    return {"w_max": float(mat.max(axis=1).mean()),
+            "n_eff": float((1.0 / np.square(mat).sum(axis=1)).mean())}
+
+
+def _run_arm_tilt(ctx, cost, frac: float, freq: str, phase: int, scheme: str,
+                  vol60: pd.DataFrame | None) -> tuple[dict, object]:
+    signal_days, inner_exec = overlay_plan(
+        ctx.pred.index, freq=freq, overlay_id="topping-guard",
+        execution="open", phase=phase)
+    strat = wrap(TiltBufferedTopFrac(frac, EXIT, scheme, vol60), "topping-guard",
+                 inner_dates=inner_exec)
+    bt = cal.VectorBacktest(strategy=strat, rebalance_freq=freq,
+                            initial_capital=CAP, costs=cost)
+    res = cal.run_once(bt, ctx, "open", price_panel=None, lot_size=None,
+                       freq=freq, phase=phase, signal_days=signal_days)
+    m = cal.metrics_row(res, CAP)
+    row = {
+        "ann": m["ann"], "sharpe": m["sharpe"], "sharpe_arith": m["sharpe_arith"],
+        "t_stat": m["sharpe_t_stat"], "max_dd": m["max_dd"],
+        "turnover": m["turnover"], "cost_bp": m["cost_bp"],
+        "n_active": m["n_active"],
+    }
+    row.update(_concentration(res, ctx, freq))
+    return row, res
 
 
 def _run_arm(ctx, cost, frac: float, freq: str, phase: int) -> dict:
@@ -576,15 +673,45 @@ def stage_g(ctx, cost) -> None:
     print(s.to_string(index=False, float_format=lambda v: f"{v:.4f}"), flush=True)
 
 
+def stage_h(ctx, cost, phases: int = 3) -> None:
+    """权重方案体检：等权 vs rank_tilt / inv_vol / softmax_mild（8% W + 阶梯 overlay）。
+
+    只跑前 ``phases`` 个相位做**低成本筛查**：同向再上 21 相位，反向即止。
+    判据与其余阶段一致 —— 看配对 Δ 的跨相位一致性，不取单格最大值。
+    """
+    arms = ("equal", "rank_tilt", "inv_vol", "softmax_mild")
+    rows = []
+    for scheme in arms:
+        t0 = time.time()
+        for phase in range(phases):
+            r, _ = _run_arm_tilt(ctx, cost, 0.08, "W", phase, scheme, ctx.vol60)
+            r.update({"arm": scheme, "frac": 0.08, "freq": "W", "phase": phase})
+            rows.append(r)
+        print(json.dumps({"stage": "h", "arm": scheme,
+                          "sec": round(time.time() - t0, 1)}, ensure_ascii=False),
+              flush=True)
+    df = pd.DataFrame(rows)
+    df.to_csv(OUT / "stage_h_phase.csv", index=False)
+    s = _summarize(df, "equal")
+    s.to_csv(OUT / "stage_h_summary.csv", index=False)
+    print(s.to_string(index=False, float_format=lambda v: f"{v:.4f}"), flush=True)
+    c = df.groupby("arm", sort=False).agg(w_max=("w_max", "mean"),
+                                          n_eff=("n_eff", "mean")).reset_index()
+    c.to_csv(OUT / "stage_h_concentration.csv", index=False)
+    print(c.to_string(index=False, float_format=lambda v: f"{v:.4f}"), flush=True)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stage", choices=["a", "b", "c", "d", "e", "f", "g"], required=True)
-    ap.add_argument("--phases", type=int, default=PHASES,
-                    help="相位个数（native 等执行层检验可只跑前几个）")
+    ap.add_argument("--stage", choices=["a", "b", "c", "d", "e", "f", "g", "h"],
+                    required=True)
+    ap.add_argument("--phases", type=int, default=None,
+                    help="相位个数（默认 a~g 全 21；h 阶段默认只跑 3 个做筛查）")
     ap.add_argument("--part", default="all",
                     choices=["all", "subperiod", "cost", "native", "capacity"],
                     help="d 阶段的分段（中断后可续跑，已完成的臂自动跳过）")
     args = ap.parse_args(argv)
+    n_phases = args.phases if args.phases is not None else (3 if args.stage == "h" else PHASES)
     OUT.mkdir(parents=True, exist_ok=True)
     ctx, cost, fast, slow = _load_base()
     print(f"# {ctx.pred.index.min().date()}..{ctx.pred.index.max().date()} "
@@ -596,13 +723,15 @@ def main(argv=None) -> int:
     elif args.stage == "c":
         stage_c(ctx, cost)
     elif args.stage == "d":
-        stage_d(ctx, cost, part=args.part, phases=args.phases)
+        stage_d(ctx, cost, part=args.part, phases=n_phases)
     elif args.stage == "e":
         stage_e(ctx, cost)
     elif args.stage == "f":
         stage_f(ctx, cost, fast, slow)
-    else:
+    elif args.stage == "g":
         stage_g(ctx, cost)
+    else:
+        stage_h(ctx, cost, phases=n_phases)
     return 0
 
 
