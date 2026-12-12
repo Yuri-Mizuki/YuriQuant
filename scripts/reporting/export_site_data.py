@@ -474,6 +474,24 @@ def _ledger_trade_history(trades_csv: Path, limit: int = 120) -> list[dict[str, 
     return [{"date": d, "rows": by_date[d]} for d in reversed(dates)]
 
 
+def _trim_pre_invest_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """去掉建仓前的全现金日（``invested_ratio == 0``），净值曲线从建仓当天起画。
+
+    账本从账户起始日就开始记日净值，但要等到**第一个调仓锚点**才有仓位，
+    中间这段净值恒为 1.0（breadth rev6 重建后曾出现 12-01~12-07 共 6 个空仓日）。
+    画进曲线只会把累计收益摊平、年化被日历天数稀释，读起来像"策略不赚钱"。
+    只裁**开头**连续的空仓段；中途空仓（如 overlay 全减仓）保留。
+    """
+    for i, r in enumerate(rows):
+        try:
+            inv = float(r.get("invested_ratio"))
+        except (TypeError, ValueError):
+            return rows           # 老产物无该列：不动，避免误删有效历史
+        if inv > 0:
+            return rows[i:]
+    return rows
+
+
 def _build_paper_account(
     tier: str,
     label: str,
@@ -487,10 +505,10 @@ def _build_paper_account(
         return None
     pm = _read_json(pmeta_file) or {}
     ds = str(pm.get("asof", "")).replace("-", "")
-    eq_rows = [
+    eq_rows = _trim_pre_invest_rows([
         r for r in _read_csv_records(paper_dir / f"equity_{tier}.csv")
         if str(r.get("date", "")) >= str(pm.get("since", ""))
-    ]
+    ])
     paper_trades = _ledger_trade_history(paper_dir / f"trades_{tier}.csv")
     return {
         "key": tier,
@@ -515,7 +533,7 @@ def _build_paper_account(
             "signal_lag_days": pm.get("signal_lag_days"),
             "signal_missing_n": pm.get("signal_missing_n"),
             "signal_missing_dates": pm.get("signal_missing_dates"),
-            "since": pm.get("since"),
+            "since": (str(eq_rows[0].get("date")) if eq_rows else pm.get("since")),
             "ann": pm.get("ann"),
             "vol": pm.get("vol"),
             "sharpe": pm.get("sharpe"),

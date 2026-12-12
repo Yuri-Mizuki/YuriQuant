@@ -43,6 +43,10 @@ export function accountMetricItems(acc: LiveAccount, eqStats?: ReturnType<typeof
     const mddSub =
       eqStats?.mddStart && eqStats?.mddEnd ? `${eqStats.mddStart.slice(2)} ~ ${eqStats.mddEnd.slice(2)}` : undefined;
     const totalRet = eqStats?.ret ?? (typeof acc.meta.portfolio_ret === "number" ? acc.meta.portfolio_ret : null);
+    // 样本太短时不给年化/夏普：新账户只有几个点时，(1+r)^(252/n)-1 会算出
+    // 四位数年化，夏普更是纯噪声。累计收益与回撤仍然可信，照常展示。
+    const eqN = acc.equity?.values?.length ?? 0;
+    const enough = eqN >= 20;
     return [
       {
         label: "累计收益",
@@ -52,16 +56,20 @@ export function accountMetricItems(acc: LiveAccount, eqStats?: ReturnType<typeof
       },
       ...(eqStats
         ? [
-            {
-              label: "年化收益",
-              value: fmtSignedPct(eqStats.ann, 1),
-              tone: signClass(eqStats.ann) as MetricItem["tone"],
-            },
-            { label: "夏普比率", value: fmtNum(eqStats.sharpe, 2) },
+            ...(enough
+              ? [
+                  {
+                    label: "年化收益",
+                    value: fmtSignedPct(eqStats.ann, 1),
+                    tone: signClass(eqStats.ann) as MetricItem["tone"],
+                  },
+                  { label: "夏普比率", value: fmtNum(eqStats.sharpe, 2) },
+                ]
+              : []),
             {
               label: "最大回撤",
               value: eqStats.mdd == null ? "—" : fmtPct(Math.abs(eqStats.mdd), 1),
-              sub: mddSub,
+              sub: enough ? mddSub : `${eqN} 日样本 · 年化/夏普待满 20 日`,
             },
           ]
         : []),
