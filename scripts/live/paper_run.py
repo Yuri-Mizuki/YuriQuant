@@ -64,7 +64,8 @@ ALL_YQCORE_TIERS: tuple[str, ...] = (
     "yqcore-focus-k15",
     "yqcore-breadth",
 )
-#: 模拟盘默认本金（广度档 600+ 票需 1,000 万避免整手现金空置；不改 registry 里的回测 native 口径）
+#: 模拟盘默认本金（广度档 ~340 票 × 3 万/票；1,000 万是刻意高于回测 native 2e6 的宽松值，
+#: 让整手现金空置不干扰周频推进。不改 registry 里的回测 native 口径）
 PAPER_DEFAULT_CAPITAL: dict[str, float] = {
     **YQCORE_NATIVE_CAPITAL,
     "yqcore-breadth": 1.0e7,

@@ -197,6 +197,28 @@ def _bench_eqw_nav() -> dict[str, Any]:
     }
 
 
+def _bench_aligned(dates: list[str]) -> list[float | None]:
+    """全A等权基准净值，对齐到给定日期并以**首日归一为 1.0**（与账户 NAV 同起点）。
+
+    账户 NAV 是开仓以来累计（首日=1.0），基准必须同样从首日重新起算，
+    否则两条线不在同一坐标系，看起来的「超额」全是起点差。
+    某日缺基准时前向填充，避免曲线出现断点。
+    """
+    nav = _bench_eqw_nav()
+    if not nav["dates"] or not dates:
+        return []
+    s = pd.Series(nav["values"], index=pd.to_datetime(nav["dates"])).sort_index()
+    idx = pd.to_datetime(dates)
+    s = s.reindex(s.index.union(idx)).ffill()
+    base = s.reindex([idx[0]]).iloc[0]
+    if not np.isfinite(base) or base == 0:
+        return []
+    return [
+        None if not np.isfinite(v) else round(float(v / base), 6)
+        for v in s.reindex(idx).values
+    ]
+
+
 def build_strategies_payload(
     out_dir: Path = DEFAULT_OUT,
     recompute_live: bool = False,
@@ -511,6 +533,8 @@ def _build_paper_account(
             "dates": [r["date"] for r in eq_rows],
             "values": [r["nav"] for r in eq_rows],
             "dd": [r["dd"] for r in eq_rows],
+            "bench": _bench_aligned([r["date"] for r in eq_rows]),
+            "bench_label": "全A等权",
         },
         "history": _snapshot_history(paper_dir, tier=tier),
     }
@@ -681,7 +705,7 @@ def _build_alpha_strategy_picks(
     is_topk = "k" in params
     k_entry = int(params["k"]) if is_topk else 0
     k_exit = int(round(k_entry * float(params.get("exit_mult", 1.0)))) if is_topk else 0
-    frac_entry = float(params.get("frac_entry", 0.15))
+    frac_entry = float(params.get("frac_entry", 0.08))
     frac_exit = float(params.get("frac_exit", 0.40))
     row_limit = 60 if is_topk else 120
     latest_ts = tail_dates[-1]

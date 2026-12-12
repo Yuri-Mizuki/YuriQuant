@@ -125,7 +125,7 @@ PRESETS: dict[str, dict] = {
         "slow_panels_subdir": "panels_neu",
         "selection_dir": P2_SELECTION_DIR,
         "out_tag": "_defv",
-        "buffer_entry": 0.15,
+        "buffer_entry": 0.08,
         "buffer_exit": 0.40,
         "tradable_labels": False,
     },
@@ -162,7 +162,11 @@ def preset_out_dir(name: str) -> Path:
 PRODUCTION_PRESETS: tuple[str, ...] = ("dingban", "focus")
 
 #: 出榜产物的**消费方换期频率**（读登记表，单一真源）。兜底补榜与期号都用它。
-PERIOD_FREQ = get_tier("yqcore-focus-k8").rebalance_freq
+#: 2026-12-12：breadth 改周频 W 后两档期号不再相同（breadth 周锚点 / focus 月首），
+#: 补榜必须**按预设分别判定**；否则拿月首文件名去查周榜会永远判定缺失。
+PRESET_TIER: dict[str, str] = {"dingban": "yqcore-breadth", "focus": "yqcore-focus-k8"}
+PERIOD_FREQ: dict[str, str] = {n: get_tier(t).rebalance_freq
+                               for n, t in PRESET_TIER.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -487,22 +491,28 @@ def _check_shared_presets(specs: dict[str, dict]) -> None:
 def ensure_period_rankings(args, specs: dict[str, dict],
                           predict_date: pd.Timestamp,
                           idx: pd.DatetimeIndex) -> list[str]:
-    """保证**当期信号日**的榜存在（月度首个交易日跑失败时的自动补榜）。
+    """保证**各预设当期信号日**的榜存在（日更失败时的自动补榜）。
 
-    只在缺失时补，且补一次就把同一份模型产物写成全部预设的两份榜；正常日零成本。
-    缺了不补，纸面账户整个月都只能人工介入 —— 2026-12-01 就是这样丢的一期。
+    各预设按自己档位的 ``rebalance_freq`` 换期（breadth=W、focus=M），
+    所以「当期」并非同一个日期：先按 per 分组，再每组补跑一次（只带缺榜的预设）。
+    正常日零成本；缺了不补，纸面账户整期都只能人工介入 —— 2026-12-01 就是这样丢的一期。
     """
-    per = period_anchor(idx, predict_date, PERIOD_FREQ)
-    if per >= predict_date:
+    groups: dict[pd.Timestamp, list[str]] = {}
+    for name, spec in specs.items():
+        per = period_anchor(idx, predict_date, PERIOD_FREQ.get(name, "M"))
+        if per >= predict_date:
+            continue
+        if not (_out_dir(spec) / f"ranking_{per:%Y%m%d}.csv").exists():
+            groups.setdefault(per, []).append(name)
+    if not groups:
         return []
-    missing = [n for n, s in specs.items()
-               if not (_out_dir(s) / f"ranking_{per:%Y%m%d}.csv").exists()]
-    if not missing:
-        return []
-    log.warning("当期信号日 %s 的榜缺失（%s），补跑一次出榜", per.date(), ",".join(missing))
-    sub = argparse.Namespace(**vars(args))
-    sub.date = per.strftime("%Y%m%d")
-    run(sub, allow_catchup=False)
+    missing = [n for names in groups.values() for n in names]
+    for per, names in sorted(groups.items()):
+        log.warning("信号日 %s 的榜缺失（%s），补跑一次出榜", per.date(), ",".join(names))
+        sub = argparse.Namespace(**vars(args))
+        sub.date = per.strftime("%Y%m%d")
+        sub.presets = tuple(names)
+        run(sub, allow_catchup=False)
     return missing
 
 

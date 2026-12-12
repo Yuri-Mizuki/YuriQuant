@@ -38,7 +38,7 @@
     p = get_profile("production")                          # 生产口径（默认）
     ctx = load_context(signal="ens_h1h5", window="prod", execution=p.execution)
     cost = cost_profile(p.cost)
-    m = evaluate_strategy(BufferedTopFracLongOnly(0.15, 0.40), ctx, cost, p.capital)
+    m = evaluate_strategy(BufferedTopFracLongOnly(0.08, 0.40), ctx, cost, p.capital)
 
 命令行（复算 / 校验登记表）::
 

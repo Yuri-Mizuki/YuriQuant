@@ -452,11 +452,12 @@ class BufferedTopFracLongOnly(Strategy):
     每个 VectorBacktest 必须使用全新实例——跨回测复用同一实例会把上一次回测的
     期末持仓泄漏为本次期初持仓（前视）。
 
-    缺省 (0.15, 0.40) = 生产定版形态（2026-10-15 起与 dingban preset / caliber
-    对齐；此前缺省 (0.20, 0.30) 是历史实验值，曾靠"勿用缺省"的口头纪律防错）。
+    缺省 (0.08, 0.40) = **当前**生产定版形态（rev6，2026-12-12）。此前 (0.15, 0.40)
+    是 rev2~rev5，再前 (0.20, 0.30) 是历史实验值。改生产形态时这里必须同步，
+    否则「缺省」就成了第二个口径真源。
     """
 
-    def __init__(self, frac_entry: float = 0.15, frac_exit: float = 0.40):
+    def __init__(self, frac_entry: float = 0.08, frac_exit: float = 0.40):
         if not 0 < frac_entry <= 1:
             raise ValueError(f"frac_entry 必须在 (0,1]: {frac_entry}")
         if not frac_entry <= frac_exit <= 1:

@@ -156,12 +156,12 @@ baselines:
     tier: breadth
     default: true             # 族内默认档 = **判改进基线**（v2-dingban 2026-11-12 并入本条）
     created: "2026-11-10"
-    updated: "2026-12-08"
-    revision: 5               # rev5 = p2_online(1083因子含5分钟) + meta_ridge_3e-3 + 干净慢信号 + 阶梯 overlay + 双周 2W
+    updated: "2026-12-12"
+    revision: 6               # rev6 = rev5 信号不动 + 宽度 15%→8% + 双周 2W→周频 W（2026-12-12 机制审计，21 相位）
     status: production
-    label: "YQ 核心 · 广度档（Breadth）：p2_online meta_ridge + 慢信号 + buffer(15/40) + 双周 2W + 阶梯降仓，~620 只（判改进默认基线）"
+    label: "YQ 核心 · 广度档（Breadth）：p2_online meta_ridge + 慢信号 + buffer(8/40) + 周频 W + 阶梯降仓，~340 只（判改进默认基线）"
     signal_key: p2_defv
-    check_arm: eqw_buf0.15_0.4   # breadth 的 production 键是缓冲带臂名
+    check_arm: eqw_buf0.08_0.4   # breadth 的 production 键是缓冲带臂名
     window: prod
     signal:
       preproc: ortho_fundind
@@ -178,9 +178,9 @@ baselines:
       max_features: 50
     execution:
       strategy: BufferedTopFracLongOnly
-      buffer_entry: 0.15
+      buffer_entry: 0.08
       buffer_exit: 0.40
-      rebalance_freq: 2W
+      rebalance_freq: W
       benchmark: "000300.SH"
     caliber:
       profile: production
@@ -211,7 +211,22 @@ baselines:
       fingerprint: fbb7139286d5
       profiles:
         production:
-          # rev5（2026-12-08）：p2_online p2_defv + 双周 2W（固定周纪元锚定）+ 阶梯 topping-guard（周频时序修正后）。
+          # rev6（2026-12-12）：rev5 信号不动，只动执行层 —— 宽度 15%→8%、频率 2W→W。
+          # 依据 21 相位机制审计：8%+W 22.24% / SR 1.149 / MDD 20.34%（无 overlay）
+          # vs rev5 15%+2W 21.72% / 1.111 / 20.85%；20/21 相位胜。
+          # 下面单点是 phase 0 复算锚点，与「21 相位均值」回答不同统计量（同 rev5 的 22.04 vs 21.72）。
+          eqw_buf0.08_0.4:
+            ann: 0.218315
+            sharpe: 1.125880
+            sharpe_arith: 1.116128
+            sharpe_t_stat: 3.040781       # NW 校正，过 1.96
+            turnover: 0.056272            # 每期单边（W 频，年化 ×51.2 ≈ 2.88×）
+            cost_bp: 2091.2
+            max_dd: 0.211610
+            n_active: 339
+            overlay: topping-guard
+          # rev5（2026-12-08）：p2_online p2_defv + 双周 2W（固定周纪元锚定）+ 阶梯 topping-guard（周频时序修正后）
+          # —— 历史对照，rev6 只改了宽度与频率，信号/overlay 完全相同。
           eqw_buf0.15_0.4:
             ann: 0.220417
             sharpe: 1.129583
@@ -287,36 +302,35 @@ baselines:
       # 产品线口径（native）：各自推荐资金 + 整手 100 股 + 无前视成交价 ⇒ **实盘可达成值**
       product_line:
         view: native
-        data_state: "rev5（2026-12-08 p2_online p2_defv + 双周 2W + 阶梯 topping-guard，窗口 …2026-11-30）"
+        data_state: "rev6（2026-12-12 p2_defv + buffer(8/40) + 周频 W + 阶梯 topping-guard，窗口 …2026-11-30）"
         capital: 2000000.0
         lot_size: 100
         price_panel: "close_raw.ffill().shift(1)"
-        ann: 0.198610
-        sharpe: 1.144626
-        sharpe_arith: 1.131498
-        sharpe_t_stat: 3.065900
-        max_dd: 0.182225
-        calmar: 1.089917
-        turnover: 0.099367
-        invest_mean: 0.798553
-        invest_min: 0.452089
-        nhold_mean: 622.2
-        nhold_min: 480
+        ann: 0.207209
+        sharpe: 1.133445
+        sharpe_arith: 1.122206
+        sharpe_t_stat: 3.046487
+        max_dd: 0.199900
+        calmar: 1.036564
+        turnover: 0.061087
+        invest_mean: 0.842909
+        invest_min: 0.515408
+        nhold_mean: 336.3
+        nhold_min: 261
         caveat: >
-          🚨 这是**本档资金下限**（200 万，620 只 × 3.2 万 ⇒ 整手吃掉约 2.2pp）的可达成值，
-          不是本档的典型值；真实区间 ≥1500 万时整手损耗消失。对外报「广度档能拿到多少」
-          应同时给「200 万 = 19.86% / ≥1500 万 ≈ 22%」两个数。
+          rev6 把宽度从 15% 收到 8% 后，200 万下每票预算从 3.2 万升到 5.9 万，
+          整手损耗反而下降：实投率 79.9% → 84.3%，native 年化 19.86% → 20.72%。
           ⚠️ native 整手价用 `close_raw.shift(1)`，与 production profile（1e6 无整手）
-          的 22.04% 不是同一资金/整手口径，**不可相减**。
+          的 21.83% 不是同一资金/整手口径，**不可相减**。
       # 容量上限 = 单票 ADV × 参与率 / 单票权重。**产品线按此分界，不按收益**。
       capacity:
         participation_assumed: 0.10
-        weight_median: 0.0014
-        adv_median: 47000000.0
-        adv_p10: 14000000.0
-        capacity_median: 3323000000.0
-        capacity_p10: 944000000.0
-        source: "python -m scripts.reporting.yqcore_report --view capacity --tag rev2"
+        weight_median: 0.002729
+        adv_median: 45900000.0
+        adv_p10: 14500000.0
+        capacity_median: 1688000000.0
+        capacity_p10: 486000000.0
+        source: "python -m scripts.reporting.yqcore_report --view capacity（2026-12-12 rev6）"
     fingerprint: fbb7139286d5
     reproducible_local: true
     regen_cmd: >
@@ -330,15 +344,24 @@ baselines:
     notes: >
       🔑 **本档是判「改进 vs 基线」的默认对象**（族内 `default: true`）：
       `caliber --check --baseline-id yqcore-breadth --overlay topping-guard` 复算的就是
-      本条 `production` 的 22.04% / 1.130（1e6 无整手、窗口 …2026-11-30、含周频 overlay）。
+      本条 `production` 的 21.83% / 1.126（1e6 无整手、窗口 …2026-11-30、含周频 overlay）。
       **不加 `--overlay` 跑出的是无 overlay 对照，不是登记值。**
-      产品线报数（2e6 + 整手、窗口 …2026-11-30、含 overlay）另计 19.86% / 1.145，
+      产品线报数（2e6 + 整手、同窗口、含 overlay）另计 20.72% / 1.133，
       **两个数都对，回答的是不同问题**（可判改进 vs 实盘可达成）。
-      适用 **≥ 200 万**。选它的理由：回撤 20.4% vs focus 档 28.1%，换手 9.7% vs 53.8%
-      ⇒ 容量与可操作性远好于 focus，且它是唯一能装 ≥1500 万的档。
+      适用 **≥ 200 万**。选它的理由：回撤 20~21% vs focus 档 28.1%，每期换手 6.1% vs 53.8%
+      ⇒ 容量与可操作性远好于 focus，且它是唯一能装 ≥1500 万的档
+      （rev6 容量中位 16.9 亿 / p10 4.9 亿，仍远高于 200 万产品线）。
       🚨 **alpha 宽度是这条档位的硬约束**：它靠"很多名字各有一点优势"累积，任何把持仓
       压到 100 只以内的操作都会立刻损失 2~5pp（见 metrics 里的 topk25/topk45 对照），
       所以**不要用它做小资金集中**，那是 focus 档的场景。
+      🔑 **rev6（2026-12-12）对宽度与频率做了 21 相位机制审计**
+      （`reports/breadth_mech_audit/`，信号不动，只动执行层）：
+      宽度 8%~15% 是收益平台（无 overlay、21 相位均值 22.24% vs 22.33%，差 −0.09pp 不显著），
+      但 8% 的 SR（1.149 vs 1.135）、MDD（20.34% vs 20.59%）、每期换手（6.45% vs 7.46%）
+      与 native 整手实投率都更好 ⇒ 收 8%。频率 W 对 2W 在 5/8/10/15/20% 五个宽度上
+      **21/21 相位全胜**（+0.48~+1.43pp）⇒ `2W` 是 p2_aligned 旧信号的遗产，不是机制最优。
+      慢信号 λ=0.5 保留：λ=0 年化 +0.87pp，但 MDD 35.6%、换手翻倍
+      ⇒ 它是压回撤/换手的稳定器，不是 alpha。
       ⚠️ rev2（2026-11-25）把特征预算从 80 收到 50、并把面板重建到 2026-11-20：
       同窗口（…2026-09-07）21.81% → 22.61%，全窗口 19.08%（末两月全A等权 −14.3%）。
       ⚠️ 与已退休的 v2-dingban 的关系：同一条策略，只差资金/整手/末日；pipeline 里
@@ -350,12 +373,14 @@ baselines:
         metrics:
           profiles:
             production:
-              ann: 0.220417
-              sharpe: 1.129583
+              ann: 0.218315
+              sharpe: 1.125880
         source: "yqcore_report --view uniform --overlay topping-guard"
         note: >
-          rev5（2026-12-08 p2_online + meta_ridge_3e-3 + 干净慢信号 + 双周 2W 固定锚定 + 阶梯 0.80/0.60），
-          全窗口（…2026-11-30）uniform 22.04% / SR 1.130 / MDD 20.39%（native 2e6 19.86% / SR 1.145 / MDD 18.22%）。
+          rev6（2026-12-12 p2_online + meta_ridge_3e-3 + 干净慢信号 + buffer(8/40) + 周频 W
+          固定周纪元锚定 + 阶梯 0.80/0.60），全窗口（…2026-11-30）uniform 21.83% / SR 1.126 /
+          MDD 21.16%（native 2e6 20.72% / SR 1.133 / MDD 19.99%）。
+          阶梯形态在 8%+W 上仍优于二值 0.80（21 相位：+0.45pp / SR +0.062 / MDD −1.94pp）。
 
   - id: yqcore-focus-k15
     family: yqcore
