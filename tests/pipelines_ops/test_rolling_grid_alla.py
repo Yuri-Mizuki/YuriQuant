@@ -507,8 +507,13 @@ def test_check_panels_existence_gate(tmp_path, monkeypatch):
 
 
 def test_p1_quality_metric_icir_and_sign_consistency():
-    """P1-1：icir 口径按 |ICIR| 排序，并剔除前后半窗反号因子，保留稀疏有效因子。"""
-    from scripts.pipelines import rolling_grid_alla as R
+    """P1-1：icir 口径按 |ICIR| 排序，并剔除前后半窗反号因子，保留稀疏有效因子。
+
+    2026-12-12：实现已从 ``scripts.pipelines.rolling_grid_alla`` 下沉到
+    ``research.feature_select``（697ce03 收口，「质量打分只允许一份」），
+    测试改指真源；断言与当初逐条相同。
+    """
+    from research import feature_select as FS
 
     days = pd.bdate_range("2020-01-01", periods=100)
     rng = np.random.default_rng(42)
@@ -528,18 +533,22 @@ def test_p1_quality_metric_icir_and_sign_consistency():
         {"steady": steady, "noisy": noisy, "flipper": flipper, "sparse": sparse},
         index=days,
     )
-    q_ic = R._score_quality(ic_q, metric="ic")
+    q_ic = FS.score_quality(ic_q, metric="ic")
     assert "flipper" in q_ic.index and q_ic.index[0] == "noisy"
 
-    q_icir = R._score_quality(ic_q, metric="icir")
+    q_icir = FS.score_quality(ic_q, metric="icir")
     assert "flipper" not in q_icir.index          # 前后半窗反号被剔除
     assert "sparse" in q_icir.index               # 稀疏事件因子不被误杀
     assert q_icir["steady"] > q_icir["noisy"]     # 稳健因子排在噪声因子之前
 
 
 def test_p1_alpha360_cap_limits_channels_and_zero_drops_all():
-    """P1-1：alpha360_cap=0 整族移出；N>0 按通道轮转至多入 N 席、余席由非 alpha360 补足。"""
-    from scripts.pipelines import rolling_grid_alla as R
+    """P1-1：alpha360_cap=0 整族移出；N>0 按通道轮转至多入 N 席、余席由非 alpha360 补足。
+
+    2026-12-12：同 ``test_p1_quality_metric_icir_and_sign_consistency``，实现已下沉到
+    ``research.feature_select.select_top_candidates``，测试改指真源。
+    """
+    from research import feature_select as FS
 
     items = {
         "alpha360_VOLUME10": 0.10, "alpha360_VOLUME20": 0.095,
@@ -551,16 +560,16 @@ def test_p1_alpha360_cap_limits_channels_and_zero_drops_all():
     q = pd.Series(items).sort_values(ascending=False)
 
     # -1 = 不限，前 6 名含全部 5 个 alpha360
-    c_legacy = R._select_top_candidates(q, top_n=6, alpha360_cap=-1)
+    c_legacy = FS.select_top_candidates(q, top_n=6, alpha360_cap=-1)
     assert sum(n.startswith("alpha360_") for n in c_legacy) == 5
 
     # 0 = 整族移出
-    c_zero = R._select_top_candidates(q, top_n=6, alpha360_cap=0)
+    c_zero = FS.select_top_candidates(q, top_n=6, alpha360_cap=0)
     assert all(not n.startswith("alpha360_") for n in c_zero)
     assert len(c_zero) == 5
 
     # cap=3 → 按通道轮转，VOLUME/HIGH/LOW 各取最强 1 席，不会被 3 个 VOLUME 霸占
-    c_cap3 = R._select_top_candidates(q, top_n=6, alpha360_cap=3)
+    c_cap3 = FS.select_top_candidates(q, top_n=6, alpha360_cap=3)
     a360_picked = [n for n in c_cap3 if n.startswith("alpha360_")]
     assert set(a360_picked) == {"alpha360_VOLUME10", "alpha360_HIGH10", "alpha360_LOW10"}
     assert len(c_cap3) == 6

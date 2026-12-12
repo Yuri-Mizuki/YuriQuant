@@ -1,46 +1,47 @@
 """持仓数与持仓权重探针 —— `yqcore-focus` 能压到几只、权重该不该动。
 
-回答了 2026-11-10 的两个问题：
+**结论以现役信号 `p2_focus_a15` 为准**（2026-12-12，5 方案 × K{8,15} × 21 相位）：
 
-1. **K 从 15 还能往下压吗？** —— 收益上「压不动也压不坏」，风险上代价明确。
-   配对 bootstrap（同月度对齐，vs K=15 的年化差）**全部跨 0**：
-   K=5 +2.32pp CI[−4.13,+9.06]、K=8 +1.94pp CI[−3.05,+6.96]、K=3 −1.53pp
-   CI[−13.00,+10.42] ⇒ **K∈[5,25] 收益无显著差异**，选 K 只能按风险与可执行性定。
-2. **权重为什么是等权？** —— 9 种方案 × 5 个 K：除极端加权显著变差外，全部
-   落在 ±2pp。`inv_vol` 随强度单调恶化（−1.09 → −2.11pp），`rank_over` /
-   `softmax`（把权重压给信号最强的）亏 5~15pp ⇒ **越相信信号排序越亏**，
-   与「h1 在极端处追涨」的机制一致。
+- **权重维持等权，但理由不是「倾斜必亏」。** 现信号上没有任何方案能与等权分辨：
+  配对 |t| ≤ 1.63、胜率 9~13/21。`rank_over`（K=15 +0.99pp）、`softmax`（+0.89pp）
+  名义最高，但配对差 SD 3.65 / 2.50pp、单相位可摆到 −6.25 ~ +11.03pp ⇒ 那是
+  「你选了哪一天调仓」，不是 alpha。等权还顺带最省换手（0.860 / 0.902）。
+- **K 尚未在现信号重跑**（`--only k` 仍在旧信号口径上）；`K∈[5,25] 无显著差异`
+  是 2026-11-10 的结论，属继承参数，见 `reports/focus_holding/README.md`。
+
+旧信号（`gbdt_mid13`，2026-11-10）曾给出「极端加权亏 5~15pp、越信排序越亏」，
+在现信号上**不复现**（反号成 +0.9~1.0pp），故登记表已改写。用
+``--signal gbdt_mid13 --end 20260907`` 可复现那版。
 
 口径：production（往返 27bp 时变 / T+1 open / 1e6），2019-01-02..2026-11-30。
-
-2026-12-12 复跑：原版跑在 `gbdt_mid13`（882 口径，2026-11-10），而 focus 生产
-已于 2026-12-08 迁到 `p2_focus_a15`（p2_online 族）⇒ 权重结论当时属**继承**。
-本版把信号参数化（``--signal``，缺省即现役档），并新增 ``--phases`` 多相位扫描、
-``--overlay``（挂生产 topping-guard 阶梯）与 ``--only`` 只跑权重段。
-相位 >1 时 overlay 不可用（显式调仓计划与相位互斥，`run_once` 会忽略 phase）。
+``--phases>1`` 时按调仓相位平移起点做配对统计（判方案只认相位均值）；
+相位 >1 与 ``--overlay`` 互斥（显式调仓计划会让 `run_once` 忽略 phase）。
 
 关键实现纪律（踩过三次坑，故写成断言）
 ---------------------------------------
-复刻「引擎实际持仓」时必须逐位对齐 `caliber.run_once(execution="open")`：
+复刻「引擎实际持仓」必须逐位对齐 `caliber.run_once(execution="open")`：
 信号日 T = 每月首个交易日；执行日 E = 下一交易日；引擎取 `sig_used.iloc[pos[E]]`，
-而 `sig_used = pred.shift(1).where(mask)` ⇒ 等价于 `pred[T]` + `mask[T]`，
-**不能再手动 shift 一次**；且引擎「先结算后调仓」⇒ 新权重从 `pos[E]+1` 起才计收益。
+即 `pred[T]`——`_engine_panel` 已做一次 `shift(1)`，**不能再手动 shift**。
+2026-10-19 起引擎「信号不预掩码、由方向掩码在成交层单边冻结」⇒ 候选集 =
+当日可买 ∪ 当前已持有，**不可用 `where(mask)` 预剔**（会把买不进的持仓当成卖出，
+复刻 Jaccard 掉到 0.5）；且「先结算后调仓」⇒ 新权重从 `pos[E]+1` 起才计收益。
 `_selfcheck()` 用 Jaccard=1.0 锁死这一点（Jaccard 0.05 曾经悄悄毁掉一整轮数字）。
 
 输出（默认 `reports/focus_holding/`）：
-  kmin_grid.csv     K × 指标（含 95% bootstrap CI、逐年）
-  kmin_loo.csv      毛收益与「去掉每期最好/最差一只」后的年化（收益依赖度）
-  kmin_hand.csv     整手约束：实投率、买不起一手的只数、整手导致的内生权重偏离
-  kmin_pair.csv     K vs K=15 的配对 bootstrap
-  weight_grid.csv   9 种权重方案 × 5 个 K 的净值指标
-  weight_shape.csv  各权重方案实际造成的权重分布（证明不是空转）
+  kmin_grid.csv      K × 指标（含 95% bootstrap CI、逐年）
+  kmin_loo.csv       毛收益与「去掉每期最好/最差一只」后的年化（收益依赖度）
+  kmin_hand.csv      整手约束：实投率、买不起一手的只数、整手导致的内生权重偏离
+  kmin_pair.csv      K vs K=15 的配对 bootstrap
+  weight_phase.csv   逐相位原始结果（每相位落盘一次，中断可续读）
+  weight_summary.csv 按 K×方案汇总：均值、配对差、胜率、单相位极差
+  weight_shape.csv   各权重方案实际造成的权重分布（证明不是空转）
+  ``_ov`` 后缀 = 挂 overlay 的单相位版本（明细与汇总各一份）
 
 用法::
 
-    python -m scripts.evaluation.focus_holding_probe                   # 全跑（旧信号口径）
     python -m scripts.evaluation.focus_holding_probe --only weight --phases 21
     python -m scripts.evaluation.focus_holding_probe --only weight --overlay
-    python -m scripts.evaluation.focus_holding_probe --signal gbdt_mid13 --end 20260907
+    python -m scripts.evaluation.focus_holding_probe --only k --signal gbdt_mid13 --end 20260907
 """
 from __future__ import annotations
 
@@ -351,7 +352,6 @@ def stage_weight(ctx, cost, ks, modes, phases: int, overlay: bool,
         pd.DataFrame(rows).to_csv(out / f"weight_phase{'' if not overlay else '_ov'}.csv",
                                   index=False)
     df = pd.DataFrame(rows)
-    df.to_csv(out / f"weight_phase{'' if not overlay else '_ov'}.csv", index=False)
 
     # --- 汇总：均值 + 逐相位胜率（等权为基准） ---
     srows = []
@@ -386,7 +386,7 @@ def main() -> int:
                     help="权重段挂生产 topping-guard 阶梯（仅单相位）")
     ap.add_argument("--modes", default="", help="权重方案子集（逗号分隔，缺省全跑）")
     ap.add_argument("--ks", default="8,15", help="权重段的 K 列表")
-    ap.add_argument("--quick", action="store_true", help="跳过权重网格（省 ~1 分钟）")
+    ap.add_argument("--quick", action="store_true", help="只跑持仓段，跳过权重段")
     args = ap.parse_args()
     out = ROOT / args.out
     out.mkdir(parents=True, exist_ok=True)
@@ -402,10 +402,10 @@ def main() -> int:
 
     if args.only in ("all", "k"):
         _stage_holding(ctx, cost, out)
-
-    if args.only == "k" or (args.quick and args.only == "all"):
-        if args.quick:
-            print("\n--quick：跳过权重网格", flush=True)
+    if args.only == "k":
+        return 0
+    if args.quick:
+        print("\n--quick：跳过权重段", flush=True)
         return 0
 
     modes = [m.strip() for m in args.modes.split(",") if m.strip()] or W_MODES
@@ -478,7 +478,7 @@ def _stage_holding(ctx, cost, out: Path) -> None:
     pd.DataFrame(prows).to_csv(out / "kmin_pair.csv", index=False)
 
     # --- 权重形态（证明权重组确实改了权重，不是空转） ---
-    sig = ctx.pred.shift(1).where(ctx.mask)
+    sig = _engine_panel(ctx)                    # 与引擎同源：只剔 ST，不预掩码
     valid = [d for d in ctx.pred.index[-40:] if sig.loc[d].notna().sum() > 100]
     date = valid[-1]
     vals = sig.loc[date].dropna()
