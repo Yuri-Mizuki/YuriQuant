@@ -145,7 +145,7 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
       <AccountMetrics account={account} eqStats={eqStats} />
 
       {equityOption && (
-        <Panel title="历史收益 · 回撤" extra="含现金与交易成本 · 虚线为基准 · 绿点为最大回撤起止">
+        <Panel title="历史收益 · 回撤" extra="含现金与交易成本 · 虚线为基准 · 绿点为最大回撤起止 · 首点为建仓基准日（空仓）">
           <div className="chart-toolbar">
             <div className="chart-toolbar-left">
               <Seg items={SIM_RANGES} value={range} onChange={setRange} />
