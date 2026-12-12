@@ -42,7 +42,11 @@ export function accountMetricItems(acc: LiveAccount, eqStats?: ReturnType<typeof
     const posRatio = cashRatio == null ? null : Math.max(0, 1 - cashRatio);
     const mddSub =
       eqStats?.mddStart && eqStats?.mddEnd ? `${eqStats.mddStart.slice(2)} ~ ${eqStats.mddEnd.slice(2)}` : undefined;
-    const totalRet = eqStats?.ret ?? (typeof acc.meta.portfolio_ret === "number" ? acc.meta.portfolio_ret : null);
+    // 累计收益走账本口径（权益/本金-1），不能用曲线首点归一：净值曲线从建仓日
+    // 起画，首点已含建仓当天的盈亏（breadth 12-08 当天全市场 +3%），拿首点当
+    // 分母会把这段真实收益（breadth 3.48pp）整段抹掉，4 个点会显示成 1 个点。
+    const ledgerRet = typeof acc.meta.portfolio_ret === "number" ? acc.meta.portfolio_ret : null;
+    const totalRet = ledgerRet ?? eqStats?.ret ?? null;
     // 样本太短时不给年化/夏普：新账户只有几个点时，(1+r)^(252/n)-1 会算出
     // 四位数年化，夏普更是纯噪声。累计收益与回撤仍然可信，照常展示。
     const eqN = acc.equity?.values?.length ?? 0;

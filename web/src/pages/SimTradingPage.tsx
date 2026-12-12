@@ -167,11 +167,11 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
           <EChart option={equityOption} height={380} dark={dark} />
           {eqStats && (
             <div className="meta num" style={{ marginTop: 6 }}>
-              账户 {fmtSignedPct(eqStats.ret)} · 基准（{equity?.bench_label || "全A等权"}）{" "}
+              区间内账户 {fmtSignedPct(eqStats.ret)} · 基准（{equity?.bench_label || "全A等权"}）{" "}
               {fmtSignedPct(benchStats?.ret)} · 超额{" "}
               {fmtSignedPct(excessOf(eqStats.ret, benchStats?.ret ?? null))}
               <span style={{ marginLeft: 8, opacity: 0.7 }}>
-                （超额按 (1+账户)/(1+基准)-1，两条线均以区间首日归一）
+                （超额按 (1+账户)/(1+基准)-1，两条线均以区间首日归一，故不含建仓首日盈亏）
               </span>
             </div>
           )}

@@ -481,6 +481,10 @@ def _trim_pre_invest_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     中间这段净值恒为 1.0（breadth rev6 重建后曾出现 12-01~12-07 共 6 个空仓日）。
     画进曲线只会把累计收益摊平、年化被日历天数稀释，读起来像"策略不赚钱"。
     只裁**开头**连续的空仓段；中途空仓（如 overlay 全减仓）保留。
+
+    注意：``nav`` 是**绝对**净值（1.0 = 本金），不是从建仓日起归一的。裁剪只改
+    曲线的起点，不改账面基准——首点 1.0348 表示"建仓当天收盘已浮盈 3.48%"。
+    因此 ``meta.since`` 仍取账本的账户起始日，累计收益口径才是"自本金"。
     """
     for i, r in enumerate(rows):
         try:
@@ -533,7 +537,9 @@ def _build_paper_account(
             "signal_lag_days": pm.get("signal_lag_days"),
             "signal_missing_n": pm.get("signal_missing_n"),
             "signal_missing_dates": pm.get("signal_missing_dates"),
-            "since": (str(eq_rows[0].get("date")) if eq_rows else pm.get("since")),
+            # 账户起始日（=账本 since），不是曲线首点：曲线被裁剪到建仓日后，
+            # 仍要能用「权益/本金-1」解释累计收益。
+            "since": pm.get("since"),
             "ann": pm.get("ann"),
             "vol": pm.get("vol"),
             "sharpe": pm.get("sharpe"),
