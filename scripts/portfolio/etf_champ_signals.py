@@ -6,8 +6,10 @@ ETF 轮动生产信号板（monthly / balanced）
 （方案唯一真源：`reports/etf_contest5/README.md`）。2026-11-19 去比赛化：方案改英文
 功能名，池子恢复 50 只，删除原 `contest5`（合规补位档）。
 
-  - `monthly`「多资产轮动」：**默认档**（月频 Top3 + 12-1 动量 + 拥挤度剔除 + 逆波动
-    （σ 下限 10%）+ 12% 波动目标 + 债金防御腿 + 去重 0.90 + buffer 15/40）。50 只池 T+1 open：
+  - `monthly`「多资产轮动」：**默认档**（纯月频 Top3 + 12-1 动量 + 拥挤度剔除 + 逆波动
+    （σ 下限 10%）+ 12% 波动目标 + 债金趋势防御腿 511260/518880 + 去重 0.90 + 同主题≤1；
+    2026-12-13 升级防御债 511010→511260 并移除失效死参数 buffer 15/40，5 相位 PaperLedger 均值
+    **13.93% / Sharpe 1.191 / MDD 15.03% / 极差 3.10pp**）。50 只池历史演进对照：
     月内五相位均值 10.65% / Sharpe 0.94 / MDD 15.97%，Calmar 0.67
     （k=1 单相位 13.08%/1.13/MDD 13.97%）；
     ⚠️ 2026-11-28 用截至 2026-11-27 的数据重算、补「上市满 3 年」、持仓数改 Top3、
@@ -68,7 +70,9 @@ from research.etf_rotation_engine import (
     run_variant,
 )
 from research.etf_rotation_panels import (
+    BOND,
     DEF_TREND_MA,
+    GOLD,
     build_extra_panels,
     defense_level,
     gold_trend_mask,
@@ -78,7 +82,7 @@ from research.etf_rotation_panels import (
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "reports" / "etf_champ"
 
-DEF_PARTS = {"511010.SH": 0.5, "518880.SH": 0.5}
+DEF_PARTS = {BOND: 0.5, GOLD: 0.5}
 PARTICIPATION = 0.05      # 单只单边下单 / 60 日均成交额
 PREMIUM_WARN = 0.01       # 20 日折溢价告警线
 CASH_CODES = {"CASH", "DEF"}
@@ -88,7 +92,7 @@ def def_parts(close: pd.DataFrame, asof: pd.Timestamp,
               trend_ma: int = DEF_TREND_MA) -> dict[str, float]:
     """信号日的 DEF 拆分（与 ``defense_level`` 同一条规则，取 asof 当日判定）。"""
     on = bool(gold_trend_mask(close, ma=trend_ma).loc[asof])
-    return {"511010.SH": 0.5 if on else 1.0, "518880.SH": 0.5 if on else 0.0}
+    return {BOND: 0.5 if on else 1.0, GOLD: 0.5 if on else 0.0}
 
 
 def expand_defense(tw: pd.Series,

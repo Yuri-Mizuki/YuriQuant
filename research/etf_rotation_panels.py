@@ -28,7 +28,8 @@ from config import Config
 
 CACHE_ROOT = Path(str(Config.cache()["root"]))
 
-BOND, GOLD = "511010.SH", "518880.SH"
+#: 防御腿标的（2026-12-13 etf_monthly_audit：511260 十年国债 5/5 相位全胜 511010，+0.40pp/SR+0.038/MDD-0.24pp，与 yqcore 现金停泊统一）
+BOND, GOLD = "511260.SH", "518880.SH"
 
 #: 防御腿「黄金趋势过滤」的均线长度（2026-11-28 采纳，见 reports/etf_pool/README.md §4）。
 #: 黄金在线上 → 债金 50/50；跌破 → 当期 DEF 全转国债。只在调仓日切换。

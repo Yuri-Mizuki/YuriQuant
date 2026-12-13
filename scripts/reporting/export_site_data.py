@@ -134,7 +134,7 @@ def _compute_etf_and_event_backtests() -> dict[str, Any]:
                 "max_dd": float(abs(r1["max_drawdown"])),
                 "vol": vol,
                 "window": f"{eq.index[0].strftime('%Y-%m-%d')}..{eq.index[-1].strftime('%Y-%m-%d')}",
-                "note": "单相位 k=1 现算 · T+1 open · 月频 Top3 + 逆波动 + 12% 波动目标 + 债金趋势过滤",
+                "note": "单相位 k=1 现算 · T+1 open · 月频 Top3 + 逆波动 + 12% 波动目标 + 债金趋势过滤(511260+518880)",
             },
             "nav": {
                 "dates": eq.index.strftime("%Y-%m-%d").tolist(),
@@ -163,7 +163,7 @@ def _compute_etf_and_event_backtests() -> dict[str, Any]:
                 "hold_days": int(r["hold"]),
                 "yr_pos": k.get("yr_pos"),
                 "window": f"{r['start']}..{r['end']}",
-                "note": f"现算自 strategy.event_driven · T+1 开盘买入 · 持 {r['hold']} 交易日 · 胜年 {k.get('yr_pos')}",
+                "note": f"现算自 strategy.event_driven（逐日扣费净值 13.5bp 单边）· T+1 开盘买入 · 持 {r['hold']} 交易日 · 胜年 {k.get('yr_pos')}",
             },
             "nav": {
                 "dates": list(r["dates"]),

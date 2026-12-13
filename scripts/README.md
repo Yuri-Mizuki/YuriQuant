@@ -1,6 +1,6 @@
 # scripts 入口索引
 
-> 自动生成（82 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
+> 自动生成（84 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
 
 约定：`python -m scripts.<目录>.<文件名>` 运行；`scripts/archive/` 已于 2026-11-18 整体下线（活代码已上移，其余删除）；实验结论查 `reports/README.md` §一「结论速查」，产物落盘规则见其 §1.6。
 
@@ -56,6 +56,7 @@
 
 | 脚本 | 说明 |
 |---|---|
+| `evaluation/focus_holding_probe.py` | 持仓数与持仓权重探针 —— `yqcore-focus` 能压到几只、权重该不该动。 |
 | `evaluation/fundamental_blend.py` | E3 基本面慢信号 ⊕ 快信号双层融合 CLI（信达式分域建模 + 预测层 λ 加权）。 |
 | `evaluation/horizon_mix.py` | E1'' horizon 混合消融 CLI：把慢 horizon OOS 预测混入 ens_h1h5 的对照实验。 |
 | `evaluation/signal_ensemble.py` | 定版信号构造与 buffer 臂对照 CLI。 |
@@ -122,6 +123,7 @@
 
 | 脚本 | 说明 |
 |---|---|
+| `portfolio/breadth_mech_audit.py` | breadth rev5 机制证伪审计（A/B/C/D/E 阶段）。 |
 | `portfolio/etf_champ_signals.py` | ETF 轮动生产信号板（monthly / balanced） |
 | `portfolio/style_attribution.py` | yqcore 三档 Barra 风格归因（TODO P1 ⑬，2026-11-25 建）。 |
 | `portfolio/style_exposure_check.py` | 定版持仓的 Barra 风格暴露体检（2026-11-25 建）。 |

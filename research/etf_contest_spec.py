@@ -231,7 +231,9 @@ PHASE_NOTE = "W 相位 = 每周首个交易日（周一）；相位极差 15.5pp
 #: ⇒ 与周频同一处置：**调仓日维持每月首个交易日不动**，K 值不改。
 CHAMP_PHASE_NOTE = "M 相位 = 每月首个交易日；月内相位极差 3.76pp，见 §五"
 
-#: 生产月频默认档（Top3 + 同主题上限 1 + buffer + 防御腿 mix）。
+#: 生产月频默认档（纯月频 Top3 + 同主题上限 1 + 债金趋势防御腿 511260/518880）。
+#: 2026-12-13 移除失效死参数 buffer 15/40（50 只池过筛后仅剩 ~22 只，exit_rank=40 永不触发；
+#: 去 buffer 后 5 相位 PaperLedger 均值 13.61%→13.93% / SR 1.178→1.191 / 相位极差 3.86→3.10pp，两段双升）。
 MONTHLY = {
     **CHAMP_BASE,
     "name": "monthly",
@@ -239,8 +241,6 @@ MONTHLY = {
     "defense": "mix",
     "dedup_corr": 0.90,
     "top_k": 3,
-    "enter_rank": 15,
-    "exit_rank": 40,
     "theme_cap": 1,
 }
 #: 生产均衡中间档（Top5 + ERC 等风险贡献）。

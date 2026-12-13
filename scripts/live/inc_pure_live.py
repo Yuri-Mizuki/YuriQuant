@@ -87,6 +87,9 @@ DEFAULT_OUT = ROOT / "reports" / "inc_pure_live"
 #: 本文件只保留**实盘特有**的闸门参数。改口径去改策略层，不要在这里另写一份。
 MIN_LISTED_DAYS = 60           # 上市不足 60 个交易日不建仓
 LOT = 100
+#: 单笔占实时总资产 NAV 上限（2026-12-13 inc_pure_ledger_audit 采纳 10%：平均仓位 64.4%→79.8%，
+#: 年化 12.81%→15.40%，Sharpe 0.633→0.642，MDD 31.98%，Calmar 0.411→0.482，全面优于 5% 与 7.5%）
+DEFAULT_MAX_SINGLE_PCT = 0.10
 
 
 # ============================================================ 数据
@@ -349,7 +352,15 @@ def cmd_signal(args: argparse.Namespace) -> int:
 
     buys = []
     if not cand.empty:
-        per = min(capital * args.max_single_pct, cash / len(cand))
+        # 计仓基数按当前账户总资产 NAV（现金 + 未到期持仓市值）复利滚动，避免固定初始本金拖累（inc_pure_ledger_audit：+2.87pp/年）
+        keep_px = latest_px(mk, asof, [p["code"] for p in keep]) if keep else pd.Series(dtype=float)
+        keep_val = sum(
+            float(p["shares"]) * float(keep_px.get(p["code"], p.get("price", 0.0)))
+            for p in keep
+        )
+        nav_est = cash + keep_val
+        base_amt = nav_est if (np.isfinite(nav_est) and nav_est > 0) else capital
+        per = min(base_amt * args.max_single_pct, cash / len(cand))
         adv = mk[(mk["date"] == asof) & (mk["code"].isin(cand["code"]))].set_index("code")["amount"]
         for r in cand.itertuples(index=False):
             budget = per
@@ -527,8 +538,8 @@ def main() -> int:
     s.add_argument("--asof", required=True, help="信号日 YYYYMMDD（= 公告日，盘后跑）")
     s.add_argument("--capital", type=float, default=0.0, help="初始本金（仅首次）")
     s.add_argument("--max-open", type=int, default=30, help="并发持仓上限（默认 30）")
-    s.add_argument("--max-single-pct", type=float, default=0.05,
-                   help="单笔占本金上限（默认 5%% = 1/20 等权）")
+    s.add_argument("--max-single-pct", type=float, default=DEFAULT_MAX_SINGLE_PCT,
+                   help="单笔占实时净值 NAV 上限（默认 10%%，inc_pure_ledger_audit 采纳）")
     s.add_argument("--max-adv-pct", type=float, default=0.01,
                    help="单笔 ≤ T 日成交额的百分比（默认 1%%）")
     s.add_argument("--gate-status", action="store_true", default=True,
@@ -549,7 +560,7 @@ def main() -> int:
     d = sub.add_parser("daily", help="盘后幂等自动推进所有已初始化轨道（日更链入口）")
     d.add_argument("--holds", default="20,10", help="逗号分隔持有期轨道（默认 20,10）")
     d.add_argument("--max-open", type=int, default=30)
-    d.add_argument("--max-single-pct", type=float, default=0.05)
+    d.add_argument("--max-single-pct", type=float, default=DEFAULT_MAX_SINGLE_PCT)
     d.add_argument("--max-adv-pct", type=float, default=0.01)
     d.set_defaults(func=cmd_daily)
 

@@ -195,10 +195,15 @@ def build_positions(ev: pd.DataFrame, cal: pd.DatetimeIndex, hold: int,
 # ---------------------------------------------------------------------------
 # 日频组合
 # ---------------------------------------------------------------------------
-def run_portfolio(pos: pd.DataFrame, env: dict) -> tuple[pd.Series, pd.Series]:
-    """事件组合日收益：逐日等权持有全部在窗股票。
+def run_portfolio(
+    pos: pd.DataFrame,
+    env: dict,
+    cost_one_way: float = COST_ONE_WAY,
+) -> tuple[pd.Series, pd.Series]:
+    """事件组合日收益：逐日等权持有全部在窗股票（默认逐日扣建仓/卖出单边交易费）。
 
-    phase 0 = 建仓日（开盘买 → 收盘）、1 = 持有（收盘→收盘）、2 = 卖出日（昨收 → 开盘卖）。
+    phase 0 = 建仓日（开盘买 → 收盘，扣买入单边费）、1 = 持有（收盘→收盘）、
+    2 = 卖出日（昨收 → 开盘卖，扣卖出单边费）。传 ``cost_one_way=0.0`` 可复现毛收益。
 
     ⚠️ 持有期**不做** mask 过滤：停牌持仓卖不掉，收益应记 0 而不是剔除；
     剔除等于假设「停牌时可以从组合里消失」，会系统性抬高收益（实测差 7pp/年）。
@@ -219,6 +224,7 @@ def run_portfolio(pos: pd.DataFrame, env: dict) -> tuple[pd.Series, pd.Series]:
 
     ret = np.full(n, np.nan)
     cnt = np.zeros(n, dtype=int)
+    c = float(cost_one_way)
     for i in range(1, n):
         arr = live.get(i)
         if not arr:
@@ -227,8 +233,8 @@ def run_portfolio(pos: pd.DataFrame, env: dict) -> tuple[pd.Series, pd.Series]:
         ph = np.array([a[1] for a in arr], dtype=int)
         with np.errstate(invalid="ignore", divide="ignore"):
             r = cv[i, j] / cv[i - 1, j] - 1.0            # 持有
-            r = np.where(ph == 0, cv[i, j] / ov[i, j] - 1.0, r)
-            r = np.where(ph == 2, ov[i, j] / cv[i - 1, j] - 1.0, r)
+            r = np.where(ph == 0, cv[i, j] / (ov[i, j] * (1.0 + c)) - 1.0, r)
+            r = np.where(ph == 2, (ov[i, j] * (1.0 - c)) / cv[i - 1, j] - 1.0, r)
         r = np.where(np.isfinite(r), r, np.nan)      # 0 价 / 缺价 ⇒ 不可得收益
         if np.isfinite(r).any():
             ret[i] = float(np.nanmean(r))
@@ -296,12 +302,21 @@ def bench_for_holdings(pos: pd.DataFrame, env: dict, grp: pd.DataFrame,
 from stats.robust_stats import nw_t  # noqa: E402
 
 
-def summarize(ret: pd.Series, bench: pd.Series, pos: pd.DataFrame, cal: pd.DatetimeIndex,
-              cnt: pd.Series) -> dict:
+def summarize(
+    ret: pd.Series,
+    bench: pd.Series,
+    pos: pd.DataFrame,
+    cal: pd.DatetimeIndex,
+    cnt: pd.Series,
+    *,
+    cost_already_deducted: bool = False,
+) -> dict:
     """年化 / 超额 / Sharpe / 分年 / 换手 / 扣费。
 
     ⚠️ 空仓日必须记 0，不能 dropna：事件驱动是「有事件才持仓」，只对持仓日求均值
     再 ×250 等于假设没事件的日子也在赚钱，会系统性高估（实测差 6pp/年）。
+    当 ``ret`` 已由 :func:`run_portfolio` 逐日扣费时传入 ``cost_already_deducted=True``，
+    避免 ``ann_ex_net`` 重复扣费。
     """
     r = ret.reindex(cal).fillna(0.0)
     b = bench.reindex(cal).fillna(0.0)
@@ -315,7 +330,13 @@ def summarize(ret: pd.Series, bench: pd.Series, pos: pd.DataFrame, cal: pd.Datet
     ann_turn = float(len(pos) / days / max(avg_h, 1.0) * 2 * PERIODS_PER_YEAR)
     cost = ann_turn * COST_ONE_WAY
     ex = r - b
-    ann_ex = float(ex.mean() * PERIODS_PER_YEAR)
+    ann_ex_series = float(ex.mean() * PERIODS_PER_YEAR)
+    if cost_already_deducted:
+        ann_ex_net = ann_ex_series
+        ann_ex = ann_ex_series + cost
+    else:
+        ann_ex = ann_ex_series
+        ann_ex_net = ann_ex_series - cost
     eq = (1 + r).cumprod()
     eqb = (1 + b).cumprod()
     dd = (eq / eq.cummax() - 1.0)
@@ -325,7 +346,7 @@ def summarize(ret: pd.Series, bench: pd.Series, pos: pd.DataFrame, cal: pd.Datet
         "days": days,
         "ann_ret": float(annual_return(r)),
         "ann_ex": ann_ex,
-        "ann_ex_net": ann_ex - cost,
+        "ann_ex_net": ann_ex_net,
         "t": nw_t(ex.values, lag=5),
         "sharpe": float(sharpe_ratio(r)),
         "maxdd": float(max_drawdown(r)),
@@ -406,10 +427,10 @@ def run(hold: int = HOLD, base_dir: Path | None = None,
     cal = env["cal"]
     ev = inc_pure_events(cal, source)
     pos = build_positions(ev, cal, hold, env["close"], env["mask"])
-    ret, cnt = run_portfolio(pos, env)
+    ret, cnt = run_portfolio(pos, env, cost_one_way=COST_ONE_WAY)
     grp = matched_groups(env["close"], env["mcap"])
     bench = bench_for_holdings(pos, env, grp)
-    s = summarize(ret, bench, pos, cal, cnt)
+    s = summarize(ret, bench, pos, cal, cnt, cost_already_deducted=True)
     if not s:
         raise RuntimeError("回测样本不足（有效交易日 < 250）")
 
