@@ -128,9 +128,9 @@ conventions:
 # ⚠️ 只能表达**事前已知**规则；依赖自身已实现收益的规则（如断路器）不能用。
 overlays:
   topping-guard:
-    label: "过热降仓（R2 阶梯版，周频决策）"
+    label: "过热降仓（R2 阶梯版 + 十年国债停泊，周频决策）"
     created: "2026-11-26"
-    updated: "2026-12-04"
+    updated: "2026-12-13"
     freq: W                   # 周五收盘判、下周一开盘生效（月频选项：M）
     trigger_styles: [liquidity, nl_size, momentum, beta]
     lookback_months: 12
@@ -141,13 +141,18 @@ overlays:
     extreme_min_styles: 2
     extreme_weight: 0.60
     cost_bp: 13.5
-    evidence: "reports/topping_risk/README.md"
+    cash_park:
+      mode: bond_10y          # bond_10y（十年国债ETF）| bond_5y | def_bond_gold | none
+      bond_code: "511260.SH"  # 十年国债ETF（零择时参数、免印花税）
+      etf_cost_bp: 5.0        # 单边停泊ETF调仓成本（bp，无印花税；回测与账本同口径）
+    evidence: "reports/topping_risk/README.md + reports/cash_park_audit/README.md"
     note: >
       2026-12-04 升级阶梯降仓（tiered）：任一触发风格的 52 周收益扩张分位（严格 PIT）
       >90% ⇒ 次周权重 ×0.80；若任一风格 >95% 或 ≥2 个风格同时 >90% ⇒ 次周权重 ×0.60。
-      相对旧版二值 0.80，平均敞口仅降 4.4%（0.939→0.895），但 21 相位实测三档全线
-      收益/夏普/回撤同升（k8 MDD −4.8pp / 2024 微盘崩少亏 5.2pp），且 2022/2024/2026
-      三个风险年一致占优。
+      2026-12-13 接入降仓闲置资金十年国债停泊（cash_park: bond_10y / 511260.SH，免印花税单边 5bp）：
+      三档（breadth/k15/k8）uniform 与 native 21 相位全部 21/21 胜出（年化 +0.54pp、SR +0.02~0.03、
+      MDD 降 0.18~0.28pp、24-01 微盘崩多抗跌 +0.39~0.45pp、2026 年正增 +0.30pp），零择时参数且
+      不与 etf_monthly 黄金敞口重叠。证据 reports/cash_park_audit/README.md。
 
 baselines:
 
@@ -211,18 +216,17 @@ baselines:
       fingerprint: fbb7139286d5
       profiles:
         production:
-          # rev6（2026-12-12）：rev5 信号不动，只动执行层 —— 宽度 15%→8%、频率 2W→W。
-          # 依据 21 相位机制审计：8%+W 22.24% / SR 1.149 / MDD 20.34%（无 overlay）
-          # vs rev5 15%+2W 21.72% / 1.111 / 20.85%；20/21 相位胜。
-          # 下面单点是 phase 0 复算锚点，与「21 相位均值」回答不同统计量（同 rev5 的 22.04 vs 21.72）。
+          # rev6+bond_10y（2026-12-13）：rev6（8%+W）+ topping-guard 十年国债停泊（511260.SH，单边 5bp）。
+          # 21 相位实测：22.24%→22.78%（+0.54pp，21/21 胜），SR 1.15→1.18，MDD 20.34%→20.16%。
+          # 下面单点是 phase 0 复算锚点（caliber --check --overlay topping-guard）。
           eqw_buf0.08_0.4:
-            ann: 0.218315
-            sharpe: 1.125880
-            sharpe_arith: 1.116128
-            sharpe_t_stat: 3.040781       # NW 校正，过 1.96
+            ann: 0.223741
+            sharpe: 1.153785
+            sharpe_arith: 1.138984
+            sharpe_t_stat: 3.100132       # NW 校正，过 1.96
             turnover: 0.056272            # 每期单边（W 频，年化 ×51.2 ≈ 2.88×）
             cost_bp: 2091.2
-            max_dd: 0.211610
+            max_dd: 0.209853
             n_active: 339
             overlay: topping-guard
           # rev5（2026-12-08）：p2_online p2_defv + 双周 2W（固定周纪元锚定）+ 阶梯 topping-guard（周频时序修正后）
@@ -302,16 +306,16 @@ baselines:
       # 产品线口径（native）：各自推荐资金 + 整手 100 股 + 无前视成交价 ⇒ **实盘可达成值**
       product_line:
         view: native
-        data_state: "rev6（2026-12-12 p2_defv + buffer(8/40) + 周频 W + 阶梯 topping-guard，窗口 …2026-11-30）"
+        data_state: "rev6（2026-12-13 p2_defv + buffer(8/40) + 周频 W + topping-guard(511260十年国债停泊)，窗口 …2026-11-30）"
         capital: 2000000.0
         lot_size: 100
         price_panel: "close_raw.ffill().shift(1)"
-        ann: 0.207209
-        sharpe: 1.133445
-        sharpe_arith: 1.122206
-        sharpe_t_stat: 3.046487
-        max_dd: 0.199900
-        calmar: 1.036564
+        ann: 0.212583
+        sharpe: 1.162714
+        sharpe_arith: 1.146401
+        sharpe_t_stat: 3.108745
+        max_dd: 0.198118
+        calmar: 1.073015
         turnover: 0.061087
         invest_mean: 0.842909
         invest_min: 0.515408
@@ -373,14 +377,14 @@ baselines:
         metrics:
           profiles:
             production:
-              ann: 0.218315
-              sharpe: 1.125880
+              ann: 0.223741
+              sharpe: 1.153785
         source: "yqcore_report --view uniform --overlay topping-guard"
         note: >
-          rev6（2026-12-12 p2_online + meta_ridge_3e-3 + 干净慢信号 + buffer(8/40) + 周频 W
-          固定周纪元锚定 + 阶梯 0.80/0.60），全窗口（…2026-11-30）uniform 21.83% / SR 1.126 /
-          MDD 21.16%（native 2e6 20.72% / SR 1.133 / MDD 19.99%）。
-          阶梯形态在 8%+W 上仍优于二值 0.80（21 相位：+0.45pp / SR +0.062 / MDD −1.94pp）。
+          rev6（2026-12-13 p2_online + meta_ridge_3e-3 + 干净慢信号 + buffer(8/40) + 周频 W
+          + 阶梯 0.80/0.60 + 十年国债停泊 511260.SH），全窗口（…2026-11-30）uniform 22.37% / SR 1.154 /
+          MDD 20.99%（native 2e6 21.26% / SR 1.163 / MDD 19.81%）。
+          2026-12-13 十年国债停泊 21 相位净增 +0.54pp（21/21 胜）/ SR +0.03 / MDD −0.18pp。
 
   - id: yqcore-focus-k15
     family: yqcore
@@ -435,15 +439,15 @@ baselines:
       fingerprint: d6014293e865
       profiles:
         production:
-          # rev5（2026-12-08）：p2_online p2_focus_a15（含 s2_blend50_r8 二阶段精排）+ 阶梯 topping-guard（周频时序修正后）。
+          # rev5+bond_10y（2026-12-13）：p2_online p2_focus_a15（含 s2_blend50_r8）+ topping-guard(511260十年国债停泊)。
           topk15_buf2:
-            ann: 0.296251
-            sharpe: 1.262934
-            sharpe_arith: 1.224584
-            sharpe_t_stat: 3.361074      # NW 校正，过 1.96
+            ann: 0.302029
+            sharpe: 1.287618
+            sharpe_arith: 1.243588
+            sharpe_t_stat: 3.412045      # NW 校正，过 1.96
             turnover: 0.538052
             cost_bp: 9583.3
-            max_dd: 0.281468
+            max_dd: 0.278381
             n_active: 15
             overlay: topping-guard
           # rev4（2026-12-05 p2_aligned）历史对照
@@ -502,16 +506,16 @@ baselines:
       # 与上面 production profile 的区别只在「资金 / 整手」两项，信号与成本完全相同。
       product_line:
         view: native
-        data_state: "rev5（2026-12-08 p2_online + s2_blend50_r8 + 阶梯 topping-guard，窗口 …2026-11-30）"
+        data_state: "rev5（2026-12-13 p2_online + s2_blend50_r8 + topping-guard(511260十年国债停泊)，窗口 …2026-11-30）"
         capital: 500000.0
         lot_size: 100
         price_panel: "close_raw.ffill().shift(1)"
-        ann: 0.292950
-        sharpe: 1.264480
-        sharpe_arith: 1.225948
-        sharpe_t_stat: 3.356776
-        max_dd: 0.280544
-        calmar: 1.044223
+        ann: 0.298713
+        sharpe: 1.289403
+        sharpe_arith: 1.245185
+        sharpe_t_stat: 3.408199
+        max_dd: 0.277493
+        calmar: 1.076472
         turnover: 0.532175
         invest_mean: 0.897738
         invest_min: 0.595463
@@ -604,13 +608,13 @@ baselines:
         metrics:
           profiles:
             production:
-              ann: 0.296251
-              sharpe: 1.262934
+              ann: 0.302029
+              sharpe: 1.287618
         source: "yqcore_report --view uniform --tiers yqcore-focus-k15 --overlay topping-guard"
         note: >
-          rev5（2026-12-08 p2_online + s2_blend50_r8 二阶段精排 + 阶梯 0.80/0.60），全窗口（…2026-11-30）
-          uniform 29.63% / SR 1.263 / MDD 28.15%（native 50万整手 29.30% / SR 1.264 / MDD 28.05%）；
-          s2_blend50_r8 21 相位 native+overlay 净增 +2.61pp（t=5.59，18/21 胜，见 reports/two_stage_rerank_probe/）。
+          rev5（2026-12-13 p2_online + s2_blend50_r8 二阶段精排 + 阶梯 0.80/0.60 + 十年国债停泊 511260.SH），
+          全窗口（…2026-11-30）uniform 30.20% / SR 1.288 / MDD 27.84%（native 50万整手 29.87% / SR 1.289 / MDD 27.75%）；
+          2026-12-13 十年国债停泊 21 相位净增 +0.54pp（21/21 胜）/ SR +0.02 / MDD −0.28pp。
 
   - id: yqcore-focus-k8
     family: yqcore
@@ -665,25 +669,25 @@ baselines:
       fingerprint: d6014293e865
       profiles:
         production:
-          # rev5（2026-12-08）：p2_online p2_focus_a15（含 s2_blend50_r8）+ exclude_boards(star/bj) + max_per_sector=2 + native(1e5/整手) + 阶梯 topping-guard（周频时序修正后）。
+          # rev5+bond_10y（2026-12-13）：p2_online p2_focus_a15（含 s2_blend50_r8）+ exclude_boards(star/bj) + max_per_sector=2 + native(1e5/整手) + topping-guard(511260十年国债停泊)。
           solo_k8_b5.0:
-            ann: 0.255015
-            sharpe: 1.078436
-            sharpe_arith: 1.079802
-            sharpe_t_stat: 2.959644
+            ann: 0.260605
+            sharpe: 1.102051
+            sharpe_arith: 1.098582
+            sharpe_t_stat: 3.010538
             vol: 0.2365
-            max_dd: 0.312913
-            calmar: 0.8150
+            max_dd: 0.311377
+            calmar: 0.8369
             turnover: 0.506288
             cost_bp: 7668.0
             nhold_mean: 7.63
             invest_mean: 0.8704
             invest_min: 0.5860
             nsector_min: 3
-            year_worst: -0.1463
+            year_worst: -0.1435
             years_positive: 7
-            yearly: {2019: 0.3802, 2020: 0.5147, 2021: 0.4724, 2022: 0.0185,
-                     2023: 0.2010, 2024: 0.2293, 2025: 0.4259, 2026: -0.1463}
+            yearly: {2019: 0.3802, 2020: 0.5147, 2021: 0.4736, 2022: 0.0228,
+                     2023: 0.2075, 2024: 0.2631, 2025: 0.4159, 2026: -0.1435}
             overlay: topping-guard
           # rev4（2026-12-05 p2_aligned）历史对照
           rev4_solo_k8_b5.0:
@@ -776,16 +780,16 @@ baselines:
       # 与上面 production profile 的区别只在「资金 / 整手」两项，信号与成本完全相同。
       product_line:
         view: native
-        data_state: "rev5（2026-12-08 p2_online + s2_blend50_r8 + 主板创业板 + max_per_sector=2 + 阶梯 topping-guard，窗口 …2026-11-30）"
+        data_state: "rev5（2026-12-13 p2_online + s2_blend50_r8 + 主板创业板 + max_per_sector=2 + topping-guard(511260十年国债停泊)，窗口 …2026-11-30）"
         capital: 100000.0
         lot_size: 100
         price_panel: "close_raw.ffill().shift(1)"
-        ann: 0.255015
-        sharpe: 1.078436
-        sharpe_arith: 1.079802
-        sharpe_t_stat: 2.959644
-        max_dd: 0.312913
-        calmar: 0.814971
+        ann: 0.260605
+        sharpe: 1.102051
+        sharpe_arith: 1.098582
+        sharpe_t_stat: 3.010538
+        max_dd: 0.311377
+        calmar: 0.836944
         turnover: 0.506288
         invest_mean: 0.870381
         invest_min: 0.585965
@@ -865,11 +869,10 @@ baselines:
         metrics:
           profiles:
             production:
-              ann: 0.255015
-              sharpe: 1.078436
+              ann: 0.260605
+              sharpe: 1.102051
         source: "yqcore_report --view native --tiers yqcore-focus-k8 --overlay topping-guard"
         note: >
-          rev5（2026-12-08 p2_online + s2_blend50_r8 + 主板创业板 + max_per_sector=2 + 阶梯 0.80/0.60），
-          全窗口（…2026-11-30）native 10万整手 25.50% / SR 1.078 / MDD 31.29%（uniform 1e6 27.39% / SR 1.115 / MDD 31.54%）；
-          s2_blend50_r8 21 相位 native+overlay 净增 +1.53pp（t=2.47，见 reports/two_stage_rerank_probe/）。
+          rev5（2026-12-13 p2_online + s2_blend50_r8 + 主板创业板 + max_per_sector=2 + 阶梯 0.80/0.60 + 十年国债停泊 511260.SH），
+          全窗口（…2026-11-30）native 10万整手 26.06% / SR 1.102 / MDD 31.14%（uniform 1e6 27.95% / SR 1.138 / MDD 31.39%）。
 

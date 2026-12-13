@@ -294,6 +294,28 @@ def _run_one_tier(
             )
         days_to_run = tdays[tdays >= start_anchor]
 
+    # 降仓闲置资金停泊（由 overlays.<id>.cash_park 驱动；未配置时为空）
+    park_meta: dict[str, tuple[str, str]] = {}
+    park_open_raw = pd.DataFrame()
+    park_close_raw = pd.DataFrame()
+    park_close_adj = pd.DataFrame()
+    park_mode: str | None = None
+    park_cost_ow: float = 5e-4
+    if overlay:
+        from research.topping_overlay import (
+            cash_park_spec,
+            load_park_etf_prices,
+            park_etf_meta,
+            park_weights_at,
+        )
+        cp = cash_park_spec(overlay)
+        if cp:
+            park_mode = str(cp.get("mode", ""))
+            park_cost_ow = float(cp.get("etf_cost_bp", 5.0)) / 1e4
+            park_meta = park_etf_meta(overlay)
+            park_open_raw, park_close_raw = load_park_etf_prices(overlay, adjusted=False)
+            _, park_close_adj = load_park_etf_prices(overlay, adjusted=True)
+
     # 调仓信号日严格锚定真实交易日历（与信号面板是否缺日无关）
     rb_signal_days = set(rebalance_days(tdays, freq=spec.rebalance_freq))
 
@@ -312,12 +334,19 @@ def _run_one_tier(
         else:
             ow_next = 1.0
 
+        park_next = (
+            park_weights_at(ts, ow_next, overlay_id=overlay, etf_close=park_close_adj)
+            if park_mode else {}
+        )
+        cur_park_codes = {c for c in park_meta if c in ledger.positions}
+        park_changed = bool(park_mode and ts in period_ends and set(park_next.keys()) != cur_park_codes)
+
         trig_reb = ts in rb_signal_days
         trig_ov = bool(
             ov_fn is not None
             and ts in period_ends
             and ledger.last_overlay_weight is not None
-            and abs(ow_next - ledger.last_overlay_weight) > 1e-9
+            and (abs(ow_next - ledger.last_overlay_weight) > 1e-9 or park_changed)
         )
 
         sig_row = sig_panel.loc[ts] if ts in sig_panel.index else None
@@ -327,11 +356,22 @@ def _run_one_tier(
         vol_today = raw["volume"].loc[ts] if ("volume" in raw and ts in raw["volume"].index) else None
         susp_row = (vol_today.isna() | (vol_today <= 0)) if vol_today is not None else None
 
+        open_row = raw["open"].loc[ts]
+        close_row = raw["close"].loc[ts]
+        if park_meta and not park_close_raw.empty:
+            sub_o = park_open_raw.loc[park_open_raw.index <= ts]
+            sub_c = park_close_raw.loc[park_close_raw.index <= ts]
+            if not sub_c.empty:
+                extra_o = sub_o.ffill().iloc[-1] if not sub_o.empty else sub_c.ffill().iloc[-1]
+                extra_c = sub_c.ffill().iloc[-1]
+                open_row = pd.concat([open_row, extra_o])
+                close_row = pd.concat([close_row, extra_c])
+
         try:
             ledger.advance_day(
                 ts,
-                open_row=raw["open"].loc[ts],
-                close_row=raw["close"].loc[ts],
+                open_row=open_row,
+                close_row=close_row,
                 costs=cost,
                 buyable_row=buy_row,
                 sellable_row=sell_row,
@@ -343,6 +383,9 @@ def _run_one_tier(
                 st_row=st_row,
                 suspended_row=susp_row,
                 strategy=strat,
+                extra_target_weights=park_next or None,
+                etf_codes=set(park_meta.keys()) if park_meta else None,
+                etf_cost_one_way=park_cost_ow,
                 next_trading_day=nxt,
             )
         except MissingSignalError as exc:
@@ -357,6 +400,9 @@ def _run_one_tier(
     mark_ts = pd.Timestamp(ledger.last_date) if ledger.last_date else asof
     ds_compact = mark_ts.strftime("%Y%m%d")
     names, inds = _name_map(mark_ts)
+    for code, (cname, cind) in park_meta.items():
+        names.setdefault(code, cname)
+        inds.setdefault(code, cind)
 
     holdings_df = ledger.holdings_frame(names=names, industries=inds)
     holdings_df.to_csv(out / f"holdings_{ds_compact}.csv", encoding="utf-8-sig")
@@ -403,6 +449,7 @@ def _run_one_tier(
         "cash": round(float(ledger.cash), 2),
         "overlay": overlay or None,
         "overlay_weight": ov_now,
+        "cash_park": park_mode,
         "lot": ledger.lot_size,
         "cost_profile": PROFILE,
         "since": ledger.account_start,

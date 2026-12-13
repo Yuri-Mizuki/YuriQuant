@@ -657,7 +657,8 @@ def evaluate_strategy(strategy, ctx: CaliberContext, cost: TransactionCosts,
                       price_panel: pd.DataFrame | None = None,
                       lot_size: int | None = None,
                       freq: str = "M", phase: int = 0,
-                      signal_days: pd.DatetimeIndex | None = None) -> dict:
+                      signal_days: pd.DatetimeIndex | None = None,
+                      overlay_id: str = "") -> dict:
     """在统一口径下回测一个 ``Strategy``（真正走引擎的选股路径）。
 
     Args:
@@ -667,6 +668,7 @@ def evaluate_strategy(strategy, ctx: CaliberContext, cost: TransactionCosts,
         yearly: 附带逐年日收益（`yearly_ret_{yyyy}` 列），对照臂逐年差用。
         price_panel / lot_size: 见 :func:`run_once`（整手约束；默认不启用）。
         freq / phase: 调仓频率与相位，见 :func:`rebalance_dates`（缺省月频）。
+        overlay_id: 若套了 ``overlays.<id>`` 且配置了 ``cash_park``，叠加停泊腿收益。
     """
     ex = execution or ctx.execution
     bt = VectorBacktest(strategy=strategy, rebalance_freq=freq,
@@ -674,6 +676,9 @@ def evaluate_strategy(strategy, ctx: CaliberContext, cost: TransactionCosts,
     res = run_once(bt, ctx, ex, signal=signal, freq=freq, phase=phase,
                    price_panel=price_panel, lot_size=lot_size,
                    signal_days=signal_days)
+    if overlay_id:
+        from research.topping_overlay import apply_cash_park
+        res = apply_cash_park(res, overlay_id)
     out = metrics_row(res, capital)
     if yearly:
         dr = res.daily_returns
@@ -880,7 +885,8 @@ def _check(signal: str, window: str, prof_name: str, cost_kind: str,
     for tag, strat in arms:
         m = evaluate_strategy(strat, ctx, cost, capital, execution=execution,
                               price_panel=price_panel, lot_size=lot_size,
-                              freq=freq, signal_days=ov_days)
+                              freq=freq, signal_days=ov_days,
+                              overlay_id=overlay)
         line = (f"  {tag:<18s} 年化 {m['ann']*100:6.2f}%  Sharpe {m['sharpe']:.3f}  "
                 f"换手 {m['turnover']:.3f}  成本 {m['cost_bp']:.0f}bp  活跃 {m['n_active']:.0f}只")
         print(line)

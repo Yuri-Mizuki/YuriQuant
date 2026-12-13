@@ -239,6 +239,8 @@ class PaperLedger:
         sellable_row: pd.Series | None = None,
         adv_row: pd.Series | None = None,
         vol_row: pd.Series | None = None,
+        etf_codes: set[str] | None = None,
+        etf_cost_one_way: float = 5e-4,
     ) -> list[TradeRecord]:
         """在执行日 E（T+1 开盘）执行待成交单，共享回测引擎的掩码/整手/成本原语。"""
         pend = self.pending
@@ -345,22 +347,52 @@ class PaperLedger:
             if (costs.impact is not None and vol_row is not None) else None
         )
 
-        def _calc_cash_and_fee(sh_vec: np.ndarray) -> tuple[float, float, float, np.ndarray]:
+        etf_set = {str(c) for c in (etf_codes or ())}
+        is_etf = np.array([str(c) in etf_set for c in codes], dtype=bool)
+        has_etf = bool(is_etf.any())
+
+        def _calc_cash_and_fee(
+            sh_vec: np.ndarray,
+        ) -> tuple[float, float, float, float, float, np.ndarray]:
             delta = sh_vec - cur_shares
-            sell_val = float(np.sum(np.maximum(-delta, 0) * np.where(valid_exec, exec_px, 0.0)))
-            buy_val = float(np.sum(np.maximum(delta, 0) * np.where(valid_exec, exec_px, 0.0)))
+            px_safe = np.where(valid_exec, exec_px, 0.0)
+            sell_val = float(np.sum(np.maximum(-delta, 0) * px_safe))
+            buy_val = float(np.sum(np.maximum(delta, 0) * px_safe))
             new_w = np.where(np.isfinite(exec_px), sh_vec * exec_px / equity_open, 0.0)
-            turnover = float(np.abs(new_w - cur_w).sum() / 2.0)
-            if adv_arr is not None and vol_arr is not None:
-                fee = float(costs.calc(cur_w, new_w, turnover, equity_open,
-                                       adv=adv_arr, vol=vol_arr, date=ts))
+            if has_etf:
+                stk_mask = ~is_etf
+                stk_cur_w = cur_w[stk_mask]
+                stk_new_w = new_w[stk_mask]
+                stk_to = float(np.abs(stk_new_w - stk_cur_w).sum() / 2.0)
+                if stk_mask.any() and stk_to > 0:
+                    if adv_arr is not None and vol_arr is not None:
+                        stock_fee = float(costs.calc(
+                            stk_cur_w, stk_new_w, stk_to, equity_open,
+                            adv=adv_arr[stk_mask], vol=vol_arr[stk_mask], date=ts,
+                        ))
+                    else:
+                        stock_fee = float(costs.calc(
+                            stk_cur_w, stk_new_w, stk_to, equity_open, date=ts,
+                        ))
+                else:
+                    stock_fee = 0.0
+                etf_notional = float(np.sum(np.abs(delta[is_etf]) * px_safe[is_etf]))
+                etf_fee = etf_notional * float(etf_cost_one_way)
+                turnover = float(np.abs(new_w - cur_w).sum() / 2.0)
             else:
-                fee = float(costs.calc(cur_w, new_w, turnover, equity_open, date=ts))
+                turnover = float(np.abs(new_w - cur_w).sum() / 2.0)
+                if adv_arr is not None and vol_arr is not None:
+                    stock_fee = float(costs.calc(cur_w, new_w, turnover, equity_open,
+                                                 adv=adv_arr, vol=vol_arr, date=ts))
+                else:
+                    stock_fee = float(costs.calc(cur_w, new_w, turnover, equity_open, date=ts))
+                etf_fee = 0.0
+            fee = stock_fee + etf_fee
             rem_cash = float(self.cash) + sell_val - buy_val - fee
-            return rem_cash, fee, turnover, new_w
+            return rem_cash, fee, stock_fee, etf_fee, turnover, new_w
 
         # 4) 防穿仓保护：T+1 高开可能导致按 T 收盘价估算的手数超出现金，逐手缩减买入单
-        rem_cash, fee, _turnover, new_w = _calc_cash_and_fee(tgt_shares)
+        rem_cash, fee, stock_fee, etf_fee, _turnover, new_w = _calc_cash_and_fee(tgt_shares)
         while rem_cash < -1e-6:
             buyable_idx = [i for i in range(n) if tgt_shares[i] - cur_shares[i] >= lot]
             if not buyable_idx:
@@ -368,12 +400,13 @@ class PaperLedger:
             # 优先缩减目标权重最小（并列取单价最高）的买入单，保留核心仓位
             victim = min(buyable_idx, key=lambda i: (raw_tgt_w[i], -exec_px[i]))
             tgt_shares[victim] -= lot
-            rem_cash, fee, _turnover, new_w = _calc_cash_and_fee(tgt_shares)
+            rem_cash, fee, stock_fee, etf_fee, _turnover, new_w = _calc_cash_and_fee(tgt_shares)
 
         # 5) 落账更新持仓、现金与成交流水
         delta = tgt_shares - cur_shares
         notionals = np.abs(delta) * np.where(valid_exec, exec_px, 0.0)
-        total_notional = float(notionals.sum())
+        stk_notional = float(notionals[~is_etf].sum()) if has_etf else float(notionals.sum())
+        etf_notional_tot = float(notionals[is_etf].sum()) if has_etf else 0.0
         day_trades: list[TradeRecord] = []
 
         # 先卖后买排序记流水
@@ -385,7 +418,10 @@ class PaperLedger:
             c = str(codes[i])
             px = float(exec_px[i])
             amt = abs(dsh) * px
-            alloc_cost = (fee * amt / total_notional) if total_notional > 0 else 0.0
+            if has_etf and is_etf[i]:
+                alloc_cost = (etf_fee * amt / etf_notional_tot) if etf_notional_tot > 0 else 0.0
+            else:
+                alloc_cost = (stock_fee * amt / stk_notional) if stk_notional > 0 else 0.0
             day_trades.append(TradeRecord(
                 date=ds,
                 signal_date=pend.signal_date,
@@ -456,6 +492,9 @@ class PaperLedger:
         suspended_row: pd.Series | None = None,
         strategy=None,
         target_weights_override: dict[str, float] | None = None,
+        extra_target_weights: dict[str, float] | None = None,
+        etf_codes: set[str] | None = None,
+        etf_cost_one_way: float = 5e-4,
         next_trading_day=None,
     ) -> dict[str, Any]:
         """推进**一个**真实交易日。
@@ -506,6 +545,8 @@ class PaperLedger:
                 sellable_row=sellable_row,
                 adv_row=adv_row,
                 vol_row=vol_row,
+                etf_codes=etf_codes,
+                etf_cost_one_way=etf_cost_one_way,
             )
 
         # 3) 收盘估值（Mark-to-Market）
@@ -543,7 +584,7 @@ class PaperLedger:
             else:
                 assert clean_signal is not None
                 if hasattr(strategy, "seed_holdings"):
-                    strategy.seed_holdings(set(self.positions.keys()))
+                    strategy.seed_holdings(set(self.positions.keys()) & set(clean_signal.index))
                 inner = strategy.get_weights_at(ts, clean_signal)
                 self.last_inner_weights = {
                     str(k): float(v) for k, v in inner.items()
@@ -556,6 +597,10 @@ class PaperLedger:
                 c: w * ow for c, w in self.last_inner_weights.items()
                 if abs(w * ow) > 1e-12
             }
+            if extra_target_weights:
+                for c, w in extra_target_weights.items():
+                    if pd.notna(w) and abs(float(w)) > 1e-12:
+                        scaled[str(c)] = scaled.get(str(c), 0.0) + float(w)
             ref_codes = set(scaled.keys()) | set(self.positions.keys())
             ref_prices: dict[str, float] = {}
             for c in sorted(ref_codes):

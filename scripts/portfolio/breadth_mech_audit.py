@@ -98,7 +98,7 @@ class TiltBufferedTopFrac(BufferedTopFracLongOnly):
         if self.scheme == "rank_tilt":
             # 组合内排名线性倾斜：最好 1.25×、最差 0.75×（幅度 ±25%）
             pct = vals.rank(pct=True, method="first")
-            raw = 0.75 + 0.5 * (pct - 0.5) * 2.0
+            raw = 0.75 + 0.5 * pct
         elif self.scheme == "inv_vol":
             # 1/60日波动，权重夹在中位数 ±60% 内，防单票波动异常被放大
             v = (self.vol60.loc[date].reindex(codes) if (

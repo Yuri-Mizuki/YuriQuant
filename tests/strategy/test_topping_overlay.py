@@ -6,8 +6,11 @@ import pandas as pd
 import pytest
 
 from research.topping_overlay import (
+    apply_cash_park,
+    cash_park_spec,
     live_weight,
     overlay_spec,
+    park_weights_at,
     raw_target_weights,
     weights_from_styles,
 )
@@ -107,3 +110,56 @@ def test_registered_topping_guard_has_tiered_params():
     assert spec["extreme_weight"] == pytest.approx(0.60)
     assert spec["extreme_quantile"] == pytest.approx(0.95)
     assert spec["extreme_min_styles"] == 2
+    cp = cash_park_spec("topping-guard")
+    assert cp is not None
+    assert cp["mode"] == "bond_10y"
+    assert cp["bond_code"] == "511260.SH"
+
+
+def test_park_weights_and_apply_cash_park_pit(monkeypatch):
+    """黄金上穿/下穿均线切换 50/50 债金 vs 100% 国债，且严格 PIT（T-1 判定 T 开盘执行）。"""
+    from backtest.engine import BacktestResult
+
+    idx = pd.bdate_range("2025-01-01", periods=10)
+    # 构造 10 天 ETF 价格：黄金前 5 天下跌（< MA3），后 5 天上涨（> MA3）
+    bond = pd.Series(100.0 * (1.001 ** np.arange(10)), index=idx)
+    gold = pd.Series([100, 99, 98, 97, 96, 102, 105, 108, 110, 112], index=idx, dtype=float)
+    etf_close = pd.DataFrame({"BOND": bond, "GOLD": gold}, index=idx)
+    etf_open = etf_close.copy()
+
+    spec = {
+        "freq": "W",
+        "cash_park": {
+            "mode": "def_bond_gold",
+            "bond_code": "BOND",
+            "gold_code": "GOLD",
+            "gold_ma": 3,
+            "etf_cost_bp": 5.0,
+        },
+    }
+    w_weekly = pd.Series(0.60, index=idx.to_period("W-FRI").unique())
+    monkeypatch.setattr("research.topping_overlay.overlay_spec", lambda _id="topping-guard": spec)
+    monkeypatch.setattr("research.topping_overlay.weekly_weights", lambda _id="topping-guard": w_weekly)
+
+    # 满仓不停泊
+    assert park_weights_at(idx[4], 1.0, etf_close=etf_close) == {}
+    # 第 5 天（idx[4]）黄金 < MA3 → 全配国债 0.40
+    assert park_weights_at(idx[4], 0.60, etf_close=etf_close) == {"BOND": pytest.approx(0.40)}
+    # 第 7 天（idx[6]）黄金 > MA3 → 债金各半 0.20 / 0.20
+    assert park_weights_at(idx[6], 0.60, etf_close=etf_close) == {
+        "BOND": pytest.approx(0.20),
+        "GOLD": pytest.approx(0.20),
+    }
+
+    dr0 = pd.Series(0.0, index=idx)
+    res0 = BacktestResult(
+        daily_returns=dr0,
+        weights_history=pd.DataFrame(index=idx),
+        equity_curve=pd.Series(1000.0, index=idx),
+        turnover_series=pd.Series(0.0, index=idx),
+        cost_series=pd.Series(0.0, index=idx),
+    )
+    res1 = apply_cash_park(res0, "topping-guard", etf_open=etf_open, etf_close=etf_close)
+    # 停泊腿整体正收益且扣除了换仓 ETF 成本
+    assert float(res1.equity_curve.iloc[-1]) > 1000.0
+    assert float(res1.cost_series.sum()) > 0.0

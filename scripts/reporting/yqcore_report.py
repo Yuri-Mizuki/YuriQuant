@@ -122,6 +122,9 @@ def run_tier_backtest(name: str, cost, capital: float, lot_size: int | None,
     res = cal.run_once(bt, ctx, "open", price_panel=px, lot_size=lot_size,
                        freq=freq, signal_days=signal_days,
                        allow_last_rebalance=allow_last_rebalance)
+    if overlay:
+        from research.topping_overlay import apply_cash_park
+        res = apply_cash_park(res, overlay)
     return res, ctx, spec
 
 

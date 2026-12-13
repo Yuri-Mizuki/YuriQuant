@@ -25,7 +25,9 @@ t 期收盘（周频 = 周五收盘，月频 = 月末收盘），计算 ``liquid
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +38,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backtest.calendar import rebalance_days  # noqa: E402
-from config import load_baselines  # noqa: E402
+from config import Config, load_baselines  # noqa: E402
 from research.style_returns import style_monthly, style_weekly, week_last  # noqa: E402
 from strategy.overlay import WeightScaleOverlay  # noqa: E402
 
@@ -230,6 +232,265 @@ def wrap(strategy, overlay_id: str = DEFAULT_ID, inner_dates=None):
                                   name=overlay_id, inner_dates=inner_dates)
     return WeightScaleOverlay(strategy, monthly_weights(overlay_id),
                               name=overlay_id)
+
+
+# ---------------------------------------------------------------------------
+# 降仓闲置资金停泊（cash_park：回测与实盘账本共用唯一实现）
+# ---------------------------------------------------------------------------
+def cash_park_spec(overlay_id: str = DEFAULT_ID) -> dict | None:
+    """读取 ``overlays.<id>.cash_park``；未配置或 ``mode=none`` 返回 ``None``。"""
+    cp = overlay_spec(overlay_id).get("cash_park")
+    if not isinstance(cp, dict):
+        return None
+    mode = str(cp.get("mode", "") or "").strip().lower()
+    if not mode or mode == "none":
+        return None
+    return cp
+
+
+def park_etf_meta(overlay_id: str = DEFAULT_ID) -> dict[str, tuple[str, str]]:
+    """停泊 ETF 代码 → (中文简称, 类别标签)，供纸面账本导出持仓/成交表使用。"""
+    cp = cash_park_spec(overlay_id)
+    if not cp:
+        return {}
+    out: dict[str, tuple[str, str]] = {}
+    mode = str(cp.get("mode", "")).lower()
+    default_bond = "511260.SH" if mode == "bond_10y" else "511010.SH"
+    bond = str(cp.get("bond_code", default_bond))
+    gold = str(cp.get("gold_code", "518880.SH"))
+    bond_label = "十年国债ETF" if bond == "511260.SH" else "国债ETF"
+    out[bond] = (bond_label, "防御停泊")
+    if mode in ("def_bond_gold", "fixed_50_50"):
+        out[gold] = ("黄金ETF", "防御停泊")
+    return out
+
+
+@lru_cache(maxsize=8)
+def _load_park_prices_cached(
+    cache_root_str: str,
+    codes: tuple[str, ...],
+    adjusted: bool,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """离线直读本地 ETF parquet（不触发 SDK 登录），返回 ``(open_df, close_df)``。"""
+    root = Path(cache_root_str)
+    etf_path = root / "daily_etf.parquet"
+    if not etf_path.exists():
+        raise FileNotFoundError(f"缺少本地 ETF 缓存: {etf_path}")
+    raw = pd.read_parquet(etf_path)
+    if isinstance(raw.index, pd.MultiIndex):
+        rc = raw["close"].unstack("code").sort_index()
+        ro = raw["open"].unstack("code").sort_index()
+    else:
+        rc = raw.pivot(index="date", columns="code", values="close").sort_index()
+        ro = raw.pivot(index="date", columns="code", values="open").sort_index()
+    cols = [c for c in codes if c in rc.columns]
+    rc = rc[cols].astype(float)
+    ro = ro[cols].astype(float)
+    rc.index = pd.DatetimeIndex(rc.index).normalize()
+    ro.index = pd.DatetimeIndex(ro.index).normalize()
+    if not adjusted:
+        return ro, rc
+
+    bf_path = root / "backward_factor.parquet"
+    if bf_path.exists():
+        bf_raw = pd.read_parquet(bf_path)
+        bf_raw.index = pd.DatetimeIndex(bf_raw.index).normalize()
+        bf_cols = [c for c in cols if c in bf_raw.columns]
+        if bf_cols:
+            bf = bf_raw[bf_cols].reindex(rc.index).ffill().fillna(1.0)
+            for c in bf_cols:
+                rc[c] = rc[c] * bf[c]
+                ro[c] = ro[c] * bf[c]
+    return ro, rc
+
+
+def load_etf_prices(
+    codes: tuple[str, ...] | list[str],
+    *,
+    adjusted: bool = True,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """离线读取指定 ETF 的 ``(open_df, close_df)``（无 SDK/网络依赖）。"""
+    root = str(Path(str(Config.paths()["cache_root"])).resolve())
+    return _load_park_prices_cached(root, tuple(sorted(set(codes))), bool(adjusted))
+
+
+def load_park_etf_prices(
+    overlay_id: str = DEFAULT_ID,
+    *,
+    adjusted: bool = True,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """装载停泊 ETF 的 ``(open_df, close_df)``（离线读缓存，无网络依赖）。"""
+    cp = cash_park_spec(overlay_id)
+    if not cp:
+        empty = pd.DataFrame()
+        return empty, empty
+    codes = (
+        str(cp.get("bond_code", "511010.SH")),
+        str(cp.get("gold_code", "518880.SH")),
+    )
+    return load_etf_prices(codes, adjusted=adjusted)
+
+
+def gold_above_ma_series(etf_close: pd.DataFrame, gold_code: str, ma_window: int) -> pd.Series:
+    """黄金趋势旗标（收盘价严格大于 N 日均线），按日序列计算。"""
+    if gold_code not in etf_close.columns:
+        return pd.Series(False, index=etf_close.index, dtype=bool)
+    g = etf_close[gold_code].ffill()
+    ma = g.rolling(int(ma_window), min_periods=int(ma_window)).mean()
+    return (g > ma).fillna(False)
+
+
+def park_weights_at(
+    signal_date: pd.Timestamp | str,
+    overlay_weight: float,
+    overlay_id: str = DEFAULT_ID,
+    *,
+    etf_close: pd.DataFrame | None = None,
+) -> dict[str, float]:
+    """计算给定信号日 ``signal_date`` 收盘后的停泊 ETF 目标权重（严格 PIT，只用 ``<= signal_date``）。"""
+    cp = cash_park_spec(overlay_id)
+    if not cp:
+        return {}
+    idle = max(0.0, 1.0 - float(overlay_weight))
+    if idle <= 1e-9:
+        return {}
+    mode = str(cp.get("mode", "")).lower()
+    default_bond = "511260.SH" if mode == "bond_10y" else "511010.SH"
+    bond = str(cp.get("bond_code", default_bond))
+    if mode in ("bond_5y", "bond_10y"):
+        return {bond: idle}
+    if mode == "def_bond_gold":
+        gold = str(cp.get("gold_code", "518880.SH"))
+        ma_win = int(cp.get("gold_ma", 200))
+        if etf_close is None:
+            _, etf_close = load_park_etf_prices(overlay_id, adjusted=True)
+        ts = pd.Timestamp(signal_date).normalize()
+        sub = etf_close.loc[etf_close.index <= ts]
+        if sub.empty or gold not in sub.columns:
+            return {bond: idle}
+        flag = gold_above_ma_series(sub, gold, ma_win)
+        if bool(flag.iloc[-1]):
+            return {bond: idle * 0.5, gold: idle * 0.5}
+        return {bond: idle}
+    raise ValueError(f"未知 cash_park.mode={mode!r}")
+
+
+def apply_cash_park(
+    res,
+    overlay_id: str = DEFAULT_ID,
+    *,
+    etf_open: pd.DataFrame | None = None,
+    etf_close: pd.DataFrame | None = None,
+    park_spec_override: dict | None = None,
+):
+    """把降仓腾出的闲置资金收益（T+1 开盘调仓 + ETF 单边成本）叠加到回测结果。
+
+    与实盘 ``paper_run`` 逐日同源：
+    - 股票仓位倍率由 ``weekly_weights`` / ``monthly_weights`` 查表决定（已 shift(1)，无前视）；
+    - 黄金趋势旗标默认按与 overlay 相同的周期末（周频 = 上周五收盘、月频 = 上月末收盘）
+      判定，次周期首日开盘生效（严格 PIT，且与实盘 ``paper_run`` 的 ``period_ends`` 逐日一致；
+      若显式设 ``park_freq: D`` 则按逐日 T-1 判定）；
+    - 未配置 ``cash_park`` 或 ``mode=none`` 时原样返回 ``res``。
+    """
+    if not overlay_id and park_spec_override is None:
+        return res
+    cp = park_spec_override if park_spec_override is not None else cash_park_spec(overlay_id)
+    if not cp or str(cp.get("mode", "")).strip().lower() in ("", "none"):
+        return res
+    dr = res.daily_returns
+    if dr is None or len(dr) == 0:
+        return res
+
+    idx = pd.DatetimeIndex(dr.index)
+    spec = overlay_spec(overlay_id) if overlay_id else {"freq": "W"}
+    is_weekly = str(spec.get("freq", "M")).upper().startswith("W")
+    w_ov = weekly_weights(overlay_id) if is_weekly else monthly_weights(overlay_id)
+    per_freq = "W-FRI" if is_weekly else "M"
+    w_stock = pd.Series(
+        [float(w_ov.get(pd.Timestamp(d).to_period(per_freq), 1.0)) for d in idx],
+        index=idx,
+        dtype=float,
+    )
+    idle = (1.0 - w_stock).clip(lower=0.0)
+    if float(idle.max()) <= 1e-12:
+        return res
+
+    if etf_open is None or etf_close is None:
+        codes = tuple(sorted({
+            str(cp.get("bond_code", "511010.SH")),
+            str(cp.get("gold_code", "518880.SH")),
+        }))
+        root = str(Path(str(Config.paths()["cache_root"])).resolve())
+        etf_open, etf_close = _load_park_prices_cached(root, codes, True)
+
+    mode = str(cp.get("mode", "")).lower()
+    default_bond = "511260.SH" if mode == "bond_10y" else "511010.SH"
+    bond = str(cp.get("bond_code", default_bond))
+    gold = str(cp.get("gold_code", "518880.SH"))
+    cost_ow = float(cp.get("etf_cost_bp", 5.0)) / 1e4
+    park_freq = str(cp.get("park_freq", "W" if is_weekly else "M")).upper()
+
+    # 目标停泊权重表（date × code），信号严格用 T-1 / 上周期末判定
+    w_park = pd.DataFrame(0.0, index=idx, columns=[bond, gold], dtype=float)
+    if mode in ("bond_5y", "bond_10y"):
+        w_park[bond] = idle
+    elif mode == "fixed_50_50":
+        w_park[bond] = idle * 0.5
+        w_park[gold] = idle * 0.5
+    elif mode == "def_bond_gold":
+        ma_win = int(cp.get("gold_ma", 200))
+        above_daily = gold_above_ma_series(etf_close, gold, ma_win)
+        if park_freq == "D":
+            above = above_daily.shift(1).reindex(idx, method="ffill").fillna(False).astype(bool)
+        else:
+            pf = "W-FRI" if park_freq.startswith("W") else "M"
+            # 上周期末收盘判定 → 本周期生效（严格与 paper_run 的 period_ends 同口径）
+            per_flag = above_daily.groupby(above_daily.index.to_period(pf)).last().shift(1).fillna(False)
+            above = pd.Series(
+                [bool(per_flag.get(pd.Timestamp(d).to_period(pf), False)) for d in idx],
+                index=idx,
+                dtype=bool,
+            )
+        w_park[bond] = np.where(above, idle * 0.5, idle)
+        w_park[gold] = np.where(above, idle * 0.5, 0.0)
+    else:
+        raise ValueError(f"未知 cash_park.mode={mode!r}")
+
+    park_ret = pd.Series(0.0, index=idx, dtype=float)
+    extra_cost_frac = pd.Series(0.0, index=idx, dtype=float)
+    for code in (bond, gold):
+        wc = w_park[code]
+        if float(wc.abs().max()) <= 1e-12 or code not in etf_close.columns:
+            continue
+        c_full = etf_close[code].ffill()
+        o_full = etf_open[code].ffill() if code in etf_open.columns else c_full
+        ov_full = (o_full / c_full.shift(1) - 1.0).fillna(0.0)
+        intra_full = (c_full / o_full - 1.0).fillna(0.0)
+        ov = ov_full.reindex(idx).fillna(0.0)
+        intra = intra_full.reindex(idx).fillna(0.0)
+
+        w_prev = wc.shift(1).fillna(0.0)
+        dw = (wc - w_prev).abs()
+        park_ret = park_ret + w_prev * ov + wc * intra - cost_ow * dw
+        extra_cost_frac = extra_cost_frac + cost_ow * dw
+
+    new_dr = dr + park_ret
+    init_cap = (
+        float(res.equity_curve.iloc[0] / (1.0 + float(dr.iloc[0])))
+        if (res.equity_curve is not None and len(res.equity_curve) and (1.0 + float(dr.iloc[0])) != 0)
+        else 1.0
+    )
+    new_eq = (1.0 + new_dr).cumprod() * init_cap
+    new_cost = res.cost_series.copy() if res.cost_series is not None else pd.Series(0.0, index=idx, dtype=float)
+    if len(new_cost):
+        eq_prev = new_eq.shift(1).fillna(init_cap)
+        new_cost = new_cost.reindex(idx).fillna(0.0) + extra_cost_frac * eq_prev
+    return dataclasses.replace(
+        res,
+        daily_returns=new_dr,
+        equity_curve=new_eq,
+        cost_series=new_cost,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

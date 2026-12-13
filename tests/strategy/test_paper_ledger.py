@@ -258,3 +258,83 @@ def test_dividends_and_bonus_shares_and_weekly_overlay_rescale():
     assert set(ledger.positions.keys()) == {"A"}
     assert ledger.positions["A"].shares < 12_000
     assert ledger.cash > 35_000.0
+
+
+def test_extra_target_weights_for_cash_park_etf():
+    """降仓时通过 extra_target_weights 买入停泊 ETF，且停泊代码不污染选股缓冲带。"""
+    strat = TopKLongOnly(k=1)
+    ledger = PaperLedger(tier="test", initial_capital=100_000.0, lot_size=100)
+    px = pd.Series({"A": 10.0, "B": 10.0, "511010.SH": 100.0})
+
+    # 12-01 建仓：股票 60% + 国债停泊 40%
+    ledger.advance_day(
+        "2026-12-01",
+        open_row=px,
+        close_row=px,
+        costs=_zero_costs(),
+        trigger_rebalance=True,
+        overlay_weight=0.6,
+        signal_row=pd.Series({"A": 2.0, "B": 1.0}),
+        strategy=strat,
+        extra_target_weights={"511010.SH": 0.4},
+    )
+    assert ledger.pending is not None
+    assert ledger.pending.target_weights == {"A": pytest.approx(0.6), "511010.SH": pytest.approx(0.4)}
+
+    ledger.advance_day("2026-12-02", open_row=px, close_row=px, costs=_zero_costs())
+    assert set(ledger.positions.keys()) == {"A", "511010.SH"}
+    assert ledger.positions["A"].shares == 6_000
+    assert ledger.positions["511010.SH"].shares == 400
+    assert ledger.cash == pytest.approx(0.0)
+
+    # 12-04 恢复满仓：不再停泊，次日清仓国债 ETF 回满股票
+    ledger.advance_day(
+        "2026-12-04",
+        open_row=px,
+        close_row=px,
+        costs=_zero_costs(),
+        trigger_overlay=True,
+        overlay_weight=1.0,
+        extra_target_weights=None,
+    )
+    ledger.advance_day("2026-12-07", open_row=px, close_row=px, costs=_zero_costs())
+    assert set(ledger.positions.keys()) == {"A"}
+    assert ledger.positions["A"].shares == 10_000
+
+
+def test_etf_codes_use_stamp_exempt_fee_rate():
+    """停泊 ETF 使用独立免印花税单边费率，不按股票费率（含印花税）计费。"""
+    from backtest.costs import default_costs
+
+    strat = TopKLongOnly(k=1)
+    ledger = PaperLedger(tier="test", initial_capital=100_000.0, lot_size=100)
+    px = pd.Series({"A": 10.0, "511260.SH": 100.0})
+    costs = default_costs()
+
+    # 12-01 建仓：A 60% + 511260.SH 40%
+    ledger.advance_day(
+        "2026-12-01",
+        open_row=px,
+        close_row=px,
+        costs=costs,
+        trigger_rebalance=True,
+        overlay_weight=0.6,
+        signal_row=pd.Series({"A": 2.0}),
+        strategy=strat,
+        extra_target_weights={"511260.SH": 0.4},
+        etf_codes={"511260.SH"},
+        etf_cost_one_way=5e-4,
+    )
+    ledger.advance_day(
+        "2026-12-02",
+        open_row=px,
+        close_row=px,
+        costs=costs,
+        etf_codes={"511260.SH"},
+        etf_cost_one_way=5e-4,
+    )
+    etf_buy = [t for t in ledger.trades if t.code == "511260.SH"][0]
+    stk_buy = [t for t in ledger.trades if t.code == "A"][0]
+    # ETF 按单边 5bp 计费（400股×100元×0.0005 = 20元），远低于股票含印花税/滑点口径
+    assert etf_buy.cost == pytest.approx(etf_buy.amount * 5e-4, rel=1e-6)
+    assert stk_buy.cost / stk_buy.amount > 1e-3
