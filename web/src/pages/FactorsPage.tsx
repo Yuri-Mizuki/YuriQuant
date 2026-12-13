@@ -6,7 +6,7 @@ import { MetricStrip, PageHead, Panel, Seg } from "../components/ui";
 import type { FactorDetailData, FactorRow, FactorsSummaryData } from "../types";
 import type { MetricItem } from "../utils/metrics";
 import { fmtNum, fmtPct, fmtSignedPct, signClass } from "../utils/format";
-import { DOWN, UP } from "../utils/colors";
+import { chartColors } from "../utils/colors";
 
 interface Props {
   data: FactorsSummaryData | null;
@@ -48,6 +48,15 @@ export function FactorsPage({ data, dark, initialFactor, onConsumeInitial }: Pro
     setSelected(hit || { name: initialFactor });
     onConsumeInitial?.();
   }, [initialFactor, data, onConsumeInitial]);
+
+  useEffect(() => {
+    if (!selected) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelected(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selected]);
 
   useEffect(() => {
     if (!selected) {
@@ -108,9 +117,10 @@ export function FactorsPage({ data, dark, initialFactor, onConsumeInitial }: Pro
     return [...list].sort((a, b) => {
       const av = metricVal(a, sortCol);
       const bv = metricVal(b, sortCol);
-      const an = av ?? -Infinity;
-      const bn = bv ?? -Infinity;
-      return sortAsc ? an - bn : bn - an;
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      return sortAsc ? av - bv : bv - av;
     });
   }, [data, selectedFamilies, query, sortCol, sortAsc, win]);
 
@@ -128,25 +138,27 @@ export function FactorsPage({ data, dark, initialFactor, onConsumeInitial }: Pro
 
   const navOption = useMemo<EChartsOption>(() => {
     const c = detail?.curves;
+    const pal = chartColors(dark);
     return {
       tooltip: { trigger: "axis" },
       legend: { top: 0, right: 0, itemWidth: 12, itemHeight: 2 },
-      grid: { left: 44, right: 14, top: 28, bottom: 26 },
+      grid: { left: 48, right: 14, top: 28, bottom: 26 },
       xAxis: { type: "category", data: c?.dates || [], boundaryGap: false },
       yAxis: { type: "value", scale: true },
       series: [
-        { name: "Q5", type: "line", data: c?.q5_net || [], showSymbol: false, lineStyle: { color: UP, width: 1.8 }, itemStyle: { color: UP } },
-        { name: "Q1", type: "line", data: c?.q1_net || [], showSymbol: false, lineStyle: { color: DOWN, width: 1.8 }, itemStyle: { color: DOWN } },
+        { name: "Q5", type: "line", data: c?.q5_net || [], showSymbol: false, lineStyle: { color: pal.up, width: 1.8 }, itemStyle: { color: pal.up } },
+        { name: "Q1", type: "line", data: c?.q1_net || [], showSymbol: false, lineStyle: { color: pal.down, width: 1.8 }, itemStyle: { color: pal.down } },
       ],
     };
-  }, [detail]);
+  }, [detail, dark]);
 
   const icOption = useMemo<EChartsOption>(() => {
     const m = detail?.monthly_ic;
     const vals = m?.ic || [];
+    const pal = chartColors(dark);
     return {
       tooltip: { trigger: "axis" },
-      grid: { left: 44, right: 14, top: 14, bottom: 26 },
+      grid: { left: 48, right: 14, top: 14, bottom: 26 },
       xAxis: { type: "category", data: m?.months || [] },
       yAxis: { type: "value" },
       series: [
@@ -154,20 +166,21 @@ export function FactorsPage({ data, dark, initialFactor, onConsumeInitial }: Pro
           type: "bar",
           data: vals.map((v) => ({
             value: v != null ? Number(v.toFixed(4)) : null,
-            itemStyle: { color: (v || 0) >= 0 ? UP : DOWN },
+            itemStyle: { color: (v || 0) >= 0 ? pal.up : pal.down },
           })),
         },
       ],
     };
-  }, [detail]);
+  }, [detail, dark]);
 
   const indIcOption = useMemo<EChartsOption>(() => {
+    const pal = chartColors(dark);
     const entries = Object.entries(detail?.industry_ic || {})
       .filter(([, v]) => typeof v === "number")
       .sort((a, b) => (a[1] as number) - (b[1] as number));
     return {
       tooltip: { trigger: "axis" },
-      grid: { left: 72, right: 14, top: 8, bottom: 22 },
+      grid: { left: 14, right: 14, top: 8, bottom: 22, containLabel: true },
       xAxis: { type: "value" },
       yAxis: { type: "category", data: entries.map(([k]) => k) },
       series: [
@@ -176,12 +189,12 @@ export function FactorsPage({ data, dark, initialFactor, onConsumeInitial }: Pro
           barMaxWidth: 12,
           data: entries.map(([, v]) => ({
             value: Number((v as number).toFixed(4)),
-            itemStyle: { color: (v as number) >= 0 ? UP : DOWN, borderRadius: 2 },
+            itemStyle: { color: (v as number) >= 0 ? pal.up : pal.down, borderRadius: 2 },
           })),
         },
       ],
     };
-  }, [detail]);
+  }, [detail, dark]);
 
   if (!data) return <div className="empty">加载中…</div>;
 

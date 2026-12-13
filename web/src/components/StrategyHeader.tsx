@@ -5,16 +5,30 @@ export type StrategyMode = "backtest" | "sim" | "picks";
 
 interface Props {
   label: string;
+  strategyKey?: string;
+  strategies?: { key: string; label: string }[];
   kind?: string;
   meta?: string;
   mode: StrategyMode;
   hasAccount: boolean;
   onMode: (m: StrategyMode) => void;
+  onSelectStrategy?: (key: string) => void;
   onBack: () => void;
 }
 
 /** 策略详情页头：回测 / 模拟交易 / 打分出榜 同属当前策略，在这里直接切换。 */
-export function StrategyHeader({ label, kind, meta, mode, hasAccount, onMode, onBack }: Props) {
+export function StrategyHeader({
+  label,
+  strategyKey,
+  strategies,
+  kind,
+  meta,
+  mode,
+  hasAccount,
+  onMode,
+  onSelectStrategy,
+  onBack,
+}: Props) {
   return (
     <div className="detail-head">
       <button className="link-btn" onClick={onBack}>
@@ -22,7 +36,22 @@ export function StrategyHeader({ label, kind, meta, mode, hasAccount, onMode, on
       </button>
 
       <div className="detail-title">
-        <h1 className="page-title">{label}</h1>
+        {strategies && strategies.length > 1 && strategyKey && onSelectStrategy ? (
+          <select
+            className="select detail-select"
+            value={strategyKey}
+            onChange={(e) => onSelectStrategy(e.target.value)}
+            aria-label="切换策略"
+          >
+            {strategies.map((s) => (
+              <option key={s.key} value={s.key}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <h1 className="page-title">{label}</h1>
+        )}
         {kind && <span className={`badge ${kind}`}>{kindLabel(kind)}</span>}
       </div>
 

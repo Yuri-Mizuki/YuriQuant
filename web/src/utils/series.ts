@@ -137,14 +137,18 @@ export function rangeStats(
     };
   }
   const ret = pts[pts.length - 1].v / pts[0].v - 1;
-  const years = pts.length / 252;
+  const years = (pts.length - 1) / 252;
   const ann = years > 0 ? Math.pow(1 + ret, 1 / years) - 1 : null;
   const rets: number[] = [];
   let wins = 0;
+  let active = 0;
   for (let i = 1; i < pts.length; i++) {
     const r = pts[i].v / pts[i - 1].v - 1;
     rets.push(r);
-    if (r > 0) wins++;
+    if (r !== 0) {
+      active++;
+      if (r > 0) wins++;
+    }
   }
   const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
   const vol = Math.sqrt(rets.reduce((a, b) => a + (b - mean) ** 2, 0) / (rets.length - 1)) * Math.sqrt(252);
@@ -176,7 +180,7 @@ export function rangeStats(
     mddStartIdx,
     mddEndIdx,
     calmar: ann != null && mdd < 0 ? ann / Math.abs(mdd) : null,
-    winRate: rets.length > 0 ? wins / rets.length : null,
+    winRate: active > 0 ? wins / active : null,
   };
 }
 
@@ -311,4 +315,249 @@ export function rangeMetricItems(
     { label: "策略波动", value: stats.vol == null ? "—" : fmtPct(stats.vol, 1) },
     { label: "基准波动", value: bench?.vol == null ? "—" : fmtPct(bench.vol, 1) },
   ];
+}
+
+export interface PaperHoldingPeriod {
+  idx: number;
+  tradeDate: string;
+  startDate: string;
+  endDate: string;
+  days: number;
+  ret: number;
+  benchRet: number | null;
+  excess: number | null;
+  mdd: number;
+  ongoing: boolean;
+}
+
+function normIsoDate(d: string): string {
+  const s = String(d || "").trim();
+  if (/^\d{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  return s.slice(0, 10);
+}
+
+/** 按真实调仓成交日切分模拟盘持仓期收益（各期复利连乘严丝合缝等于累计收益）。 */
+export function calcPaperHoldingPeriods(
+  equity: { dates: string[]; values: (number | null)[]; bench?: (number | null)[] } | undefined,
+  tradeDates: string[],
+): PaperHoldingPeriod[] {
+  if (!equity?.dates.length || !tradeDates.length) return [];
+  const pts: { d: string; v: number; b: number | null }[] = [];
+  for (let i = 0; i < equity.dates.length; i++) {
+    const v = equity.values[i];
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+      const bRaw = equity.bench?.[i];
+      const b = typeof bRaw === "number" && Number.isFinite(bRaw) && bRaw > 0 ? bRaw : null;
+      pts.push({ d: normIsoDate(equity.dates[i]), v, b });
+    }
+  }
+  if (pts.length < 2) return [];
+
+  // 按日期升序去重，保留原始字符串供点击联动成交记录
+  const seen = new Map<string, string>();
+  for (const raw of tradeDates) {
+    const iso = normIsoDate(raw);
+    if (iso && !seen.has(iso)) seen.set(iso, raw);
+  }
+  const sorted = Array.from(seen.entries()).sort(([a], [b]) => a.localeCompare(b));
+
+  const anchors: { iso: string; raw: string; execIdx: number }[] = [];
+  for (const [iso, raw] of sorted) {
+    const execIdx = pts.findIndex((p) => p.d >= iso);
+    if (execIdx < 0) continue;
+    if (anchors.length > 0 && anchors[anchors.length - 1].execIdx === execIdx) continue;
+    anchors.push({ iso, raw, execIdx });
+  }
+  if (!anchors.length) return [];
+
+  const out: PaperHoldingPeriod[] = [];
+  for (let i = 0; i < anchors.length; i++) {
+    const startIdx = anchors[i].execIdx;
+    const endIdx = i + 1 < anchors.length ? anchors[i + 1].execIdx - 1 : pts.length - 1;
+    if (endIdx < startIdx) continue;
+    const prevIdx = Math.max(0, startIdx - 1);
+    const baseV = pts[prevIdx].v;
+    const endV = pts[endIdx].v;
+    const ret = endV / baseV - 1;
+    const baseB = pts[prevIdx].b;
+    const endB = pts[endIdx].b;
+    const benchRet = baseB != null && endB != null ? endB / baseB - 1 : null;
+    let peak = pts[prevIdx].v;
+    let mdd = 0;
+    for (let j = prevIdx; j <= endIdx; j++) {
+      if (pts[j].v > peak) peak = pts[j].v;
+      const dd = pts[j].v / peak - 1;
+      if (dd < mdd) mdd = dd;
+    }
+    out.push({
+      idx: out.length + 1,
+      tradeDate: anchors[i].raw,
+      startDate: pts[startIdx].d,
+      endDate: pts[endIdx].d,
+      days: endIdx - startIdx + 1,
+      ret,
+      benchRet,
+      excess: excessOf(ret, benchRet),
+      mdd,
+      ongoing: i === anchors.length - 1,
+    });
+  }
+  return out;
+}
+
+export interface CalendarPeriodItem {
+  key: string;
+  year: string;
+  month: number;
+  startDate: string;
+  endDate: string;
+  ret: number;
+  benchRet: number | null;
+  excess: number | null;
+}
+
+function isoWeekKey(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  if (!y || !m || !d) return dateStr;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const day = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+
+/** 按自然月或自然周切分净值序列的分期收益（与基准同口径复利链式计算）。 */
+export function calcCalendarPeriods(
+  dates: string[],
+  values: (number | null)[],
+  bench: (number | null)[] | undefined,
+  freq: "month" | "week",
+): CalendarPeriodItem[] {
+  const groups = new Map<
+    string,
+    {
+      year: string;
+      month: number;
+      startDate: string;
+      endDate: string;
+      baseV: number;
+      lastV: number;
+      baseB: number | null;
+      lastB: number | null;
+    }
+  >();
+  let prevLastV: number | null = null;
+  let prevLastB: number | null = null;
+  let prevKey = "";
+
+  for (let i = 0; i < dates.length; i++) {
+    const v = values[i];
+    if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) continue;
+    const d = dates[i];
+    const bRaw = bench?.[i];
+    const b = typeof bRaw === "number" && Number.isFinite(bRaw) && bRaw > 0 ? bRaw : null;
+    const key = freq === "month" ? d.slice(0, 7) : isoWeekKey(d);
+    const rec = groups.get(key);
+    if (!rec) {
+      groups.set(key, {
+        year: d.slice(0, 4),
+        month: Number(d.slice(5, 7)) || 0,
+        startDate: d,
+        endDate: d,
+        baseV: prevKey && prevLastV != null ? prevLastV : v,
+        lastV: v,
+        baseB: prevKey && prevLastB != null ? prevLastB : b,
+        lastB: b,
+      });
+    } else {
+      rec.endDate = d;
+      rec.lastV = v;
+      if (b != null) {
+        if (rec.baseB == null) rec.baseB = b;
+        rec.lastB = b;
+      }
+    }
+    prevLastV = v;
+    if (b != null) prevLastB = b;
+    prevKey = key;
+  }
+
+  const out: CalendarPeriodItem[] = [];
+  groups.forEach((g, key) => {
+    if (g.baseV <= 0) return;
+    const ret = g.lastV / g.baseV - 1;
+    const benchRet = g.baseB != null && g.lastB != null && g.baseB > 0 ? g.lastB / g.baseB - 1 : null;
+    out.push({
+      key,
+      year: g.year,
+      month: g.month,
+      startDate: g.startDate,
+      endDate: g.endDate,
+      ret,
+      benchRet,
+      excess: excessOf(ret, benchRet),
+    });
+  });
+  return out;
+}
+
+export interface PeriodSummary {
+  count: number;
+  winRate: number | null;
+  excessWinRate: number | null;
+  best: { key: string; val: number } | null;
+  worst: { key: string; val: number } | null;
+  maxWinStreak: number;
+  maxLoseStreak: number;
+}
+
+export function summarizePeriods(
+  items: CalendarPeriodItem[],
+  field: "ret" | "excess",
+): PeriodSummary {
+  let count = 0;
+  let wins = 0;
+  let exCount = 0;
+  let exWins = 0;
+  let best: { key: string; val: number } | null = null;
+  let worst: { key: string; val: number } | null = null;
+  let curWin = 0;
+  let curLose = 0;
+  let maxWinStreak = 0;
+  let maxLoseStreak = 0;
+
+  for (const it of items) {
+    if (it.excess != null) {
+      exCount++;
+      if (it.excess > 0) exWins++;
+    }
+    const val = field === "excess" ? it.excess : it.ret;
+    if (val == null || !Number.isFinite(val)) continue;
+    count++;
+    if (val > 0) {
+      wins++;
+      curWin++;
+      curLose = 0;
+      if (curWin > maxWinStreak) maxWinStreak = curWin;
+    } else if (val < 0) {
+      curLose++;
+      curWin = 0;
+      if (curLose > maxLoseStreak) maxLoseStreak = curLose;
+    } else {
+      curWin = 0;
+      curLose = 0;
+    }
+    if (!best || val > best.val) best = { key: it.key, val };
+    if (!worst || val < worst.val) worst = { key: it.key, val };
+  }
+  return {
+    count,
+    winRate: count > 0 ? wins / count : null,
+    excessWinRate: exCount > 0 ? exWins / exCount : null,
+    best,
+    worst,
+    maxWinStreak,
+    maxLoseStreak,
+  };
 }

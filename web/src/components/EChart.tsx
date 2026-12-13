@@ -28,11 +28,12 @@ function theme(dark: boolean) {
       borderColor: dark ? "#2a2f3a" : "#eceef2",
       borderWidth: 1,
       textStyle: { color: dark ? "#e6e8eb" : "#111827", fontSize: 12 },
-      extraCssText: "box-shadow:0 8px 24px rgba(0,0,0,.08);border-radius:8px;",
+      extraCssText: "box-shadow:0 8px 24px rgba(0,0,0,.08);border-radius:8px;font-variant-numeric:tabular-nums;",
     },
     categoryAxis: { ...axis, axisLine: { show: true, lineStyle: { color: line } }, splitLine: { show: false } },
     valueAxis: axis,
     dataZoom: {
+      brushSelect: false,
       borderColor: "transparent",
       backgroundColor: dark ? "#1b1f27" : "#f5f6f8",
       fillerColor: dark ? "rgba(62,99,221,.18)" : "rgba(62,99,221,.10)",

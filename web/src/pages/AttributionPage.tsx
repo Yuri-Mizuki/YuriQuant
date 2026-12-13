@@ -3,7 +3,7 @@ import type { EChartsOption } from "echarts";
 import { EChart } from "../components/EChart";
 import type { AttributionData } from "../types";
 import { fmtNum, fmtSignedPct, signClass } from "../utils/format";
-import { UP, DOWN, ACCENT, MUTED } from "../utils/colors";
+import { UP, DOWN, ACCENT } from "../utils/colors";
 import { MetricStrip, Panel } from "../components/ui";
 import type { MetricItem } from "../utils/metrics";
 
@@ -78,7 +78,7 @@ export function AttributionPage({ data, dark, tier }: Props) {
     const items = [...(exposure?.items || [])].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
     return {
       tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
-      grid: { left: 84, right: 20, top: 8, bottom: 24 },
+      grid: { left: 16, right: 20, top: 8, bottom: 24, containLabel: true },
       xAxis: { type: "value" },
       yAxis: { type: "category", data: items.map((i) => STYLE_LABEL[i.var] || i.var) },
       series: [
@@ -115,49 +115,6 @@ export function AttributionPage({ data, dark, tier }: Props) {
     };
   }, [style]);
 
-  const excessOption = useMemo<EChartsOption>(() => {
-    const c = excess?.excess_curve;
-    return {
-      tooltip: { trigger: "axis" },
-      grid: { left: 48, right: 16, top: 16, bottom: 28 },
-      xAxis: { type: "category", data: c?.dates || [], boundaryGap: false },
-      yAxis: { type: "value", scale: true },
-      series: [
-        {
-          name: "相对全A等权",
-          type: "line",
-          data: c?.values || [],
-          showSymbol: false,
-          lineStyle: { width: 2, color: UP },
-          areaStyle: { color: "rgba(229,72,77,0.08)" },
-        },
-      ],
-    };
-  }, [excess]);
-
-  const yearlyOption = useMemo<EChartsOption>(() => {
-    const entries = Object.entries(excess?.excess_yearly || {}).sort(([a], [b]) => a.localeCompare(b));
-    return {
-      tooltip: { trigger: "axis", valueFormatter: (v) => `${v}%` },
-      legend: { top: 0, right: 0, itemWidth: 10, itemHeight: 10 },
-      grid: { left: 44, right: 12, top: 30, bottom: 28 },
-      xAxis: { type: "category", data: entries.map(([y]) => y) },
-      yAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
-      series: [
-        { name: "组合", type: "bar", barMaxWidth: 16, data: entries.map(([, v]) => pct(v.port)), itemStyle: { color: ACCENT, borderRadius: [3, 3, 0, 0] } },
-        { name: "全A等权", type: "bar", barMaxWidth: 16, data: entries.map(([, v]) => pct(v.bench)), itemStyle: { color: MUTED, borderRadius: [3, 3, 0, 0] } },
-        {
-          name: "超额",
-          type: "line",
-          data: entries.map(([, v]) => pct(v.excess)),
-          symbolSize: 6,
-          lineStyle: { color: UP, width: 2 },
-          itemStyle: { color: UP },
-        },
-      ],
-    };
-  }, [excess]);
-
   const brinsonOption = useMemo<EChartsOption>(() => {
     const rows = [...(excess?.brinson_industry || [])].sort((a, b) => (a.total ?? 0) - (b.total ?? 0));
     const mk = (k: "allocation" | "selection" | "interaction", name: string, color: string) => ({
@@ -171,7 +128,7 @@ export function AttributionPage({ data, dark, tier }: Props) {
     return {
       tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, valueFormatter: (v) => `${v}%` },
       legend: { top: 0, right: 0, itemWidth: 10, itemHeight: 10 },
-      grid: { left: 72, right: 16, top: 28, bottom: 24 },
+      grid: { left: 16, right: 16, top: 28, bottom: 24, containLabel: true },
       xAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
       yAxis: { type: "category", data: rows.map((r) => r.industry) },
       series: [mk("selection", "选股", UP), mk("allocation", "配置", ACCENT), mk("interaction", "交互", "#f59e0b")],
@@ -216,16 +173,8 @@ export function AttributionPage({ data, dark, tier }: Props) {
         </Panel>
       </div>
 
-      <h2 className="section">超额归因</h2>
-      <div className="grid-2">
-        <Panel title="相对全A等权累计超额">
-          <EChart option={excessOption} height={280} dark={dark} />
-        </Panel>
-        <Panel title="分年收益">
-          <EChart option={yearlyOption} height={280} dark={dark} />
-        </Panel>
-      </div>
-      <Panel title="行业 Brinson">
+      <h2 className="section">行业归因（Brinson）</h2>
+      <Panel>
         <EChart option={brinsonOption} height={620} dark={dark} />
       </Panel>
     </div>

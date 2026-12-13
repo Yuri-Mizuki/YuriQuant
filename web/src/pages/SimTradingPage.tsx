@@ -6,8 +6,8 @@ import { StrategyHeader, type StrategyMode } from "../components/StrategyHeader"
 import { AccountMetrics, HoldingsTable, accountMetaLine } from "../components/AccountPanel";
 import type { LiveAccount, OverviewData } from "../types";
 import { fmtPct, fmtSignedPct, signClass } from "../utils/format";
-import { DOWN, MUTED, UP } from "../utils/colors";
-import { excessOf, rangeStats, SIM_RANGES, sliceRange, type RangeKey } from "../utils/series";
+import { chartColors } from "../utils/colors";
+import { calcPaperHoldingPeriods, excessOf, rangeStats, SIM_RANGES, sliceRange, type RangeKey } from "../utils/series";
 
 interface Props {
   strategyKey: string;
@@ -15,13 +15,16 @@ interface Props {
   overview: OverviewData;
   dark: boolean;
   onMode: (m: StrategyMode) => void;
+  onSelectStrategy?: (key: string) => void;
   onBack: () => void;
 }
 
 /** 模拟交易页面：单页自上而下 = 账户状态 → 收益曲线 → 期次记录 → 持仓明细 → 成交记录。 */
-export function SimTradingPage({ strategyKey, account, overview, dark, onMode, onBack }: Props) {
+export function SimTradingPage({ strategyKey, account, overview, dark, onMode, onSelectStrategy, onBack }: Props) {
   const [pickTrade, setPickTrade] = useState("");
   const [pickSnap, setPickSnap] = useState("");
+  const [tradeQuery, setTradeQuery] = useState("");
+  const [tradeSide, setTradeSide] = useState<"all" | "buy" | "sell">("all");
   const [range, setRange] = useState<RangeKey>("all");
   const [scale, setScale] = useState<"linear" | "log">("linear");
 
@@ -35,6 +38,19 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
   const tradeRows = tradePeriods.find((t) => t.date === tradeDate)?.rows || [];
   const shown = snapshot ? { ...account, meta: snapshot.meta, holdings: snapshot.holdings } : account;
 
+  const filteredTrades = useMemo(() => {
+    const q = tradeQuery.trim().toLowerCase();
+    return tradeRows.filter((r) => {
+      if (tradeSide !== "all" && String(r.side ?? "").toLowerCase() !== tradeSide) return false;
+      if (!q) return true;
+      return (
+        String(r.code ?? "").toLowerCase().includes(q) ||
+        String(r.name ?? "").toLowerCase().includes(q) ||
+        String(r.note ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [tradeRows, tradeQuery, tradeSide]);
+
   const equity = account.equity;
   const slicedEq = useMemo(() => {
     if (!equity?.dates.length) return null;
@@ -43,6 +59,26 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
       range,
     );
   }, [equity, range]);
+
+  const fullEqStats = useMemo(
+    () => (equity?.dates.length ? rangeStats(equity.values, equity.dates) : null),
+    [equity],
+  );
+
+  const holdingPeriods = useMemo(
+    () => calcPaperHoldingPeriods(equity, tradePeriods.map((t) => t.date)),
+    [equity, tradePeriods],
+  );
+
+  const periodExtra = useMemo(() => {
+    if (!holdingPeriods.length) return undefined;
+    if (holdingPeriods.length === 1) return "第 1 期（当前持仓中）";
+    const wins = holdingPeriods.filter((p) => p.ret > 0).length;
+    const exItems = holdingPeriods.filter((p) => p.excess != null);
+    const exWins = exItems.filter((p) => (p.excess ?? 0) > 0).length;
+    const exTxt = exItems.length ? ` · 超额胜率 ${fmtPct(exWins / exItems.length, 0)}` : "";
+    return `共 ${holdingPeriods.length} 期 · 胜率 ${fmtPct(wins / holdingPeriods.length, 0)}${exTxt} · 点击行联动成交`;
+  }, [holdingPeriods]);
 
   const eqStats = useMemo(
     () => (slicedEq ? rangeStats(slicedEq.values, slicedEq.dates) : null),
@@ -56,7 +92,9 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
 
   const equityOption = useMemo<EChartsOption | null>(() => {
     if (!slicedEq?.dates.length) return null;
+    const c = chartColors(dark);
     const isLog = scale === "log";
+    const shortSample = slicedEq.dates.length <= 25;
     const fmtPoint = (v: number | null | undefined) => {
       if (v == null) return null;
       return isLog ? Number(v.toFixed(4)) : Number(((v - 1) * 100).toFixed(2));
@@ -65,19 +103,18 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
     if (eqStats?.mddStartIdx != null && eqStats?.mddEndIdx != null) {
       const sVal = fmtPoint(slicedEq.values[eqStats.mddStartIdx]);
       const eVal = fmtPoint(slicedEq.values[eqStats.mddEndIdx]);
-      if (sVal != null) mddMarks.push({ name: "回撤起点", coord: [slicedEq.dates[eqStats.mddStartIdx], sVal], itemStyle: { color: DOWN } });
-      if (eVal != null) mddMarks.push({ name: "回撤低点", coord: [slicedEq.dates[eqStats.mddEndIdx], eVal], itemStyle: { color: DOWN } });
+      if (sVal != null) mddMarks.push({ name: "回撤起点", coord: [slicedEq.dates[eqStats.mddStartIdx], sVal], itemStyle: { color: c.down } });
+      if (eVal != null) mddMarks.push({ name: "回撤低点", coord: [slicedEq.dates[eqStats.mddEndIdx], eVal], itemStyle: { color: c.down } });
     }
+    const navFmt = (v: unknown) => (v == null ? "—" : isLog ? `${v}x` : `${v}%`);
+    const pctFmt = (v: unknown) => (v == null ? "—" : `${v}%`);
     return {
-      tooltip: {
-        trigger: "axis",
-        valueFormatter: (v) => (v == null ? "—" : isLog ? `${v}` : `${v}%`),
-      },
+      tooltip: { trigger: "axis" },
       axisPointer: { link: [{ xAxisIndex: "all" }] },
       legend: { top: 0, right: 0, itemWidth: 12, itemHeight: 2 },
       grid: [
-        { left: 52, right: 20, top: 28, height: "50%" },
-        { left: 52, right: 20, top: "64%", height: "16%" },
+        { left: 56, right: 20, top: 28, height: "52%" },
+        { left: 56, right: 20, top: "64%", height: "18%" },
       ],
       xAxis: [
         { type: "category", data: slicedEq.dates, boundaryGap: false, axisLabel: { show: false } },
@@ -91,17 +128,19 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
       ],
       dataZoom: [
         { type: "inside", xAxisIndex: [0, 1], start: 0, end: 100 },
-        { type: "slider", xAxisIndex: [0, 1], height: 18, bottom: 6 },
+        { type: "slider", xAxisIndex: [0, 1], height: 18, bottom: 8, brushSelect: false },
       ],
       series: [
         {
           name: "账户收益",
           type: "line",
           data: slicedEq.values.map(fmtPoint),
-          showSymbol: false,
-          lineStyle: { width: 2, color: UP },
-          itemStyle: { color: UP },
-          areaStyle: isLog ? undefined : { color: "rgba(229,72,77,0.06)" },
+          tooltip: { valueFormatter: navFmt },
+          showSymbol: shortSample,
+          symbolSize: 5,
+          lineStyle: { width: 2, color: c.up },
+          itemStyle: { color: c.up },
+          areaStyle: isLog ? undefined : { color: c.upArea },
           markPoint: mddMarks.length
             ? { symbol: "circle", symbolSize: 7, label: { show: false }, data: mddMarks }
             : undefined,
@@ -110,9 +149,11 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
           name: `基准 · ${equity?.bench_label || "全A等权"}`,
           type: "line",
           data: (slicedEq.bench || []).map(fmtPoint),
-          showSymbol: false,
-          lineStyle: { width: 1.4, color: MUTED, type: "dashed" },
-          itemStyle: { color: MUTED },
+          tooltip: { valueFormatter: navFmt },
+          showSymbol: shortSample,
+          symbolSize: 4,
+          lineStyle: { width: 1.4, color: c.muted, type: "dashed" },
+          itemStyle: { color: c.muted },
           z: 1,
         },
         {
@@ -121,28 +162,33 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
           xAxisIndex: 1,
           yAxisIndex: 1,
           data: (slicedEq.dd || []).map((v) => (v == null ? null : Number((v * 100).toFixed(2)))),
-          showSymbol: false,
-          lineStyle: { width: 1.2, color: DOWN },
-          itemStyle: { color: DOWN },
-          areaStyle: { color: "rgba(48,164,108,0.16)" },
+          tooltip: { valueFormatter: pctFmt },
+          showSymbol: shortSample,
+          symbolSize: 4,
+          lineStyle: { width: 1.2, color: c.down },
+          itemStyle: { color: c.down },
+          areaStyle: { color: c.downArea },
         },
       ],
     };
-  }, [slicedEq, scale, eqStats]);
+  }, [slicedEq, scale, eqStats, dark]);
 
   return (
     <div>
       <StrategyHeader
         label={card?.label || strategyKey}
+        strategyKey={strategyKey}
+        strategies={overview.cards.map((c) => ({ key: c.key, label: c.label }))}
         kind={card?.kind}
         meta={accountMetaLine(account)}
         mode="sim"
         hasAccount
         onMode={onMode}
+        onSelectStrategy={onSelectStrategy}
         onBack={onBack}
       />
 
-      <AccountMetrics account={account} eqStats={eqStats} />
+      <AccountMetrics account={account} eqStats={fullEqStats} />
 
       {equityOption && (
         <Panel title="历史收益 · 回撤" extra="含现金与交易成本 · 虚线为基准 · 绿点为最大回撤起止">
@@ -175,55 +221,63 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
         </Panel>
       )}
 
-      {snapshots.length > 0 && (
-        <Panel title="期次记录" extra={snapshots.length > 1 ? "点击行切换下方持仓明细" : undefined}>
-          <div className="table-wrap">
+      {holdingPeriods.length > 0 && (
+        <Panel title="持仓期收益" extra={periodExtra}>
+          <div className="table-wrap" style={holdingPeriods.length > 10 ? { maxHeight: 360, overflowY: "auto" } : undefined}>
             <table className="dt">
               <thead>
                 <tr>
                   <th>期次</th>
-                  <th>调仓日</th>
-                  <th>重估日</th>
-                  <th className="right">持仓数</th>
-                  <th className="right">账户收益</th>
-                  <th className="right">现金占比</th>
+                  <th>持仓区间</th>
+                  <th className="right">交易日</th>
+                  <th className="right">本期收益</th>
+                  <th className="right">同期基准</th>
+                  <th className="right">本期超额</th>
+                  <th className="right">本期回撤</th>
+                  <th>状态</th>
                 </tr>
               </thead>
               <tbody>
-                {[...snapshots].reverse().map((s) => (
+                {[...holdingPeriods].reverse().map((p) => (
                   <tr
-                    key={s.date}
-                    className={`clickable ${s.date === snapDate ? "selected" : ""}`}
-                    onClick={() => setPickSnap(s.date)}
+                    key={p.idx}
+                    className={`clickable ${p.tradeDate === tradeDate ? "selected" : ""}`}
+                    onClick={() => setPickTrade(p.tradeDate)}
                   >
-                    <td className="num">{s.date}</td>
-                    <td className="num">{String(s.meta.exec_date ?? "—")}</td>
-                    <td className="num">{String(s.meta.mark_date ?? "—")}</td>
-                    <td className="right num">{String(s.meta.n_holdings ?? s.holdings.length)}</td>
-                    <td className={`right num ${signClass(s.meta.portfolio_ret)}`}>
-                      {fmtSignedPct(s.meta.portfolio_ret)}
+                    <td className="num muted">#{p.idx}</td>
+                    <td className="num">{p.startDate} ~ {p.endDate}</td>
+                    <td className="right num">{p.days}</td>
+                    <td className={`right num ${signClass(p.ret)}`} style={{ fontWeight: 600 }}>
+                      {fmtSignedPct(p.ret)}
                     </td>
-                    <td className="right num">{fmtPct(s.meta.cash_ratio, 1)}</td>
+                    <td className={`right num ${signClass(p.benchRet)}`}>{fmtSignedPct(p.benchRet)}</td>
+                    <td className={`right num ${signClass(p.excess)}`} style={{ fontWeight: 600 }}>
+                      {fmtSignedPct(p.excess)}
+                    </td>
+                    <td className="right num">{fmtPct(Math.abs(p.mdd), 1)}</td>
+                    <td>
+                      <span className={`badge ${p.ongoing ? "active" : ""}`}>
+                        {p.ongoing ? "进行中" : "已换期"}
+                      </span>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          <div className="meta" style={{ marginTop: 10 }}>
-            已沉淀 {snapshots.length} 期快照；收益均为 <strong>账户开仓以来</strong> 累计（不按期重置）。
-          </div>
         </Panel>
-      )}
-
-      {snapshots.length === 0 && (
-        <div className="meta" style={{ marginBottom: 16 }}>该账户仅保留当期快照，尚未沉淀历史期次。</div>
       )}
 
       {account.pending_orders && account.pending_orders.length > 0 && (
         <Panel
+          highlight
           title={`待执行调仓单（信号 ${String(account.meta.pending_signal_date ?? "—")} · 下一交易日开盘成交）`}
+          extra={<span className="num">共 {account.pending_orders.length} 笔</span>}
         >
-          <div className="table-wrap">
+          <div
+            className="table-wrap"
+            style={account.pending_orders.length > 15 ? { maxHeight: 460, overflowY: "auto" } : undefined}
+          >
             <table className="dt">
               <thead>
                 <tr>
@@ -251,16 +305,16 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
                       <td className="num">{String(p.code ?? "")}</td>
                       <td style={{ fontWeight: 600 }}>{String(p.name ?? "")}</td>
                       <td className="muted">{String(p.industry ?? "")}</td>
-                      <td className="right num">{String(p.cur_shares ?? 0)}</td>
-                      <td className="right num">{String(p.target_shares ?? 0)}</td>
+                      <td className="right num">{Number(p.cur_shares ?? 0).toLocaleString("en-US")}</td>
+                      <td className="right num">{Number(p.target_shares ?? 0).toLocaleString("en-US")}</td>
                       <td className={`right num ${delta > 0 ? "up" : delta < 0 ? "down" : "muted"}`}>
-                        {delta > 0 ? `+${delta}` : String(delta)}
+                        {delta > 0 ? `+${delta.toLocaleString("en-US")}` : delta.toLocaleString("en-US")}
                       </td>
                       <td className="right num">
                         {typeof p.price_ref === "number" ? p.price_ref.toFixed(2) : "—"}
                       </td>
                       <td className="right num">
-                        {typeof p.est_amount === "number" ? p.est_amount.toFixed(0) : "—"}
+                        {typeof p.est_amount === "number" ? Math.round(p.est_amount).toLocaleString("en-US") : "—"}
                       </td>
                       <td className="muted">{String(p.reason ?? "—")}</td>
                     </tr>
@@ -301,46 +355,79 @@ export function SimTradingPage({ strategyKey, account, overview, dark, onMode, o
         }
       >
         {tradeRows.length > 0 ? (
-          <div className="table-wrap">
-            <table className="dt">
-              <thead>
-                <tr>
-                  <th>方向</th>
-                  <th>代码</th>
-                  <th>名称</th>
-                  <th className="right">股数</th>
-                  <th className="right">{account.kind === "alpha" ? "成交价" : "参考价"}</th>
-                  <th className="right">金额</th>
-                  {account.kind !== "alpha" && <th className="right">增持强度</th>}
-                  <th>{account.kind === "alpha" ? "信号日" : "卖出日"}</th>
-                  <th>{account.kind === "alpha" ? "类型与费用" : "备注"}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tradeRows.map((r, i) => (
-                  <tr key={i}>
-                    <td>
-                      <span className={`badge ${r.side === "buy" ? "buy" : "sell"}`}>
-                        {r.side === "buy" ? "买入" : "卖出"}
-                      </span>
-                    </td>
-                    <td className="num">{String(r.code ?? "")}</td>
-                    <td style={{ fontWeight: 600 }}>{String(r.name ?? "")}</td>
-                    <td className="right num">{String(r.shares ?? "")}</td>
-                    <td className="right num">{typeof r.px_ref === "number" ? r.px_ref.toFixed(2) : "—"}</td>
-                    <td className="right num">{typeof r.amount === "number" ? r.amount.toFixed(0) : "—"}</td>
-                    {account.kind !== "alpha" && (
-                      <td className="right num">{typeof r.strength === "number" ? r.strength.toFixed(2) : "—"}</td>
-                    )}
-                    <td className="num">{String(r.sell_date ?? r.buy_date ?? "—")}</td>
-                    <td className="muted">{String(r.note ?? "—")}</td>
+          <>
+            {tradeRows.length > 15 && (
+              <div className="controls" style={{ marginBottom: 10, justifyContent: "space-between" }}>
+                <div className="controls">
+                  <input
+                    className="input"
+                    placeholder="搜索代码 / 名称 / 备注"
+                    value={tradeQuery}
+                    onChange={(e) => setTradeQuery(e.target.value)}
+                    style={{ width: 220 }}
+                  />
+                  <Seg<"all" | "buy" | "sell">
+                    items={[
+                      { key: "all", label: "全部" },
+                      { key: "buy", label: "买入" },
+                      { key: "sell", label: "卖出" },
+                    ]}
+                    value={tradeSide}
+                    onChange={setTradeSide}
+                  />
+                </div>
+                <span className="meta num">
+                  显示 {filteredTrades.length} / {tradeRows.length} 笔
+                </span>
+              </div>
+            )}
+            <div
+              className="table-wrap"
+              style={tradeRows.length > 15 ? { maxHeight: 460, overflowY: "auto" } : undefined}
+            >
+              <table className="dt">
+                <thead>
+                  <tr>
+                    <th>方向</th>
+                    <th>代码</th>
+                    <th>名称</th>
+                    <th className="right">股数</th>
+                    <th className="right">{account.kind === "event" ? "参考价" : "成交价"}</th>
+                    <th className="right">金额</th>
+                    {account.kind === "event" && <th className="right">增持强度</th>}
+                    <th>{account.kind === "event" ? "卖出日" : "信号日"}</th>
+                    <th>{account.kind === "event" ? "备注" : "类型与费用"}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {filteredTrades.map((r, i) => (
+                    <tr key={i}>
+                      <td>
+                        <span className={`badge ${r.side === "buy" ? "buy" : "sell"}`}>
+                          {r.side === "buy" ? "买入" : "卖出"}
+                        </span>
+                      </td>
+                      <td className="num">{String(r.code ?? "")}</td>
+                      <td style={{ fontWeight: 600 }}>{String(r.name ?? "")}</td>
+                      <td className="right num">{typeof r.shares === "number" ? Math.round(r.shares).toLocaleString("en-US") : String(r.shares ?? "")}</td>
+                      <td className="right num">{typeof r.px_ref === "number" ? r.px_ref.toFixed(2) : "—"}</td>
+                      <td className="right num">{typeof r.amount === "number" ? Math.round(r.amount).toLocaleString("en-US") : "—"}</td>
+                      {account.kind === "event" && (
+                        <td className="right num">{typeof r.strength === "number" ? r.strength.toFixed(2) : "—"}</td>
+                      )}
+                      <td className="num">{String(r.sell_date ?? r.buy_date ?? "—")}</td>
+                      <td className="muted">{String(r.note ?? "—")}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         ) : account.orders && account.orders.length > 0 ? (
-          <div className="table-wrap">
+          <div
+            className="table-wrap"
+            style={account.orders.length > 15 ? { maxHeight: 460, overflowY: "auto" } : undefined}
+          >
             <table className="dt">
               <thead>
                 <tr>

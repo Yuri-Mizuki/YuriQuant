@@ -26,6 +26,28 @@ const NAV: { key: Tab; label: string; icon: typeof BarChart3 }[] = [
 ];
 
 const STRATEGY_TABS: Tab[] = ["list", "backtest", "sim", "picks"];
+const VALID_TABS: Tab[] = ["list", "backtest", "sim", "picks", "factors", "ops"];
+const DETAIL_TABS: Tab[] = ["backtest", "sim", "picks"];
+
+const SHORT_LABEL: Record<string, string> = {
+  "yqcore-focus-k8": "K8 小资金",
+  "yqcore-focus-k15": "K15 集中",
+  "yqcore-breadth": "Breadth 广度",
+  etf_monthly: "ETF 轮动",
+  inc_pure: "增持事件",
+};
+
+function parseHash(): { tab: Tab; strategy: string } {
+  const raw = window.location.hash.replace(/^#\/?/, "");
+  const [seg0, seg1] = raw.split("/");
+  const tab: Tab = VALID_TABS.includes(seg0 as Tab) ? (seg0 as Tab) : "list";
+  const strategy = seg1 ? decodeURIComponent(seg1) : "yqcore-focus-k8";
+  return { tab, strategy };
+}
+
+function buildHash(tab: Tab, strategy: string): string {
+  return DETAIL_TABS.includes(tab) ? `#/${tab}/${encodeURIComponent(strategy)}` : `#/${tab}`;
+}
 
 function fetchJson<T>(url: string): Promise<T> {
   return fetch(url).then((r) => {
@@ -47,8 +69,9 @@ function useLazy<T>(url: string, active: boolean, onErr: (e: string) => void) {
 }
 
 export function App() {
-  const [tab, setTab] = useState<Tab>("list");
-  const [selectedStrategy, setSelectedStrategy] = useState("yqcore-focus-k8");
+  const initial = parseHash();
+  const [tab, setTab] = useState<Tab>(initial.tab);
+  const [selectedStrategy, setSelectedStrategy] = useState(initial.strategy);
   const [focusFactor, setFocusFactor] = useState<string | null>(null);
   const [dark, setDark] = useState(() => localStorage.getItem("yq-theme") === "dark");
 
@@ -79,9 +102,43 @@ export function App() {
       .catch((e) => setErr(String(e)));
   }, []);
 
+  useEffect(() => {
+    const next = buildHash(tab, selectedStrategy);
+    if (window.location.hash !== next) {
+      window.history.pushState(null, "", next);
+    }
+  }, [tab, selectedStrategy]);
+
+  useEffect(() => {
+    const onHash = () => {
+      const parsed = parseHash();
+      setTab(parsed.tab);
+      if (DETAIL_TABS.includes(parsed.tab)) {
+        setSelectedStrategy(parsed.strategy);
+      }
+    };
+    window.addEventListener("hashchange", onHash);
+    window.addEventListener("popstate", onHash);
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("popstate", onHash);
+    };
+  }, []);
+
   const openStrategy = (key: string, target: StrategyMode = "backtest") => {
     setSelectedStrategy(key);
     setTab(target);
+  };
+
+  const selectStrategy = (key: string) => {
+    setSelectedStrategy(key);
+    if (DETAIL_TABS.includes(tab)) {
+      if (tab === "sim" && !live?.accounts.some((a) => a.key === key)) {
+        setTab("backtest");
+      }
+    } else {
+      setTab("backtest");
+    }
   };
 
   const switchMode = (m: StrategyMode) => {
@@ -106,15 +163,31 @@ export function App() {
         </div>
 
         <nav className="nav">
-          {NAV.map(({ key, label, icon: Icon }) => (
-            <button
-              key={key}
-              className={`nav-btn ${tab === key || (STRATEGY_TABS.includes(tab) && key === "list") ? "active" : ""}`}
-              onClick={() => setTab(key)}
-            >
-              <Icon size={16} strokeWidth={1.8} /> {label}
-            </button>
-          ))}
+          <div className="nav-group">
+            {NAV.map(({ key, label, icon: Icon }) => (
+              <button
+                key={key}
+                className={`nav-btn ${tab === key || (STRATEGY_TABS.includes(tab) && key === "list") ? "active" : ""}`}
+                onClick={() => setTab(key)}
+              >
+                <Icon size={16} strokeWidth={1.8} /> {label}
+              </button>
+            ))}
+          </div>
+          {overview && overview.cards.length > 0 && (
+            <div className="nav-group nav-strategies">
+              <div className="nav-group-label">快捷切换</div>
+              {overview.cards.map((c) => (
+                <button
+                  key={c.key}
+                  className={`nav-sub-btn ${DETAIL_TABS.includes(tab) && selectedStrategy === c.key ? "active" : ""}`}
+                  onClick={() => selectStrategy(c.key)}
+                >
+                  {SHORT_LABEL[c.key] || c.label}
+                </button>
+              ))}
+            </div>
+          )}
         </nav>
 
         <div className="sidebar-footer">
@@ -154,6 +227,7 @@ export function App() {
                 dark={dark}
                 hasAccount={!!account}
                 onMode={switchMode}
+                onSelectStrategy={selectStrategy}
                 onBack={() => setTab("list")}
               />
             )}
@@ -166,6 +240,7 @@ export function App() {
                   overview={overview}
                   dark={dark}
                   onMode={switchMode}
+                  onSelectStrategy={selectStrategy}
                   onBack={() => setTab("list")}
                 />
               ) : (
@@ -181,6 +256,7 @@ export function App() {
                 hasAccount={!!account}
                 dark={dark}
                 onMode={switchMode}
+                onSelectStrategy={selectStrategy}
                 onBack={() => setTab("list")}
               />
             )}

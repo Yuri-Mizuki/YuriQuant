@@ -15,6 +15,7 @@ interface Props {
   hasAccount: boolean;
   dark: boolean;
   onMode: (m: StrategyMode) => void;
+  onSelectStrategy?: (key: string) => void;
   onBack: () => void;
 }
 
@@ -27,7 +28,7 @@ function statusBadgeClass(status: string): string {
 }
 
 /** 策略详情 · 打分出榜：直接消费当前策略自己的模型打分、过滤规则与实盘持仓标记。 */
-export function PicksPage({ strategyKey, overview, picks, hasAccount, dark, onMode, onBack }: Props) {
+export function PicksPage({ strategyKey, overview, picks, hasAccount, dark, onMode, onSelectStrategy, onBack }: Props) {
   const card = overview.cards.find((c) => c.key === strategyKey);
   const stratPicks = picks.by_strategy?.[strategyKey];
 
@@ -104,11 +105,14 @@ export function PicksPage({ strategyKey, overview, picks, hasAccount, dark, onMo
     <div>
       <StrategyHeader
         label={card?.label || stratPicks?.label || strategyKey}
+        strategyKey={strategyKey}
+        strategies={overview.cards.map((c) => ({ key: c.key, label: c.label }))}
         kind={card?.kind || kind}
         meta={stratPicks?.rule_summary || undefined}
         mode="picks"
         hasAccount={hasAccount}
         onMode={onMode}
+        onSelectStrategy={onSelectStrategy}
         onBack={onBack}
       />
 

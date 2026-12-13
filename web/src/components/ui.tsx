@@ -31,9 +31,19 @@ export function MetricStrip({
   );
 }
 
-export function Panel({ title, extra, children }: { title?: ReactNode; extra?: ReactNode; children: ReactNode }) {
+export function Panel({
+  title,
+  extra,
+  highlight = false,
+  children,
+}: {
+  title?: ReactNode;
+  extra?: ReactNode;
+  highlight?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <section className="panel">
+    <section className={highlight ? "panel panel-highlight" : "panel"}>
       {(title || extra) && (
         <div className="panel-head">
           {title && <h3 className="panel-title">{title}</h3>}

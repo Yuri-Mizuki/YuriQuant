@@ -120,12 +120,15 @@ export function OpsPage({ monitoring, dark, onOpenFactor }: Props) {
       xAxis: { type: "category", data: s.dates, boundaryGap: false },
       yAxis: { type: "value", splitLine: { lineStyle: { opacity: 0.35 } } },
       series: [
+        { name: "市值", type: "line", data: s.z_size || [], showSymbol: false, lineStyle: { width: 2 } },
+        { name: "动量", type: "line", data: s.z_mom || [], showSymbol: false, lineStyle: { width: 1.5 } },
+        { name: "波动", type: "line", data: s.z_vol || [], showSymbol: false, lineStyle: { width: 1.5 } },
+        { name: "换手", type: "line", data: s.z_turn || [], showSymbol: false, lineStyle: { width: 1.5 } },
         {
-          name: "市值",
           type: "line",
-          data: s.z_size || [],
-          showSymbol: false,
-          lineStyle: { width: 2 },
+          silent: true,
+          tooltip: { show: false },
+          data: [],
           markLine: {
             silent: true,
             symbol: "none",
@@ -134,9 +137,6 @@ export function OpsPage({ monitoring, dark, onOpenFactor }: Props) {
             data: [{ yAxis: 2 }, { yAxis: -2 }],
           },
         },
-        { name: "动量", type: "line", data: s.z_mom || [], showSymbol: false, lineStyle: { width: 1.5 } },
-        { name: "波动", type: "line", data: s.z_vol || [], showSymbol: false, lineStyle: { width: 1.5 } },
-        { name: "换手", type: "line", data: s.z_turn || [], showSymbol: false, lineStyle: { width: 1.5 } },
       ],
     };
   }, [s]);
@@ -249,7 +249,7 @@ export function OpsPage({ monitoring, dark, onOpenFactor }: Props) {
               <Panel title="h=1 日频（衰减探针）" extra={<span className="meta">截至 {s?.ic_h1_last_date ?? prod.latest_date}</span>}>
                 <EChart option={icH1} height={300} dark={dark} />
               </Panel>
-              <Panel title="h=10 周频（breadth W）" extra={<span className="meta">截至 {s?.ic_h10_last_date ?? "—"}</span>}>
+              <Panel title="h=10 双周（10 交易日）" extra={<span className="meta">截至 {s?.ic_h10_last_date ?? "—"}</span>}>
                 <EChart option={icH10} height={300} dark={dark} />
               </Panel>
               <Panel title="h=20 月频（focus M）" extra={<span className="meta">截至 {s?.ic_h20_last_date ?? "—"}</span>}>

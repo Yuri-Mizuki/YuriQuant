@@ -1,3 +1,4 @@
+import { useMemo, useState } from "react";
 import { MetricStrip } from "./ui";
 import type { LiveAccount } from "../types";
 import type { MetricItem } from "../utils/metrics";
@@ -30,6 +31,22 @@ export function accountMetaLine(acc: LiveAccount): string {
     : `${base}${pendingTag}`;
 }
 
+export function latestDailyReturn(values?: (number | null)[] | null): number | null {
+  if (!values?.length) return null;
+  let last: number | null = null;
+  for (let i = values.length - 1; i >= 0; i--) {
+    const v = values[i];
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+      if (last == null) {
+        last = v;
+      } else {
+        return last / v - 1;
+      }
+    }
+  }
+  return null;
+}
+
 /** 账户指标：融合实盘净值统计与仓位/资金状态（聚宽风格顶部紧凑栏）。 */
 export function accountMetricItems(acc: LiveAccount, eqStats?: ReturnType<typeof rangeStats> | null): MetricItem[] {
   const nHold = Number(acc.meta.n_holdings ?? acc.holdings.length);
@@ -47,11 +64,22 @@ export function accountMetricItems(acc: LiveAccount, eqStats?: ReturnType<typeof
     // 分母会把这段真实收益（breadth 3.48pp）整段抹掉，4 个点会显示成 1 个点。
     const ledgerRet = typeof acc.meta.portfolio_ret === "number" ? acc.meta.portfolio_ret : null;
     const totalRet = ledgerRet ?? eqStats?.ret ?? null;
+    const dayRet = latestDailyReturn(acc.equity?.values);
     // 样本太短时不给年化/夏普：新账户只有几个点时，(1+r)^(252/n)-1 会算出
     // 四位数年化，夏普更是纯噪声。累计收益与回撤仍然可信，照常展示。
     const eqN = acc.equity?.values?.length ?? 0;
     const enough = eqN >= 20;
     return [
+      ...(dayRet != null
+        ? [
+            {
+              label: "当日收益",
+              value: fmtSignedPct(dayRet),
+              tone: signClass(dayRet) as MetricItem["tone"],
+              sub: acc.meta.mark_date ? String(acc.meta.mark_date) : undefined,
+            },
+          ]
+        : []),
       {
         label: "累计收益",
         value: fmtSignedPct(totalRet),
@@ -116,55 +144,113 @@ export function AccountMetrics({
   return <MetricStrip items={accountMetricItems(account, eqStats)} flat auto />;
 }
 
+type HoldSortKey = "rank" | "mv" | "weight_actual" | "ret_since_exec" | "pnl";
+
+function fmtInt(v: unknown): string {
+  return typeof v === "number" && Number.isFinite(v) ? Math.round(v).toLocaleString("en-US") : String(v ?? "—");
+}
+
 export function HoldingsTable({ account }: { account: LiveAccount }) {
   const acc = account;
+  const [query, setQuery] = useState("");
+  const [sortCol, setSortCol] = useState<HoldSortKey>("rank");
+  const [sortAsc, setSortAsc] = useState(true);
+
+  const onSort = (col: HoldSortKey) => {
+    if (sortCol === col) {
+      setSortAsc(!sortAsc);
+    } else {
+      setSortCol(col);
+      setSortAsc(col === "rank");
+    }
+  };
+  const arrow = (col: HoldSortKey) => (sortCol === col ? (sortAsc ? " ↑" : " ↓") : "");
+
+  const rows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = acc.holdings.filter((h) => {
+      if (!q) return true;
+      return (
+        String(h.code ?? "").toLowerCase().includes(q) ||
+        String(h.name ?? "").toLowerCase().includes(q) ||
+        String(h.industry ?? h.category ?? "").toLowerCase().includes(q)
+      );
+    });
+    if (!isLedgerAccount(acc)) return list;
+    return [...list].sort((a, b) => {
+      const av = typeof a[sortCol] === "number" && Number.isFinite(a[sortCol] as number) ? (a[sortCol] as number) : null;
+      const bv = typeof b[sortCol] === "number" && Number.isFinite(b[sortCol] as number) ? (b[sortCol] as number) : null;
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      return sortAsc ? av - bv : bv - av;
+    });
+  }, [acc, query, sortCol, sortAsc]);
+
+  const scrollable = acc.holdings.length > 15;
 
   if (isLedgerAccount(acc)) {
     const groupCol = acc.kind === "etf" ? "类别" : "行业";
     return (
-      <div className="table-wrap">
-        <table className="dt">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>代码</th>
-              <th>名称</th>
-              <th>{groupCol}</th>
-              <th className="right">股数</th>
-              <th className="right">成交价</th>
-              <th className="right">最新价</th>
-              <th className="right">市值</th>
-              <th className="right">权重</th>
-              <th className="right">收益</th>
-              <th className="right">盈亏</th>
-            </tr>
-          </thead>
-          <tbody>
-            {acc.holdings.map((h, i) => (
-              <tr key={i}>
-                <td className="num muted">{String(h.rank ?? i + 1)}</td>
-                <td className="num">{String(h.code ?? "")}</td>
-                <td style={{ fontWeight: 600 }}>{String(h.name ?? "")}</td>
-                <td className="muted">{String(h.industry ?? h.category ?? "")}</td>
-                <td className="right num">{String(h.shares ?? "")}</td>
-                <td className="right num">{typeof h.open_exec === "number" ? h.open_exec.toFixed(2) : "—"}</td>
-                <td className="right num">{typeof h.last_close === "number" ? h.last_close.toFixed(2) : "—"}</td>
-                <td className="right num">{fmtMoney(h.mv)}</td>
-                <td className="right num">{fmtPct(h.weight_actual, 1)}</td>
-                <td className={`right num ${signClass(h.ret_since_exec)}`} style={{ fontWeight: 600 }}>
-                  {fmtSignedPct(h.ret_since_exec)}
-                </td>
-                <td className={`right num ${signClass(h.pnl)}`}>{fmtMoney(h.pnl)}</td>
+      <>
+        {scrollable && (
+          <div className="controls" style={{ marginBottom: 10, justifyContent: "space-between" }}>
+            <input
+              className="input"
+              placeholder={`搜索代码 / 名称 / ${groupCol}`}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              style={{ width: 240 }}
+            />
+            <span className="meta num">
+              显示 {rows.length} / {acc.holdings.length} 只
+            </span>
+          </div>
+        )}
+        <div className="table-wrap" style={scrollable ? { maxHeight: 520, overflowY: "auto" } : undefined}>
+          <table className="dt">
+            <thead>
+              <tr>
+                <th className="sortable" onClick={() => onSort("rank")}>#{arrow("rank")}</th>
+                <th>代码</th>
+                <th>名称</th>
+                <th>{groupCol}</th>
+                <th className="right">股数</th>
+                <th className="right">成交价</th>
+                <th className="right">最新价</th>
+                <th className="right sortable" onClick={() => onSort("mv")}>市值{arrow("mv")}</th>
+                <th className="right sortable" onClick={() => onSort("weight_actual")}>权重{arrow("weight_actual")}</th>
+                <th className="right sortable" onClick={() => onSort("ret_since_exec")}>收益{arrow("ret_since_exec")}</th>
+                <th className="right sortable" onClick={() => onSort("pnl")}>盈亏{arrow("pnl")}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {rows.map((h, i) => (
+                <tr key={`${h.code ?? i}`}>
+                  <td className="num muted">{String(h.rank ?? i + 1)}</td>
+                  <td className="num">{String(h.code ?? "")}</td>
+                  <td style={{ fontWeight: 600 }}>{String(h.name ?? "")}</td>
+                  <td className="muted">{String(h.industry ?? h.category ?? "")}</td>
+                  <td className="right num">{fmtInt(h.shares)}</td>
+                  <td className="right num">{typeof h.open_exec === "number" ? h.open_exec.toFixed(2) : "—"}</td>
+                  <td className="right num">{typeof h.last_close === "number" ? h.last_close.toFixed(2) : "—"}</td>
+                  <td className="right num">{fmtMoney(h.mv)}</td>
+                  <td className="right num">{fmtPct(h.weight_actual, 1)}</td>
+                  <td className={`right num ${signClass(h.ret_since_exec)}`} style={{ fontWeight: 600 }}>
+                    {fmtSignedPct(h.ret_since_exec)}
+                  </td>
+                  <td className={`right num ${signClass(h.pnl)}`}>{fmtMoney(h.pnl)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </>
     );
   }
 
   return (
-    <div className="table-wrap">
+    <div className="table-wrap" style={scrollable ? { maxHeight: 520, overflowY: "auto" } : undefined}>
       <table className="dt">
         <thead>
           <tr>
@@ -178,13 +264,13 @@ export function HoldingsTable({ account }: { account: LiveAccount }) {
           </tr>
         </thead>
         <tbody>
-          {acc.holdings.map((h, i) => (
-            <tr key={i}>
+          {rows.map((h, i) => (
+            <tr key={`${h.code ?? i}`}>
               <td className="num">{String(h.code ?? "")}</td>
               <td style={{ fontWeight: 600 }}>{String(h.name ?? "")}</td>
               <td className="num">{String(h.buy_date ?? "")}</td>
               <td className="num">{String(h.sell_date ?? "")}</td>
-              <td className="right num">{String(h.shares ?? "")}</td>
+              <td className="right num">{fmtInt(h.shares)}</td>
               <td className="right num">{typeof h.price === "number" ? h.price.toFixed(2) : "—"}</td>
               <td className="right num up">{typeof h.strength === "number" ? h.strength.toFixed(2) : "—"}</td>
             </tr>

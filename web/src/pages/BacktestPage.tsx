@@ -6,8 +6,9 @@ import { StrategyHeader, type StrategyMode } from "../components/StrategyHeader"
 import type { AttributionData, OverviewData, StrategiesData } from "../types";
 import {
   alignBench,
-  dailyReturnsPct,
+  calcCalendarPeriods,
   deriveBench,
+  excessOf,
   excessRiskStats,
   rangeMetricItems,
   rangeStats,
@@ -15,10 +16,12 @@ import {
   RANGES,
   sliceDates,
   sliceRange,
+  summarizePeriods,
   type NavBlock,
   type RangeKey,
 } from "../utils/series";
-import { ACCENT, DOWN, MUTED, UP } from "../utils/colors";
+import { fmtPct, fmtSignedPct, signClass } from "../utils/format";
+import { chartColors } from "../utils/colors";
 import { AttributionPage } from "./AttributionPage";
 
 interface Props {
@@ -29,10 +32,22 @@ interface Props {
   dark: boolean;
   hasAccount: boolean;
   onMode: (m: StrategyMode) => void;
+  onSelectStrategy?: (key: string) => void;
   onBack: () => void;
 }
 
 type SubTab = "perf" | "attribution";
+type PeriodFreq = "month" | "week";
+type PeriodField = "ret" | "excess";
+
+const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+function heatBg(v: number | null | undefined, dark: boolean): string | undefined {
+  if (v == null || !Number.isFinite(v) || v === 0) return undefined;
+  const a = Math.min(0.24, Math.max(0.05, Math.abs(v) * 1.4));
+  if (v > 0) return dark ? `rgba(255,99,105,${a.toFixed(3)})` : `rgba(229,72,77,${a.toFixed(3)})`;
+  return dark ? `rgba(61,214,140,${a.toFixed(3)})` : `rgba(48,164,108,${a.toFixed(3)})`;
+}
 
 /** 所有策略统一挂「全A等权」基准；缺全局序列时回落到归因超额反推（仅 alpha 三档有）。 */
 function navBlockOf(key: string, strategies: StrategiesData, attribution: AttributionData | null): NavBlock {
@@ -60,12 +75,14 @@ function navBlockOf(key: string, strategies: StrategiesData, attribution: Attrib
 }
 
 /** 回测页面：区间可选、指标随区间重算、带基准与超额；归因/仓位是回测的解释层。 */
-export function BacktestPage({ strategyKey, overview, strategies, attribution, dark, hasAccount, onMode, onBack }: Props) {
+export function BacktestPage({ strategyKey, overview, strategies, attribution, dark, hasAccount, onMode, onSelectStrategy, onBack }: Props) {
   const [sub, setSub] = useState<SubTab>("perf");
   const [range, setRange] = useState<RangeKey>("all");
   const [custom, setCustom] = useState<{ start: string; end: string } | null>(null);
   const [showBench, setShowBench] = useState(true);
   const [scale, setScale] = useState<"linear" | "log">("linear");
+  const [periodFreq, setPeriodFreq] = useState<PeriodFreq>("month");
+  const [periodField, setPeriodField] = useState<PeriodField>("ret");
 
   const card = overview.cards.find((c) => c.key === strategyKey);
   const hasAttribution = !!attribution?.excess?.tiers?.[strategyKey];
@@ -86,6 +103,7 @@ export function BacktestPage({ strategyKey, overview, strategies, attribution, d
   const items = useMemo(() => rangeMetricItems(stats, benchStats, excessRisk), [stats, benchStats, excessRisk]);
 
   const navOption = useMemo<EChartsOption>(() => {
+    const c = chartColors(dark);
     const isLog = scale === "log";
     const fmtPoint = (v: number | null | undefined) => {
       if (v == null) return null;
@@ -99,26 +117,29 @@ export function BacktestPage({ strategyKey, overview, strategies, attribution, d
         mddMarks.push({
           name: "回撤起点",
           coord: [sliced.dates[stats.mddStartIdx], sVal],
-          itemStyle: { color: DOWN },
+          itemStyle: { color: c.down },
         });
       }
       if (eVal != null) {
         mddMarks.push({
           name: "回撤低点",
           coord: [sliced.dates[stats.mddEndIdx], eVal],
-          itemStyle: { color: DOWN },
+          itemStyle: { color: c.down },
         });
       }
     }
+    const navFmt = (v: unknown) => (v == null ? "—" : isLog ? `${v}x` : `${v}%`);
+    const pctFmt = (v: unknown) => (v == null ? "—" : `${v}%`);
     const lines: Record<string, unknown>[] = [
       {
         name: "策略",
         type: "line",
         data: sliced.values.map(fmtPoint),
+        tooltip: { valueFormatter: navFmt },
         showSymbol: false,
-        lineStyle: { width: 2, color: UP },
-        itemStyle: { color: UP },
-        areaStyle: isLog ? undefined : { color: "rgba(229,72,77,0.06)" },
+        lineStyle: { width: 2, color: c.up },
+        itemStyle: { color: c.up },
+        areaStyle: isLog ? undefined : { color: c.upArea },
         markPoint: mddMarks.length
           ? { symbol: "circle", symbolSize: 7, label: { show: false }, data: mddMarks }
           : undefined,
@@ -129,9 +150,10 @@ export function BacktestPage({ strategyKey, overview, strategies, attribution, d
         name: "基准 · 全A等权",
         type: "line",
         data: sliced.bench.map(fmtPoint),
+        tooltip: { valueFormatter: navFmt },
         showSymbol: false,
-        lineStyle: { width: 1.6, color: MUTED },
-        itemStyle: { color: MUTED },
+        lineStyle: { width: 1.6, color: c.muted },
+        itemStyle: { color: c.muted },
       });
       lines.push({
         name: "超额",
@@ -142,35 +164,33 @@ export function BacktestPage({ strategyKey, overview, strategies, attribution, d
           const ratio = v / b;
           return isLog ? Number(ratio.toFixed(4)) : Number(((ratio - 1) * 100).toFixed(2));
         }),
+        tooltip: { valueFormatter: navFmt },
         showSymbol: false,
-        lineStyle: { width: 1.4, color: ACCENT, type: "dashed" },
-        itemStyle: { color: ACCENT },
+        lineStyle: { width: 1.4, color: c.accent, type: "dashed" },
+        itemStyle: { color: c.accent },
       });
     }
-    const daily = dailyReturnsPct(sliced.values);
     return {
-      tooltip: {
-        trigger: "axis",
-        valueFormatter: (v) => (v == null ? "—" : isLog ? `${v}` : `${v}%`),
-      },
+      tooltip: { trigger: "axis" },
       axisPointer: { link: [{ xAxisIndex: "all" }] },
       legend: { top: 0, right: 0, itemWidth: 12, itemHeight: 2 },
       grid: [
-        { left: 52, right: 20, top: 28, height: "48%" },
-        { left: 52, right: 20, top: "61%", height: "14%" },
-        { left: 52, right: 20, top: "80%", height: "14%" },
+        { left: 60, right: 20, top: 28, height: "56%" },
+        { left: 60, right: 20, top: "68%", height: "16%" },
+      ],
+      dataZoom: [
+        { type: "inside", xAxisIndex: [0, 1], start: 0, end: 100 },
+        { type: "slider", xAxisIndex: [0, 1], height: 18, bottom: 8, brushSelect: false },
       ],
       xAxis: [
         { type: "category", data: sliced.dates, boundaryGap: false, axisLabel: { show: false } },
-        { type: "category", data: sliced.dates, boundaryGap: false, gridIndex: 1, axisLabel: { show: false } },
-        { type: "category", data: sliced.dates, boundaryGap: false, gridIndex: 2 },
+        { type: "category", data: sliced.dates, boundaryGap: false, gridIndex: 1 },
       ],
       yAxis: [
         isLog
           ? { type: "log", scale: true, axisLabel: { formatter: (v: number) => `${v.toFixed(1)}x` } }
           : { type: "value", scale: true, axisLabel: { formatter: "{value}%" } },
         { type: "value", gridIndex: 1, max: 0, splitNumber: 2, axisLabel: { formatter: "{value}%" } },
-        { type: "value", gridIndex: 2, splitNumber: 2, axisLabel: { formatter: "{value}%" } },
       ],
       series: [
         ...lines,
@@ -180,27 +200,19 @@ export function BacktestPage({ strategyKey, overview, strategies, attribution, d
           xAxisIndex: 1,
           yAxisIndex: 1,
           data: (sliced.dd || []).map((v) => (v == null ? null : Number((v * 100).toFixed(2)))),
+          tooltip: { valueFormatter: pctFmt },
           showSymbol: false,
-          lineStyle: { width: 1.2, color: DOWN },
-          itemStyle: { color: DOWN },
-          areaStyle: { color: "rgba(48,164,108,0.16)" },
-        },
-        {
-          name: "日收益",
-          type: "bar",
-          xAxisIndex: 2,
-          yAxisIndex: 2,
-          data: daily.map((v) => ({
-            value: v,
-            itemStyle: { color: (v ?? 0) >= 0 ? UP : DOWN },
-          })),
+          lineStyle: { width: 1.2, color: c.down },
+          itemStyle: { color: c.down },
+          areaStyle: { color: c.downArea },
         },
       ],
     };
-  }, [sliced, showBench, scale, stats]);
+  }, [sliced, showBench, scale, stats, dark]);
 
   const isSubRange = !!custom || range !== "all";
   const yearlyOption = useMemo<EChartsOption | null>(() => {
+    const c = chartColors(dark);
     const t = strategies.tiers[strategyKey];
     const fullMap =
       t?.yearly ??
@@ -214,7 +226,7 @@ export function BacktestPage({ strategyKey, overview, strategies, attribution, d
     if (!entries.length) return null;
     return {
       tooltip: { trigger: "axis", valueFormatter: (v) => `${Number(v).toFixed(2)}%` },
-      grid: { left: 44, right: 16, top: 16, bottom: 26 },
+      grid: { left: 48, right: 16, top: 16, bottom: 26 },
       xAxis: { type: "category", data: entries.map(([y]) => y) },
       yAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
       series: [
@@ -223,12 +235,76 @@ export function BacktestPage({ strategyKey, overview, strategies, attribution, d
           barMaxWidth: 34,
           data: entries.map(([, v]) => ({
             value: Number((v * 100).toFixed(2)),
-            itemStyle: { color: v >= 0 ? UP : DOWN, borderRadius: [4, 4, 0, 0] },
+            itemStyle: { color: v >= 0 ? c.up : c.down, borderRadius: [4, 4, 0, 0] },
           })),
         },
       ],
     };
-  }, [strategyKey, strategies, isSubRange, sliced]);
+  }, [strategyKey, strategies, isSubRange, sliced, dark]);
+
+  const effField: PeriodField = sliced.bench ? periodField : "ret";
+  const periodItems = useMemo(
+    () => calcCalendarPeriods(sliced.dates, sliced.values, sliced.bench, periodFreq),
+    [sliced, periodFreq],
+  );
+  const periodSummary = useMemo(
+    () => summarizePeriods(periodItems, effField),
+    [periodItems, effField],
+  );
+
+  const monthMatrix = useMemo(() => {
+    if (periodFreq !== "month") return [];
+    const byYear = new Map<string, Map<number, (typeof periodItems)[number]>>();
+    for (const it of periodItems) {
+      let row = byYear.get(it.year);
+      if (!row) {
+        row = new Map();
+        byYear.set(it.year, row);
+      }
+      row.set(it.month, it);
+    }
+    const portYr = rangeYearly(sliced.dates, sliced.values);
+    const benchYr = sliced.bench ? rangeYearly(sliced.dates, sliced.bench) : {};
+    return Array.from(byYear.entries())
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([year, months]) => {
+        const pY = portYr[year] ?? null;
+        const bY = benchYr[year] ?? null;
+        const yVal = effField === "excess" ? excessOf(pY, bY) : pY;
+        return { year, months, yVal };
+      });
+  }, [periodFreq, periodItems, sliced, effField]);
+
+  const weekBarOption = useMemo<EChartsOption | null>(() => {
+    if (periodFreq !== "week" || !periodItems.length) return null;
+    const c = chartColors(dark);
+    return {
+      tooltip: {
+        trigger: "axis",
+        valueFormatter: (v) => (v == null ? "—" : `${Number(v).toFixed(2)}%`),
+      },
+      grid: { left: 52, right: 16, top: 16, bottom: 52 },
+      xAxis: { type: "category", data: periodItems.map((p) => p.key) },
+      yAxis: { type: "value", axisLabel: { formatter: "{value}%" } },
+      dataZoom: [
+        { type: "inside", start: Math.max(0, 100 - Math.round((52 / Math.max(periodItems.length, 1)) * 100)), end: 100 },
+        { type: "slider", height: 18, bottom: 8, brushSelect: false },
+      ],
+      series: [
+        {
+          name: effField === "excess" ? "周超额" : "周收益",
+          type: "bar",
+          data: periodItems.map((p) => {
+            const v = effField === "excess" ? p.excess : p.ret;
+            return {
+              value: v == null ? null : Number((v * 100).toFixed(2)),
+              itemStyle: { color: (v ?? 0) >= 0 ? c.up : c.down, borderRadius: [2, 2, 0, 0] },
+            };
+          }),
+        },
+      ],
+    };
+  }, [periodFreq, periodItems, effField, dark]);
 
   const active: SubTab = hasAttribution ? sub : "perf";
 
@@ -236,11 +312,14 @@ export function BacktestPage({ strategyKey, overview, strategies, attribution, d
     <div>
       <StrategyHeader
         label={card?.label || strategyKey}
+        strategyKey={strategyKey}
+        strategies={overview.cards.map((c) => ({ key: c.key, label: c.label }))}
         kind={card?.kind}
         meta={card?.metrics?.window || ""}
         mode="backtest"
         hasAccount={hasAccount}
         onMode={onMode}
+        onSelectStrategy={onSelectStrategy}
         onBack={onBack}
       />
 
@@ -261,7 +340,7 @@ export function BacktestPage({ strategyKey, overview, strategies, attribution, d
       {active === "perf" && (
         <>
           <MetricStrip items={items} flat />
-          <Panel title="收益曲线 · 回撤 · 日收益" extra={scale === "log" ? "对数净值倍数 · 绿点为最大回撤起止" : "累计收益率 · 绿点为最大回撤起止"}>
+          <Panel title="收益曲线 · 回撤" extra={scale === "log" ? "对数净值倍数 · 绿点为最大回撤起止" : "累计收益率 · 绿点为最大回撤起止"}>
             <div className="chart-toolbar">
               <div className="chart-toolbar-left">
                 <Seg
@@ -314,11 +393,107 @@ export function BacktestPage({ strategyKey, overview, strategies, attribution, d
                 </div>
               </div>
             </div>
-            <EChart option={navOption} height={480} dark={dark} />
+            <EChart option={navOption} height={420} dark={dark} />
           </Panel>
           {yearlyOption && (
             <Panel title="分年收益" extra={isSubRange ? `${shownStart} ~ ${shownEnd}` : "全样本"}>
               <EChart option={yearlyOption} height={240} dark={dark} />
+            </Panel>
+          )}
+          {periodItems.length > 0 && (
+            <Panel
+              title="分期收益"
+              extra={
+                <div className="controls">
+                  {sliced.bench && (
+                    <Seg<PeriodField>
+                      items={[
+                        { key: "ret", label: "绝对收益" },
+                        { key: "excess", label: "超额收益" },
+                      ]}
+                      value={effField}
+                      onChange={setPeriodField}
+                    />
+                  )}
+                  <Seg<PeriodFreq>
+                    items={[
+                      { key: "month", label: "月度" },
+                      { key: "week", label: "周度" },
+                    ]}
+                    value={periodFreq}
+                    onChange={setPeriodFreq}
+                  />
+                </div>
+              }
+            >
+              <div className="period-summary num">
+                <span>共 <strong>{periodSummary.count}</strong> {periodFreq === "month" ? "个月" : "周"}</span>
+                <span>胜率 <strong>{fmtPct(periodSummary.winRate, 1)}</strong></span>
+                {effField === "ret" && periodSummary.excessWinRate != null && (
+                  <span>超额胜率 <strong>{fmtPct(periodSummary.excessWinRate, 1)}</strong></span>
+                )}
+                {periodSummary.best && (
+                  <span>
+                    最好 <strong className={signClass(periodSummary.best.val)}>{fmtSignedPct(periodSummary.best.val, 1)}</strong>
+                    <span className="muted"> ({periodSummary.best.key})</span>
+                  </span>
+                )}
+                {periodSummary.worst && (
+                  <span>
+                    最差 <strong className={signClass(periodSummary.worst.val)}>{fmtSignedPct(periodSummary.worst.val, 1)}</strong>
+                    <span className="muted"> ({periodSummary.worst.key})</span>
+                  </span>
+                )}
+                <span>最长连盈/连亏 <strong>{periodSummary.maxWinStreak} / {periodSummary.maxLoseStreak}</strong></span>
+              </div>
+
+              {periodFreq === "month" ? (
+                <div className="table-wrap">
+                  <table className="dt compact heat-table">
+                    <thead>
+                      <tr>
+                        <th>年份</th>
+                        {MONTHS.map((m) => (
+                          <th key={m} className="right">{m}月</th>
+                        ))}
+                        <th className="right">全年</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {monthMatrix.map((row) => (
+                        <tr key={row.year}>
+                          <td className="num" style={{ fontWeight: 600 }}>{row.year}</td>
+                          {MONTHS.map((m) => {
+                            const it = row.months.get(m);
+                            const v = it ? (effField === "excess" ? it.excess : it.ret) : null;
+                            const tip = it
+                              ? `${it.startDate} ~ ${it.endDate}\n策略 ${fmtSignedPct(it.ret, 2)}${it.benchRet != null ? ` · 基准 ${fmtSignedPct(it.benchRet, 2)} · 超额 ${fmtSignedPct(it.excess, 2)}` : ""}`
+                              : undefined;
+                            return (
+                              <td
+                                key={m}
+                                className={`right num ${signClass(v)}`}
+                                style={{ background: heatBg(v, dark) }}
+                                title={tip}
+                              >
+                                {v == null ? "—" : fmtSignedPct(v, 1)}
+                              </td>
+                            );
+                          })}
+                          <td
+                            className={`right num ${signClass(row.yVal)}`}
+                            style={{ fontWeight: 650, background: heatBg(row.yVal, dark) }}
+                          >
+                            {row.yVal == null ? "—" : fmtSignedPct(row.yVal, 1)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                weekBarOption && <EChart option={weekBarOption} height={240} dark={dark} />
+              )}
             </Panel>
           )}
         </>
