@@ -116,6 +116,8 @@ SOURCE_PREFIXES: frozenset[str] = frozenset({
     "e4x", "llmmcts",
     # 原始科目增量族（东吴端到端基本面报告迁移，2026-11-28）
     "fundfresh", "cashflow_detail",
+    # 营运资本议价能力族（招商《波特五力》第二章迁移，2026-12-14）
+    "bargain",
     # P0/P1 增量数据源（2026-12-04）：卖方分析师评级/研报 + 龙虎榜席位 + 主力机构持仓/北向/回购
     "analyst", "lhb_seat", "inst_hold",
 })
@@ -138,6 +140,9 @@ SET_TO_FAMILY: dict[str, str] = {
     # 原始科目增量族（东吴端到端基本面报告迁移，2026-11-28）：
     # fundfresh = 快报/预告字段级覆盖，cashflow_detail = 现金流量表明细
     "fundfresh": "基本面", "cashflow_detail": "基本面",
+    # 营运资本议价能力族（招商《波特五力》第二章迁移，2026-12-14）：
+    # bargain = 应收/应付占比与稳定性 + 利润现金含量
+    "bargain": "基本面",
     # 股东（持股/质押/折价；holder_dyn = 增减持/内部人交易等**动态**持股，2026-09-20 另类数据 P0）
     "holder": "股东", "pledge": "股东", "disc_holder_dyn": "股东", "holder_dyn": "股东",
     "inst_hold": "股东",
@@ -173,7 +178,7 @@ SET_TO_GROUP: dict[str, str] = {
     "alpha191": "公开 Alpha 库",
     "alpha360": "原始序列",
     "fundamental": "基本面", "constructed": "基本面", "p5": "基本面",
-    "style": "基本面", "sue_pledge": "基本面",
+    "style": "基本面", "sue_pledge": "基本面", "bargain": "基本面",
     "holder": "股东治理", "holder_dyn": "股东治理",
     "disc_holder_dyn": "股东治理", "pledge": "股东治理", "inst_hold": "股东治理",
     "event": "事件与宏观", "evt": "事件与宏观", "status": "事件与宏观",
