@@ -1,6 +1,6 @@
 # scripts 入口索引
 
-> 自动生成（84 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
+> 自动生成（87 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
 
 约定：`python -m scripts.<目录>.<文件名>` 运行；`scripts/archive/` 已于 2026-11-18 整体下线（活代码已上移，其余删除）；实验结论查 `reports/README.md` §一「结论速查」，产物落盘规则见其 §1.6。
 
@@ -124,7 +124,10 @@
 | 脚本 | 说明 |
 |---|---|
 | `portfolio/breadth_mech_audit.py` | breadth rev5 机制证伪审计（A/B/C/D/E 阶段）。 |
+| `portfolio/cash_park_audit.py` | `topping-guard` 降仓闲置资金停泊全维度审计（2026-12-13）。 |
 | `portfolio/etf_champ_signals.py` | ETF 轮动生产信号板（monthly / balanced） |
+| `portfolio/etf_monthly_audit.py` | etf_monthly（多资产月频轮动）深度审计脚本： |
+| `portfolio/inc_pure_ledger_audit.py` | inc_pure（董监高主动增持）深度审计脚本： |
 | `portfolio/style_attribution.py` | yqcore 三档 Barra 风格归因（TODO P1 ⑬，2026-11-25 建）。 |
 | `portfolio/style_exposure_check.py` | 定版持仓的 Barra 风格暴露体检（2026-11-25 建）。 |
 
