@@ -1,6 +1,6 @@
 # scripts 入口索引
 
-> 自动生成（87 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
+> 自动生成（93 个活跃入口）。改脚本 docstring 后运行 `python -m scripts.data_tools.gen_scripts_index` 更新；`--check` 校验是否过期。
 
 约定：`python -m scripts.<目录>.<文件名>` 运行；`scripts/archive/` 已于 2026-11-18 整体下线（活代码已上移，其余删除）；实验结论查 `reports/README.md` §一「结论速查」，产物落盘规则见其 §1.6。
 
@@ -12,6 +12,7 @@
 | `builders/build_alla_altfactor_neu.py` | alt 族（altf 20 因子）的 panels_neu / panels_neu_fundind 回填（family-aware）。 |
 | `builders/build_alla_altfactors.py` | 全A 另类数据三族因子（altf 族）→ 并入 all_a_2018_2026。 |
 | `builders/build_alla_analyst_factors.py` | 全A卖方分析师评级、目标价与研报文本因子面板（analyst 族）→ 并入 all_a_2018_2026。 |
+| `builders/build_alla_bargain_factors.py` | 议价能力因子族（bargain）——招商《波特五力的投资全解析》第二章口径。 |
 | `builders/build_alla_barra_styles.py` | Barra CNE6 风格因子原始暴露面板（简化版）→ all_a_2018_2026/panels_barra/。 |
 | `builders/build_alla_constructed_factors.py` | 构造型基本面因子族（B++）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_disc_holder_dyn.py` | 大宗折价率 + 股东明细动态因子 → 并入 all_a_2018_2026 数据集。 |
@@ -20,11 +21,13 @@
 | `builders/build_alla_factor_neutralized_fundind.py` | E5 变体：基本面族「只对行业中性化」的面板变体。 |
 | `builders/build_alla_fd_daily_factors.py` | 全A纯日线《因子字典》因子族（fd_daily，18 个）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_fundamental_factors.py` | 全A财务报表基本面因子面板（B族）→ 并入 all_a_2018_2026 数据集。 |
+| `builders/build_alla_growth_shape_factors.py` | 成长路径/动能形状因子族（gpath）——招商《成长投资全解析》第三、四章口径。 |
 | `builders/build_alla_holder_dyn_factors.py` | 全A 股东/内部人**动态持股**因子面板（holder_dyn 族）→ 并入 all_a_2018_2026。 |
 | `builders/build_alla_holder_factors.py` | 全A股东结构行为因子面板 → 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_ic_cache.py` | 全量重建日频 IC 缓存（``ic_h{1,5,10,20}``，支持原始面板与训练同源 ``fundind`` 面板）。 |
 | `builders/build_alla_inst_hold_factors.py` | 全A主力机构持仓、北向/长线十大股东拆解与股票回购预案因子面板（inst_hold 族）→ 并入 all_a_2018_2026。 |
 | `builders/build_alla_intraday_factors.py` | 全A 5 分钟高频微结构因子面板（intraday 族，22 个）→ 并入 all_a_2018_2026。 |
+| `builders/build_alla_jor_factors.py` | 业绩公告跳空因子族（jor）——招商《成长投资全解析》6.3 节口径。 |
 | `builders/build_alla_lhb_seat_factors.py` | 全A龙虎榜席位拆解因子面板（lhb_seat 族）→ 并入 all_a_2018_2026。 |
 | `builders/build_alla_margin_factors.py` | 全A两融资金流因子面板（margin 族）→ 并入 all_a_2018_2026 数据集。 |
 | `builders/build_alla_minute_factors.py` | 全A 5分钟高频因子族统一构建器（im_stat 94 + im_micro 22 + fd_minute 28 = 144 个）。 |
@@ -92,6 +95,7 @@
 | `ingest/fetch_status_batched.py` | 历史涨跌停/停牌/ST 状态表：独立进程拉取（按月分块、断点续拉） |
 | `ingest/update_data.py` | 每日数据更新脚本 |
 | `ingest/update_etf.py` | ETF 数据更新脚本 |
+| `ingest/update_kzz.py` | 全历史可转债（含已强赎/到期/退市违约债，零幸存者偏差）PIT 数据拉取与本地 Parquet 缓存。 |
 | `ingest/update_sdk_events.py` | 无生产者 SDK 批量事件表的每日增量（两融/龙虎榜/大宗/质押/预告/快报/限售解禁）。 |
 
 ## live
@@ -128,6 +132,8 @@
 | `portfolio/etf_champ_signals.py` | ETF 轮动生产信号板（monthly / balanced） |
 | `portfolio/etf_monthly_audit.py` | etf_monthly（多资产月频轮动）深度审计脚本： |
 | `portfolio/inc_pure_ledger_audit.py` | inc_pure（董监高主动增持）深度审计脚本： |
+| `portfolio/kzz_rotation_probe.py` | 可转债全历史无幸存者偏差 PIT 轮动与双低策略审计（2018-01 ~ 2026-12）。 |
+| `portfolio/multi_strategy_alloc_audit.py` | 多策略账户层资金配比审计（2026-12-14）： |
 | `portfolio/style_attribution.py` | yqcore 三档 Barra 风格归因（TODO P1 ⑬，2026-11-25 建）。 |
 | `portfolio/style_exposure_check.py` | 定版持仓的 Barra 风格暴露体检（2026-11-25 建）。 |
 
