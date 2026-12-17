@@ -148,16 +148,19 @@ def _run_step(step: Step, *, dry_run: bool, log_path: Path | None) -> tuple[int,
         log.info("[dry-run] %-12s %s", step.key, " ".join(cmd))
         return 0, 0.0
     log.info("=== [%s] %s 开始 ===", step.key, step.label)
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     try:
         if log_path is not None:
             with log_path.open("a", encoding="utf-8") as fp:
                 proc = subprocess.run(
                     cmd, cwd=str(ROOT), stdout=fp, stderr=subprocess.STDOUT,
                     timeout=step.timeout_s, check=False, env=env,
+                    creationflags=creationflags,
                 )
         else:
             proc = subprocess.run(
                 cmd, cwd=str(ROOT), timeout=step.timeout_s, check=False, env=env,
+                creationflags=creationflags,
             )
         rc = int(proc.returncode)
     except subprocess.TimeoutExpired:

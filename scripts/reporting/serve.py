@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import http.server
 import json
+import os
 import socket
 import socketserver
 import sys
@@ -108,6 +109,11 @@ def _port_in_use(host: str, port: int) -> bool:
 
 
 def main(argv: list[str] | None = None) -> None:
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
     ap = argparse.ArgumentParser(description="启动 YuriQuant 静态前端控制台")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
@@ -127,6 +133,8 @@ def main(argv: list[str] | None = None) -> None:
     # 必须挡在 TCPServer 之前：Windows 上 allow_reuse_address=True 会让第二个
     # 实例也 bind 成功，于是旧进程继续接请求，表现为「重新启动还是旧页面」。
     if _port_in_use(args.host, args.port):
+        if args.open_browser:
+            webbrowser.open(url)
         # 退出码 3 专用于「端口已被占用」，让 bat 能区分「已在运行」和真正的
         # 启动失败（后者才需要检查 YQ_PYTHON / Node）。
         print(

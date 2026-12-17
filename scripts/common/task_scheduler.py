@@ -180,7 +180,7 @@ _TASK_TEMPLATE = """<?xml version="1.0" encoding="UTF-16"?>
     </IdleSettings>
     <AllowStartOnDemand>true</AllowStartOnDemand>
     <Enabled>true</Enabled>
-    <Hidden>false</Hidden>
+    <Hidden>{hidden}</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>true</WakeToRun>
     <ExecutionTimeLimit>{execution_limit}</ExecutionTimeLimit>
@@ -210,6 +210,7 @@ def build_task_xml(
     every_minutes: int = 10,
     end_time: str = "21:00",
     start_date: str | None = None,
+    hidden: bool = False,
 ) -> str:
     """构造任务 XML（UTF-16 文本内容，由 :func:`install_task` 落盘）。
 
@@ -243,6 +244,7 @@ def build_task_xml(
     return _TASK_TEMPLATE.format(
         description=_esc(description or task_name),
         triggers=triggers,
+        hidden="true" if hidden else "false",
         execution_limit=execution_limit,
         command=_esc(str(command)),
         arguments=_esc(str(arguments)),
@@ -266,6 +268,7 @@ def install_task(
     days_interval: int = 1,
     every_minutes: int = 10,
     end_time: str = "21:00",
+    hidden: bool = False,
     dry_run: bool = False,
 ) -> str:
     """注册/覆盖一个计划任务（XML 导入），返回可读回显。
@@ -286,6 +289,7 @@ def install_task(
         days_interval=days_interval,
         every_minutes=every_minutes,
         end_time=end_time,
+        hidden=hidden,
     )
 
     if dry_run:
@@ -374,6 +378,7 @@ def install_from_registry(key: str, *, time_str: str | None = None,
         days_interval=int(t.get("days_interval", 1)),
         every_minutes=int(t.get("every_minutes", 10)),
         end_time=t.get("end_time", "21:00"),
+        hidden=bool(t.get("windowless", False)),
         dry_run=dry_run,
     )
 
@@ -484,6 +489,11 @@ def load_schedule(path: Path | str | None = None) -> list[dict]:
     tasks = data.get("tasks") or []
     if not isinstance(tasks, list):
         raise ValueError(f"{p} 的 tasks 必须是列表")
+    for t in tasks:
+        if isinstance(t, dict) and t.get("windowless"):
+            cmd = str(t.get("command") or "")
+            if cmd.lower().endswith("python.exe"):
+                t["command"] = cmd[:-len("python.exe")] + "pythonw.exe"
     return tasks
 
 

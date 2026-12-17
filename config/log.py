@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from pathlib import Path
 
 LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
@@ -23,7 +24,10 @@ def setup_logging(name: str, level: int = logging.INFO,
     main() 解析参数后二次调用即可挂上文件句柄，重复调用不重复挂）。
     """
     if not logging.getLogger().handlers:
-        logging.basicConfig(level=level, format=LOG_FORMAT, datefmt=LOG_DATEFMT)
+        if sys.stderr is None:
+            logging.basicConfig(level=level, handlers=[logging.NullHandler()])
+        else:
+            logging.basicConfig(level=level, format=LOG_FORMAT, datefmt=LOG_DATEFMT)
     log = logging.getLogger(name)
     if file is not None and not any(
         isinstance(h, logging.FileHandler) and h.baseFilename == os.path.abspath(str(file))

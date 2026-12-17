@@ -9,6 +9,9 @@ if exist ".env" (
   )
 )
 
+set "YQ_PYW=%YQ_PY:python.exe=pythonw.exe%"
+if not exist "%YQ_PYW%" set "YQ_PYW=%YQ_PY%"
+
 rem Rebuild when dist is missing, or when web\src is newer than dist
 set "NEED_BUILD=0"
 if not exist "web\dist\index.html" set "NEED_BUILD=1"
@@ -29,20 +32,8 @@ if "%NEED_BUILD%"=="1" (
   popd
 )
 
-echo [2/2] Starting YuriQuant console (with on-demand factor details)...
-echo        Keep this window open while using it. Ctrl+C to stop.
-echo.
-"%YQ_PY%" -m scripts.reporting.serve --open
-if errorlevel 3 goto :already
-if errorlevel 1 goto :fail
-goto :end
-
-:already
-echo.
-echo A console is already running on http://127.0.0.1:8765 - opening it now.
-echo (Nothing is wrong. Close that window first if you want a fresh process.)
-start "" http://127.0.0.1:8765
-timeout /t 3 >nul
+rem Launch windowless in background; if port 8765 is already running, serve.py opens browser and exits cleanly
+start "" "%YQ_PYW%" -m scripts.reporting.serve --open
 goto :end
 
 :fail

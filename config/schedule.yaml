@@ -21,6 +21,7 @@ tasks:
     status: active
     time: '02:00'
     schedule: daily
+    windowless: true
     command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
     arguments: >-
       "${YQ_REPO:E:\YuriQuant}\scripts\pipelines\rebuild_panel_library.py" --run
@@ -35,6 +36,7 @@ tasks:
     status: active
     time: '18:00'
     schedule: daily
+    windowless: true
     command: '${YQ_PYTHON:D:/miniconda3/envs/yuriquant/python.exe}'
     arguments: >-
       -m scripts.pipelines.daily_close
